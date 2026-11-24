@@ -1,0 +1,1248 @@
+export type StaffRole =
+  | 'Super Administrator'
+  | 'Administrator'
+  | 'Managing Director'
+  | 'General Manager'
+  | 'Supervisor'
+  | 'Auditor'
+  | 'Cost Control'
+  | 'Receptionist'
+  | 'Waiter'
+  | 'Inventory';
+
+export type SupervisorUnit =
+  | 'Front Desk & Rooms'
+  | 'Restaurant & Bar POS'
+  | 'Laundry Desk'
+  | 'Housekeeping'
+  | 'Inventory & Store'
+  | 'Finance & Accounts';
+
+export type RoomStatus =
+  | 'Available'
+  | 'Reserved'
+  | 'Occupied'
+  | 'Awaiting Cleaning'
+  | 'Cleaning in Progress'
+  | 'Inspected'
+  | 'Under Maintenance'
+  | 'Out of Service';
+
+export type DepartmentName =
+  | 'Accommodation'
+  | 'Front Desk'
+  | 'Restaurant'
+  | 'Bar'
+  | 'Laundry'
+  | 'Housekeeping'
+  | 'Inventory'
+  | 'Finance'
+  | 'Events/Hall'
+  | 'Other Services';
+
+export type SalesPointName =
+  | 'Front Desk'
+  | 'Online Booking'
+  | 'Main Restaurant'
+  | 'Sky Lounge Bar'
+  | 'Pool Bar'
+  | 'Laundry Desk'
+  | 'Events & Hall';
+
+export type PaymentMethod =
+  | 'Cash'
+  | 'POS'
+  | 'Bank Transfer'
+  | 'Room Charge'
+  | 'Corporate Account'
+  | 'Other'
+  | 'N/A';
+
+export type OperationalUnitName =
+  | 'Front Desk'
+  | 'Bar'
+  | 'Main Restaurant'
+  | 'Pool Bar'
+  | 'Laundry Desk'
+  | 'Housekeeping'
+  | 'Inventory & Store'
+  | 'Finance & Accounts';
+
+export type ShiftPeriod =
+  | '24h Shift (07:30 - 07:30 WAT)'
+  | 'Day Cover (07:30 - 19:30 WAT)'
+  | 'Night Cover (19:30 - 07:30 WAT)';
+
+export type ShiftType = 'All' | 'Morning' | 'Afternoon' | 'Night' | '24h Shift';
+
+export interface HotelBranch {
+  id: string;
+  code: string;
+  name: string;
+  city: string;
+  address: string;
+  phone: string;
+  email: string;
+  active: boolean;
+  enabledDepartments: DepartmentName[];
+  hallCount: number;
+  pendingExtensionRule: 'Enforce 2PM Cutoff Until Approved' | 'Hold Keycard Until Reviewed';
+  createdAt: string;
+}
+
+export interface StaffUser {
+  id: string;
+  staffCode: string;
+  name: string;
+  email: string;
+  role: StaffRole;
+  department: DepartmentName;
+  supervisorUnit?: SupervisorUnit;
+  assignedUnit?: OperationalUnitName;
+  salesPoint?: SalesPointName;
+  shiftAssignment: string;
+  branchId: string;
+  assignedBranchIds?: string[];
+  canReviewReports?: boolean;
+  mfaEnabled?: boolean;
+  lockedUntil?: string | null;
+  failedLoginCount?: number;
+  lastLoginAt?: string | null;
+  passwordUpdatedAt?: string | null;
+  active: boolean;
+}
+
+export interface StaffSession {
+  id: string;
+  staffId: string;
+  staffName: string;
+  role: StaffRole;
+  branchId: string;
+  deviceLabel: string;
+  ipAddress: string;
+  createdAt: string;
+  lastActivityAt: string;
+  expiresAt: string;
+  idleExpiresAt: string;
+  revoked: boolean;
+  revokedByName?: string | null;
+}
+
+export interface LoginAttemptRecord {
+  id: string;
+  email: string;
+  staffId: string | null;
+  staffName: string | null;
+  success: boolean;
+  mfaStage: 'Password' | 'MFA' | 'Complete';
+  reason: string;
+  ipAddress: string;
+  deviceLabel: string;
+  createdAt: string;
+}
+
+export interface SecurityAuditEntry {
+  id: string;
+  auditRef: string;
+  actorStaffId: string;
+  actorName: string;
+  actorRole: string;
+  branchId: string;
+  action: string;
+  resourceType: string;
+  resourceId: string;
+  summary: string;
+  ipAddress: string;
+  createdAt: string;
+}
+
+export interface BackupSnapshotRecord {
+  id: string;
+  backupRef: string;
+  filename: string;
+  createdByStaffId: string;
+  createdByName: string;
+  checksumSha256: string;
+  encrypted: boolean;
+  sizeBytes: number;
+  recordCounts: {
+    branches: number;
+    reservations: number;
+    folios: number;
+    ledgerTransactions: number;
+    inventoryItems: number;
+    auditEntries: number;
+  };
+  notes: string;
+  createdAt: string;
+}
+
+export interface BranchTransferRecord {
+  id: string;
+  transferRef: string;
+  transferType: 'Staff' | 'Guest';
+  subjectId: string;
+  subjectName: string;
+  fromBranchId: string;
+  fromBranchName: string;
+  toBranchId: string;
+  toBranchName: string;
+  effectiveDate: string;
+  reason: string;
+  folioId?: string | null;
+  reservationId?: string | null;
+  transferredBalanceNgn?: number;
+  newRoomNumber?: string | null;
+  status: 'Pending Approval' | 'Approved & Completed' | 'Rejected';
+  initiatedByStaffId: string;
+  initiatedByName: string;
+  approvedByStaffId: string | null;
+  approvedByName: string | null;
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+export interface ExecutiveReportReview {
+  id: string;
+  reviewRef: string;
+  executiveStaffId: string;
+  executiveName: string;
+  executiveRole: 'Managing Director' | 'General Manager' | 'Super Administrator';
+  branchId: string;
+  branchName: string;
+  reportScope: string;
+  decision: 'Acknowledged' | 'Flagged for Action' | 'Approved';
+  comment: string;
+  createdAt: string;
+}
+
+export interface RoomCategory {
+  id: string;
+  name: string;
+  code: string;
+  baseRateNgn: number;
+  capacity: number;
+  description: string;
+  amenities: string[];
+  imageUrl: string;
+}
+
+export interface Room {
+  id: string;
+  branchId?: string;
+  roomNumber: string;
+  floor: number;
+  categoryId: string;
+  roomType: string;
+  rateNgn: number;
+  description: string;
+  capacity: number;
+  amenities: string[];
+  photoUrl: string;
+  status: RoomStatus;
+  activeReservationId: string | null;
+  activeFolioId: string | null;
+  activeRfidCardId: string | null;
+  notes: string;
+}
+
+export type ReservationStatus = 'Confirmed' | 'Checked In' | 'Checked Out' | 'Cancelled' | 'No Show';
+
+export interface StayExtensionRecord {
+  id: string;
+  extensionRef: string;
+  additionalDays: number;
+  previousCheckOutDate: string;
+  newCheckOutDate: string;
+  previousScheduledCheckOutAt: string;
+  newScheduledCheckOutAt: string;
+  additionalChargeNgn: number;
+  reason: string;
+  status: 'Approved & Applied' | 'Pending Approval' | 'Rejected';
+  requestedByStaffId: string;
+  requestedByName: string;
+  authorizedByName: string | null;
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+export interface Reservation {
+  id: string;
+  branchId?: string;
+  bookingRef: string;
+  source: 'online' | 'walk_in' | 'front_desk';
+  guestName: string;
+  guestPhone: string;
+  guestEmail: string;
+  idType: string;
+  idNumber: string;
+  idNumberEncrypted?: string;
+  guestCount: number;
+  categoryId: string;
+  roomId: string;
+  roomNumber: string;
+  checkInDate: string;
+  checkOutDate: string;
+  scheduledCheckOutAt?: string;
+  autoCheckedOut?: boolean;
+  extensionStatus?: 'None' | 'Extended' | 'Pending Approval';
+  extensions?: StayExtensionRecord[];
+  corporateAccountId?: string | null;
+  corporateAccountNumber?: string | null;
+  corporateOrganizationName?: string | null;
+  nights: number;
+  nightlyRateNgn: number;
+  roomSubtotalNgn: number;
+  discountNgn: number;
+  discountReason: string;
+  depositNgn: number;
+  status: ReservationStatus;
+  folioId: string | null;
+  createdAt: string;
+  checkedInAt: string | null;
+  checkedOutAt: string | null;
+  createdByStaffId: string | null;
+  createdByName: string;
+}
+
+export type PosTerminalProvider =
+  | 'Paystack Terminal'
+  | 'Moniepoint POS'
+  | 'Opay Business'
+  | 'Zenith NIBSS'
+  | 'GTBank Terminal';
+
+export interface PosTerminal {
+  id: string;
+  branchId?: string;
+  terminalId: string;
+  label: string;
+  provider: PosTerminalProvider;
+  salesPoint: SalesPointName;
+  status: 'Online' | 'Maintenance';
+  settledCountToday: number;
+  settledVolumeTodayNgn: number;
+  lastBatchAt: string | null;
+}
+
+export interface TerminalPaymentDetails {
+  terminalId: string;
+  terminalLabel: string;
+  provider: PosTerminalProvider;
+  rrn: string;
+  authCode: string;
+  cardScheme: 'Verve' | 'Mastercard' | 'Visa';
+  maskedPan: string;
+  settledAt: string;
+}
+
+export type SurchargeType = 'None' | 'Percentage' | 'Fixed' | 'Both';
+
+export interface CorporateSurchargeLogEntry {
+  id: string;
+  previousType: SurchargeType;
+  previousPct: number;
+  previousFixedNgn: number;
+  newType: SurchargeType;
+  newPct: number;
+  newFixedNgn: number;
+  calculatedAmountNgn: number;
+  subtotalNgn: number;
+  note: string;
+  actorStaffId: string;
+  actorName: string;
+  actorRole: string;
+  createdAt: string;
+}
+
+export interface FolioEntry {
+  id: string;
+  branchId?: string;
+  folioId: string;
+  entryType: 'Charge' | 'Payment' | 'Discount' | 'Adjustment' | 'Refund';
+  department: DepartmentName;
+  salesPoint: SalesPointName;
+  description: string;
+  amountNgn: number;
+  paymentMethod: PaymentMethod;
+  transactionRef: string;
+  staffId: string;
+  staffName: string;
+  terminalPayment?: TerminalPaymentDetails;
+  corporatePaymentRef?: string;
+  isCorporateSurcharge?: boolean;
+  surchargeMeta?: {
+    type: SurchargeType;
+    pct: number;
+    fixedNgn: number;
+    subtotalNgn: number;
+  };
+  voidStatus?: 'None' | 'Flagged for Void' | 'Voided';
+  voidReason?: string;
+  voidAdminNote?: string;
+  createdAt: string;
+}
+
+export interface Folio {
+  id: string;
+  branchId?: string;
+  folioNumber: string;
+  reservationId: string;
+  roomId: string;
+  roomNumber: string;
+  guestName: string;
+  guestPhone: string;
+  guestEmail: string;
+  corporateAccountId?: string | null;
+  corporateAccountNumber?: string | null;
+  corporateOrganizationName?: string | null;
+  surchargeType?: SurchargeType;
+  surchargePct?: number;
+  surchargeFixedNgn?: number;
+  surchargeAmountNgn?: number;
+  surchargeDescription?: string;
+  surchargeUpdatedByName?: string | null;
+  surchargeUpdatedAt?: string | null;
+  surchargeAuditLog?: CorporateSurchargeLogEntry[];
+  status: 'Open' | 'Closed';
+  totalChargesNgn: number;
+  totalPaymentsNgn: number;
+  totalDiscountsNgn: number;
+  totalAdjustmentsNgn: number;
+  balanceNgn: number;
+  openedAt: string;
+  closedAt: string | null;
+}
+
+export interface CorporateAccount {
+  id: string;
+  accountNumber: string;
+  branchId: string;
+  organizationName: string;
+  contactPerson: string;
+  contactEmail: string;
+  contactPhone: string;
+  agreedRateDiscountPct: number;
+  creditLimitNgn: number;
+  paymentTerms: 'Net 15' | 'Net 30' | 'Prepaid' | 'On Checkout';
+  surchargeType?: SurchargeType;
+  surchargePct?: number;
+  surchargeFixedNgn?: number;
+  surchargeNgn: number;
+  surchargeDescription?: string;
+  surchargeUpdatedByName?: string | null;
+  surchargeUpdatedAt?: string | null;
+  status: 'Active' | 'Suspended';
+  notes: string;
+  createdByName: string;
+  createdAt: string;
+}
+
+export interface CorporatePaymentRecord {
+  id: string;
+  paymentRef: string;
+  branchId: string;
+  corporateAccountId: string;
+  corporateAccountNumber: string;
+  organizationName: string;
+  totalAmountNgn: number;
+  paymentMethod: PaymentMethod;
+  terminalPayment?: TerminalPaymentDetails;
+  referenceNote: string;
+  allocations: Array<{
+    folioId: string;
+    folioNumber: string;
+    guestName: string;
+    roomNumber: string;
+    allocatedNgn: number;
+  }>;
+  postedByStaffId: string;
+  postedByName: string;
+  createdAt: string;
+}
+
+export interface HotelHall {
+  id: string;
+  branchId: string;
+  name: string;
+  capacity: number;
+  hourlyRateNgn: number;
+  dailyRateNgn: number;
+  amenities: string[];
+  status: 'Available' | 'Maintenance';
+}
+
+export interface EventServiceLine {
+  id: string;
+  category:
+    | 'Hall Rental'
+    | 'Food & Catering'
+    | 'Drinks & Beverages'
+    | 'Accommodation'
+    | 'Laundry'
+    | 'Other Services';
+  department: DepartmentName;
+  description: string;
+  amountNgn: number;
+  paidNgn: number;
+}
+
+export interface EventPaymentRecord {
+  id: string;
+  receiptRef: string;
+  amountNgn: number;
+  paymentMethod: PaymentMethod;
+  terminalPayment?: TerminalPaymentDetails;
+  allocations: Array<{
+    serviceLineId: string;
+    category: string;
+    department: DepartmentName;
+    amountNgn: number;
+  }>;
+  staffId: string;
+  staffName: string;
+  createdAt: string;
+}
+
+export interface EventBooking {
+  id: string;
+  eventRef: string;
+  branchId: string;
+  hallId: string;
+  hallName: string;
+  hallCapacity: number;
+  clientName: string;
+  clientPhone: string;
+  clientEmail: string;
+  organizationName: string;
+  eventType: string;
+  eventDate: string;
+  startTime: string;
+  endTime: string;
+  durationHours: number;
+  guestCount: number;
+  status: 'Quotation' | 'Confirmed' | 'Deposit Paid' | 'In Progress' | 'Completed' | 'Cancelled';
+  serviceLines: EventServiceLine[];
+  totalCostNgn: number;
+  amountPaidNgn: number;
+  outstandingBalanceNgn: number;
+  payments: EventPaymentRecord[];
+  notes: string;
+  createdByStaffId: string;
+  createdByName: string;
+  createdAt: string;
+}
+
+export interface MenuItem {
+  id: string;
+  name: string;
+  department: 'Restaurant' | 'Bar';
+  salesPoint: 'Main Restaurant' | 'Sky Lounge Bar' | 'Pool Bar';
+  category: string;
+  priceNgn: number;
+  active: boolean;
+  linkedInventoryId: string | null;
+  linkedInventoryQty: number;
+}
+
+export interface OrderLineItem {
+  itemId: string;
+  name: string;
+  qty: number;
+  unitPriceNgn: number;
+  lineTotalNgn: number;
+  tagNumber?: string;
+  garmentNotes?: string;
+}
+
+export type FolioChargeStatus = 'Pending Front Desk Receipt' | 'Posted to Folio' | 'Rejected';
+
+export interface PosOrder {
+  id: string;
+  branchId?: string;
+  orderRef: string;
+  department: 'Restaurant' | 'Bar';
+  salesPoint: 'Main Restaurant' | 'Sky Lounge Bar' | 'Pool Bar';
+  tableOrRoom: string;
+  folioId: string | null;
+  roomNumber: string | null;
+  guestName: string | null;
+  items: OrderLineItem[];
+  subtotalNgn: number;
+  discountNgn: number;
+  totalNgn: number;
+  paymentMethod: PaymentMethod;
+  terminalPayment?: TerminalPaymentDetails;
+  folioChargeStatus?: FolioChargeStatus;
+  voidStatus?: 'None' | 'Flagged for Void' | 'Voided';
+  voidReason?: string;
+  voidAdminNote?: string;
+  voidedByName?: string | null;
+  voidedAt?: string | null;
+  status: 'Pending' | 'Preparing' | 'Served' | 'Settled';
+  staffId: string;
+  staffName: string;
+  createdAt: string;
+  settledAt: string | null;
+}
+
+export interface LaundryServiceItem {
+  id: string;
+  name: string;
+  category: 'Wash & Fold' | 'Dry Clean' | 'Express Press';
+  priceNgn: number;
+  active?: boolean;
+}
+
+export interface LaundryOrder {
+  id: string;
+  branchId?: string;
+  orderRef: string;
+  guestName: string;
+  customerPhone?: string;
+  customerType?: 'In-House Guest' | 'Outside Customer';
+  garmentTagCode?: string;
+  roomNumber: string | null;
+  folioId: string | null;
+  items: OrderLineItem[];
+  subtotalNgn?: number;
+  discountNgn?: number;
+  totalNgn: number;
+  paymentMethod: PaymentMethod;
+  terminalPayment?: TerminalPaymentDetails;
+  folioChargeStatus?: FolioChargeStatus;
+  voidStatus?: 'None' | 'Flagged for Void' | 'Voided';
+  voidReason?: string;
+  voidAdminNote?: string;
+  voidedByName?: string | null;
+  voidedAt?: string | null;
+  status: 'Received' | 'Washing' | 'Ironing' | 'Ready' | 'Delivered';
+  staffId: string;
+  staffName: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PendingFolioCharge {
+  id: string;
+  branchId?: string;
+  chargeRef: string;
+  sourceType: 'POS' | 'Laundry';
+  sourceOrderId: string;
+  sourceOrderRef: string;
+  department: DepartmentName;
+  salesPoint: SalesPointName;
+  folioId: string;
+  roomNumber: string;
+  guestName: string;
+  description: string;
+  items: OrderLineItem[];
+  amountNgn: number;
+  submittedByStaffId: string;
+  submittedByName: string;
+  status: 'Pending Front Desk Receipt' | 'Received & Posted' | 'Rejected';
+  reviewedByStaffId: string | null;
+  reviewedByName: string | null;
+  rejectionReason: string;
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+export interface InventoryItem {
+  id: string;
+  branchId?: string;
+  sku: string;
+  name: string;
+  department: DepartmentName;
+  category?: string;
+  unit: string;
+  storeStock: number;
+  departmentStock: number;
+  currentStock: number;
+  reorderLevel: number;
+  departmentReorderLevel?: number;
+  unitCostNgn: number;
+}
+
+export type RequisitionLineStatus = 'Pending' | 'Released' | 'Rejected';
+
+export interface RequisitionLineItem {
+  id?: string;
+  itemId: string;
+  itemName: string;
+  sku?: string;
+  unit: string;
+  quantityRequested: number;
+  quantityReleased?: number;
+  unitCostNgn: number;
+  status?: RequisitionLineStatus;
+  decisionByName?: string | null;
+  decisionAt?: string | null;
+  rejectionReason?: string;
+}
+
+export interface StockRequisition {
+  id: string;
+  branchId?: string;
+  reqRef: string;
+  itemId: string;
+  itemName: string;
+  department: DepartmentName;
+  quantityRequested: number;
+  items?: RequisitionLineItem[];
+  estimatedCostNgn: number;
+  requestedByStaffId: string;
+  requestedByName: string;
+  notes?: string;
+  status: 'Pending' | 'Partially Released' | 'Released' | 'Approved' | 'Rejected' | 'Fulfilled';
+  approvedByName: string | null;
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+export interface DamagedStockReport {
+  id: string;
+  reportRef: string;
+  branchId: string;
+  itemId: string;
+  itemName: string;
+  sku: string;
+  category: 'Damaged' | 'Expired' | 'Spoiled' | 'Missing / Unaccounted' | 'Unusable';
+  quantity: number;
+  unit: string;
+  location: 'Central Store' | 'Department';
+  department: DepartmentName;
+  dateIdentified: string;
+  reason: string;
+  reportedByStaffId: string;
+  reportedByName: string;
+  evidenceName: string;
+  evidenceDataUrl: string;
+  estimatedValueNgn: number;
+  status: 'Pending Audit Approval' | 'Approved & Written Off' | 'Rejected';
+  reviewedByStaffId: string | null;
+  reviewedByName: string | null;
+  reviewNote: string;
+  rejectionReason: string;
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+export interface MarketListRecord {
+  id: string;
+  listRef: string;
+  branchId: string;
+  title: string;
+  department: DepartmentName;
+  listDate: string;
+  items: Array<{
+    itemName: string;
+    inventoryItemId?: string | null;
+    unit: string;
+    qty: number;
+    marketPriceNgn: number;
+    actualPaidPriceNgn: number;
+    supplierName: string;
+  }>;
+  totalEstimatedNgn: number;
+  totalActualNgn: number;
+  varianceNgn: number;
+  status: 'Draft' | 'Verified by Cost Control' | 'Approved';
+  createdByName: string;
+  verifiedByName: string | null;
+  createdAt: string;
+}
+
+export interface PurchaseCommitment {
+  id: string;
+  branchId?: string;
+  poRef: string;
+  supplierName: string;
+  department: DepartmentName;
+  description: string;
+  amountNgn: number;
+  status: 'Pending' | 'Approved' | 'Paid' | 'Cancelled';
+  createdByName: string;
+  approvedByName: string | null;
+  createdAt: string;
+}
+
+export type PurchaseRequestStage =
+  | 'Auditor'
+  | 'Cost Control'
+  | 'Admin-Finance'
+  | 'General Manager'
+  | 'Completed';
+
+export type PurchaseRequestStatus =
+  | 'Pending'
+  | 'Partially Approved'
+  | 'Approved'
+  | 'Rejected';
+
+export interface PurchaseRequestAuditEntry {
+  id: string;
+  stage: PurchaseRequestStage;
+  action: 'Submitted' | 'Approved' | 'Rejected' | 'Converted to PO' | 'Received to Store';
+  actorStaffId: string;
+  actorName: string;
+  actorRole: string;
+  comment: string;
+  createdAt: string;
+}
+
+export interface PurchaseRequest {
+  id: string;
+  prRef: string;
+  branchId: string;
+  itemId?: string | null;
+  itemName: string;
+  sku?: string;
+  unit: string;
+  department: DepartmentName;
+  quantity: number;
+  estimatedUnitCostNgn: number;
+  estimatedTotalNgn: number;
+  supplierName?: string;
+  reason: string;
+  dateNeeded: string;
+  requestedByStaffId: string;
+  requestedByName: string;
+  status: PurchaseRequestStatus;
+  currentStage: PurchaseRequestStage;
+  auditTrail: PurchaseRequestAuditEntry[];
+  convertedPoId?: string | null;
+  convertedPoRef?: string | null;
+  receivedGrnRef?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StaffNotification {
+  id: string;
+  notifRef: string;
+  branchId: string;
+  category: 'Purchase Request' | 'Inventory' | 'Finance' | 'System';
+  title: string;
+  message: string;
+  targetRoles: StaffRole[];
+  targetDepartment?: DepartmentName;
+  targetTab?: string;
+  resourceType?: string;
+  resourceId?: string;
+  readByStaffIds: string[];
+  createdAt: string;
+}
+
+export interface InventoryMovement {
+  id: string;
+  branchId?: string;
+  itemId: string;
+  itemName: string;
+  department: DepartmentName;
+  location?: 'Central Store' | 'Department';
+  movementType: 'Deduction' | 'Restock' | 'Store Release' | 'Requisition' | 'Adjustment' | 'Write-Off' | 'Branch Transfer';
+  quantityDelta: number;
+  previousStock: number;
+  newStock: number;
+  reference: string;
+  supplierName?: string;
+  unitCostNgn?: number;
+  notes?: string;
+  staffName: string;
+  createdAt: string;
+}
+
+export interface LedgerTransaction {
+  id: string;
+  branchId?: string;
+  txRef: string;
+  dateLagos: string;
+  department: DepartmentName;
+  salesPoint: SalesPointName;
+  txType: 'Revenue' | 'Refund' | 'Discount' | 'Expense' | 'Purchase Commitment' | 'Void';
+  paymentMethod: PaymentMethod;
+  amountNgn: number;
+  description: string;
+  folioId: string | null;
+  reservationId: string | null;
+  corporateAccountId?: string | null;
+  sourceEventId?: string | null;
+  staffId: string;
+  staffName: string;
+  terminalPayment?: TerminalPaymentDetails;
+  voided?: boolean;
+  voidRef?: string;
+  flaggedForAudit?: boolean;
+  flagComment?: string;
+  createdAt: string;
+}
+
+export interface ExpenseRecord {
+  id: string;
+  branchId?: string;
+  expenseRef: string;
+  department: DepartmentName;
+  category: string;
+  description: string;
+  amountNgn: number;
+  paymentMethod: PaymentMethod;
+  recordedByName: string;
+  dateLagos: string;
+  createdAt: string;
+}
+
+export interface ApprovalRequest {
+  id: string;
+  branchId?: string;
+  reqRef: string;
+  requestType:
+    | 'Discount'
+    | 'Refund'
+    | 'Requisition'
+    | 'Purchase Commitment'
+    | 'Reservation Cancel'
+    | 'Stay Extension';
+  department: DepartmentName;
+  title: string;
+  description: string;
+  amountNgn: number;
+  targetId: string;
+  requestedByStaffId: string;
+  requestedByName: string;
+  status: 'Pending' | 'Approved' | 'Rejected';
+  reviewedByName: string | null;
+  reviewNotes: string;
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+export interface ShiftAdjustmentRecord {
+  id: string;
+  adjustmentRef: string;
+  field: string;
+  previousValueNgn: number;
+  newValueNgn: number;
+  reason: string;
+  adjustedByStaffId: string;
+  adjustedByName: string;
+  adjustedByRole: string;
+  createdAt: string;
+}
+
+export interface ShiftReport {
+  id: string;
+  branchId?: string;
+  shiftRef: string;
+  staffId: string;
+  staffName: string;
+  department: DepartmentName;
+  salesPoint: SalesPointName;
+  shiftDate: string;
+  shiftType?: 'Morning' | 'Afternoon' | 'Night' | '24h Shift';
+  status: 'Open' | 'Submitted' | 'Reconciled' | 'Reviewed' | 'Clarification Requested';
+  expectedCashNgn: number;
+  expectedPosNgn: number;
+  expectedTransferNgn: number;
+  expectedFolioNgn?: number;
+  expectedCorporateNgn?: number;
+  expectedOtherNgn?: number;
+  declaredCashNgn: number;
+  declaredPosNgn: number;
+  declaredTransferNgn: number;
+  declaredOtherNgn?: number;
+  varianceNgn: number;
+  notes: string;
+  reviewedByStaffId?: string | null;
+  reviewedByName?: string | null;
+  reviewedAt?: string | null;
+  reviewComment?: string;
+  flaggedTransactionRefs?: string[];
+  adjustments?: ShiftAdjustmentRecord[];
+  openedAt: string;
+  submittedAt: string | null;
+}
+
+export interface ShiftLogEntry {
+  id: string;
+  branchId?: string;
+  logRef: string;
+  logDate: string;
+  shiftPeriod: string;
+  unit: OperationalUnitName;
+  assignedStaffIds: string[];
+  assignedStaffNames: string[];
+  title: string;
+  activities: string;
+  handoverNotes: string;
+  status: 'Active' | 'Handed Over' | 'Reviewed';
+  recordedByStaffId: string;
+  recordedByName: string;
+  recordedByRole: string;
+  reviewedByName: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type HandoverModuleScope = 'POS' | 'Inventory';
+
+export interface ShiftHandover {
+  id: string;
+  branchId?: string;
+  handoverRef: string;
+  shiftDate: string;
+  shiftPeriod: string;
+  moduleScope: HandoverModuleScope;
+  department: DepartmentName;
+  unit: OperationalUnitName;
+  outgoingStaffId: string;
+  outgoingStaffName: string;
+  outgoingStaffRole: StaffRole;
+  incomingStaffId: string | null;
+  incomingStaffName: string | null;
+  summaryReport: string;
+  cashFloatNgn: number;
+  stockAndEquipmentStatus: string;
+  pendingTasks: string;
+  status: 'Pending Acknowledgment' | 'Acknowledged';
+  acknowledgedByStaffId: string | null;
+  acknowledgedByName: string | null;
+  acknowledgmentNote: string;
+  discrepancyFlagged: boolean;
+  submittedAt: string;
+  acknowledgedAt: string | null;
+}
+
+export interface AuditFinding {
+  id: string;
+  branchId?: string;
+  auditRef: string;
+  shiftDate: string;
+  category:
+    | 'Shift Variance'
+    | 'Revenue & Discount'
+    | 'Folio Integrity'
+    | 'Inventory Control'
+    | 'RFID & Access'
+    | 'Security & Access'
+    | 'General Audit';
+  severity: 'Low' | 'Medium' | 'High';
+  targetRef: string;
+  department: DepartmentName;
+  title: string;
+  notes: string;
+  status: 'Open' | 'Cleared' | 'Escalated';
+  auditorStaffId: string;
+  auditorName: string;
+  resolvedByName: string | null;
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+export interface RfidCard {
+  id: string;
+  branchId?: string;
+  cardUid: string;
+  label: string;
+  roomId: string | null;
+  roomNumber: string | null;
+  reservationId: string | null;
+  guestName: string | null;
+  status: 'Active' | 'Revoked' | 'Lost' | 'Unassigned' | 'Expired';
+  expiresAt?: string | null;
+  autoExpired?: boolean;
+  issuedAt: string | null;
+  revokedAt: string | null;
+  issuedByName: string | null;
+}
+
+export interface RfidAccessLog {
+  id: string;
+  branchId?: string;
+  cardUid: string;
+  roomNumber: string;
+  guestName: string | null;
+  result: 'Granted' | 'Denied';
+  reason: string;
+  scannedAt: string;
+}
+
+export interface ActivityLog {
+  id: string;
+  branchId?: string;
+  action: string;
+  department: DepartmentName;
+  actorName: string;
+  actorRole: string;
+  details: string;
+  createdAt: string;
+}
+
+export interface PosCatalogChangeLog {
+  id: string;
+  logRef: string;
+  action: 'Added' | 'Removed' | 'Restored';
+  salesPoint: 'Main Restaurant' | 'Sky Lounge Bar' | 'Pool Bar' | 'Laundry Desk';
+  department: DepartmentName;
+  itemId: string;
+  itemName: string;
+  category: string;
+  priceNgn: number;
+  reason: string;
+  actorStaffId: string;
+  actorName: string;
+  actorRole: StaffRole;
+  createdAt: string;
+}
+
+export interface VoidRequest {
+  id: string;
+  branchId?: string;
+  voidRef: string;
+  sourceType: 'POS' | 'Laundry' | 'Front Desk';
+  sourceId: string;
+  sourceRef: string;
+  department: DepartmentName;
+  salesPoint: SalesPointName;
+  amountNgn: number;
+  paymentMethod: PaymentMethod;
+  flagReason: string;
+  flaggedByStaffId: string;
+  flaggedByName: string;
+  flaggedByRole: StaffRole;
+  status: 'Pending Void' | 'Voided' | 'Rejected';
+  adminNote: string;
+  reviewedByStaffId: string | null;
+  reviewedByName: string | null;
+  reviewedByRole: StaffRole | null;
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+export interface RecipeIngredientLine {
+  id: string;
+  inventoryItemId?: string | null;
+  ingredientName: string;
+  measurementQty: number;
+  measurementUnit: string;
+  unitCostNgn: number;
+  lineCostNgn: number;
+}
+
+export interface CostingApprovalSignOff {
+  approved: boolean;
+  rejected?: boolean;
+  actorStaffId: string | null;
+  actorName: string | null;
+  approvedAt: string | null;
+  note: string;
+}
+
+export interface PosRecipeCosting {
+  id: string;
+  costRef: string;
+  menuItemId: string;
+  menuItemName: string;
+  department: 'Restaurant' | 'Bar';
+  salesPoint: 'Main Restaurant' | 'Sky Lounge Bar' | 'Pool Bar';
+  category: string;
+  portionSizeLabel: string;
+  yieldPortions: number;
+  ingredients: RecipeIngredientLine[];
+  totalIngredientCostNgn: number;
+  overheadAndPrepNgn: number;
+  totalCostPerPortionNgn: number;
+  currentSellingPriceNgn: number;
+  proposedSellingPriceNgn: number;
+  foodCostPct: number;
+  grossMarginNgn: number;
+  notes: string;
+  approvals: {
+    auditor: CostingApprovalSignOff;
+    administrator: CostingApprovalSignOff;
+    posSupervisor: CostingApprovalSignOff;
+  };
+  status: 'Pending Approvals' | 'Approved & Active' | 'Rejected';
+  rejectionReason: string;
+  createdByStaffId: string;
+  createdByName: string;
+  updatedAt: string;
+  activatedAt: string | null;
+}
+
+export interface PublicHotelCatalog {
+  hotelName: string;
+  timezone: string;
+  currency: string;
+  branches: Array<{ id: string; code: string; name: string; city: string }>;
+  categories: RoomCategory[];
+  availabilitySummary: Array<{
+    categoryId: string;
+    totalRooms: number;
+    availableNow: number;
+  }>;
+  menuHighlights: MenuItem[];
+}
+
+export interface ManagementStateSnapshot {
+  branches: HotelBranch[];
+  branchTransfers: BranchTransferRecord[];
+  executiveReviews: ExecutiveReportReview[];
+  categories: RoomCategory[];
+  rooms: Room[];
+  reservations: Reservation[];
+  folios: Folio[];
+  folioEntries: FolioEntry[];
+  pendingFolioCharges: PendingFolioCharge[];
+  corporateAccounts: CorporateAccount[];
+  corporatePayments: CorporatePaymentRecord[];
+  halls: HotelHall[];
+  eventBookings: EventBooking[];
+  menuItems: MenuItem[];
+  posOrders: PosOrder[];
+  laundryServices: LaundryServiceItem[];
+  laundryOrders: LaundryOrder[];
+  inventoryItems: InventoryItem[];
+  stockRequisitions: StockRequisition[];
+  damagedStockReports: DamagedStockReport[];
+  marketLists: MarketListRecord[];
+  purchaseCommitments: PurchaseCommitment[];
+  purchaseRequests: PurchaseRequest[];
+  inventoryMovements: InventoryMovement[];
+  ledgerTransactions: LedgerTransaction[];
+  expenses: ExpenseRecord[];
+  approvals: ApprovalRequest[];
+  shiftReports: ShiftReport[];
+  shiftLogs: ShiftLogEntry[];
+  shiftHandovers: ShiftHandover[];
+  auditFindings: AuditFinding[];
+  posTerminals: PosTerminal[];
+  posCatalogLogs: PosCatalogChangeLog[];
+  voidRequests: VoidRequest[];
+  recipeCostings: PosRecipeCosting[];
+  rfidCards: RfidCard[];
+  rfidAccessLogs: RfidAccessLog[];
+  activityLogs: ActivityLog[];
+  notifications: StaffNotification[];
+  staffUsers: StaffUser[];
+  sessions?: StaffSession[];
+  loginAttempts?: LoginAttemptRecord[];
+  securityAuditTrails?: SecurityAuditEntry[];
+  backups?: BackupSnapshotRecord[];
+  securityPolicy: {
+    mfaRequiredForPrivileged: boolean;
+    sessionIdleTimeoutMinutes: number;
+    sessionAbsoluteHours: number;
+    maxFailedLoginAttempts: number;
+    lockoutDurationMinutes: number;
+    minPasswordLength: number;
+    automatedCheckoutTimeWat: string;
+  };
+  integrationStatus: {
+    firebaseConfigured: boolean;
+    storageMode: string;
+    timezone: string;
+    currency: string;
+    encryptionAlgorithm: string;
+  };
+}

@@ -1,0 +1,1003 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type {
+  BackupSnapshotRecord,
+  Folio,
+  ManagementStateSnapshot,
+  PublicHotelCatalog,
+  StaffNotification,
+  StaffUser,
+} from '../src/types/hotel.ts';
+import { getSupervisorScope, isStaffInSupervisorScope } from '../src/lib/supervisorScope.ts';
+import {
+  decryptSensitive,
+  encryptSensitive,
+  generateMfaSecretHex,
+  isPrivilegedRole,
+  maskSensitive,
+  sanitizeStaffUser,
+} from './auth.ts';
+import { createSeedDatabase, type HotelDatabase } from './seed.ts';
+import { buildScheduledCheckOutIso } from './seedExtensions.ts';
+import { HOTEL_CURRENCY, HOTEL_TIMEZONE, SHIFT_WINDOW_LABEL } from './time.ts';
+
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const BACKUP_DIR = path.join(DATA_DIR, 'backups');
+const DB_FILE = path.join(DATA_DIR, 'gladmann-db.json');
+
+let memoryDb: HotelDatabase | null = null;
+let writeQueue: Promise<void> = Promise.resolve();
+
+export function recordSecurityAudit(
+  db: HotelDatabase,
+  params: {
+    actorStaffId: string;
+    actorName: string;
+    actorRole: string;
+    branchId: string;
+    action: string;
+    resourceType: string;
+    resourceId: string;
+    summary: string;
+    ipAddress?: string;
+  }
+): void {
+  if (!Array.isArray(db.securityAuditTrails)) db.securityAuditTrails = [];
+  if (!db.counters) (db as any).counters = {};
+  if (typeof db.counters.secAudit !== 'number') {
+    db.counters.secAudit = db.securityAuditTrails.length + 1;
+  }
+  const seq = db.counters.secAudit++;
+  db.securityAuditTrails.unshift({
+    id: `saud_${Date.now()}_${seq}`,
+    auditRef: `SEC-2611-${String(seq).padStart(3, '0')}`,
+    actorStaffId: params.actorStaffId,
+    actorName: params.actorName,
+    actorRole: params.actorRole,
+    branchId: params.branchId || 'br_vi',
+    action: params.action,
+    resourceType: params.resourceType,
+    resourceId: params.resourceId,
+    summary: params.summary,
+    ipAddress: params.ipAddress || '127.0.0.1',
+    createdAt: new Date().toISOString(),
+  });
+  if (db.securityAuditTrails.length > 1000) {
+    db.securityAuditTrails = db.securityAuditTrails.slice(0, 1000);
+  }
+}
+
+function loadDb(): HotelDatabase {
+  if (memoryDb) return memoryDb;
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  if (fs.existsSync(DB_FILE)) {
+    try {
+      const raw = fs.readFileSync(DB_FILE, 'utf8');
+      const parsed = JSON.parse(raw) as HotelDatabase;
+      if (parsed && Array.isArray(parsed.rooms) && Array.isArray(parsed.staff)) {
+        let mutated = false;
+        const fresh = createSeedDatabase();
+
+        const validRoles = new Set([
+          'Super Administrator',
+          'Administrator',
+          'Managing Director',
+          'General Manager',
+          'Supervisor',
+          'Auditor',
+          'Cost Control',
+          'Receptionist',
+          'Waiter',
+          'Inventory',
+        ]);
+        const hasAuditor = parsed.staff.some((s) => s.role === 'Auditor');
+        const hasCostControl = parsed.staff.some((s) => s.role === 'Cost Control');
+        const hasMd = parsed.staff.some((s) => s.role === 'Managing Director');
+        const hasGm = parsed.staff.some((s) => s.role === 'General Manager');
+        const needsStaffMigration =
+          parsed.staff.some((s) => !validRoles.has(s.role) || !s.staffCode) ||
+          parsed.staff.some((s) => s.role === 'Supervisor' && !s.supervisorUnit) ||
+          !hasAuditor ||
+          !hasCostControl ||
+          !hasMd ||
+          !hasGm;
+        if (needsStaffMigration) {
+          for (const freshMember of fresh.staff) {
+            const existing = parsed.staff.find(
+              (s) => s.id === freshMember.id || s.email === freshMember.email
+            );
+            if (!existing) {
+              parsed.staff.push(freshMember);
+            } else {
+              if (!validRoles.has(existing.role) || !existing.staffCode) {
+                Object.assign(existing, freshMember);
+              } else if (existing.role === 'Supervisor' && !existing.supervisorUnit) {
+                existing.supervisorUnit = freshMember.supervisorUnit || 'Housekeeping';
+              }
+            }
+          }
+          for (const s of parsed.staff) {
+            if (s.role === 'Supervisor' && !s.supervisorUnit) {
+              if (s.department === 'Front Desk' || s.department === 'Accommodation') {
+                s.supervisorUnit = 'Front Desk & Rooms';
+              } else if (s.department === 'Restaurant' || s.department === 'Bar') {
+                s.supervisorUnit = 'Restaurant & Bar POS';
+              } else if (s.department === 'Laundry') s.supervisorUnit = 'Laundry Desk';
+              else if (s.department === 'Inventory') s.supervisorUnit = 'Inventory & Store';
+              else if (s.department === 'Finance') s.supervisorUnit = 'Finance & Accounts';
+              else s.supervisorUnit = 'Housekeeping';
+            }
+          }
+          mutated = true;
+        }
+
+        // Security, MFA, branch defaults for staff
+        for (const s of parsed.staff) {
+          if (!s.branchId) {
+            s.branchId = 'br_vi';
+            mutated = true;
+          }
+          if ((s.role === 'Managing Director' || s.role === 'General Manager') && !s.assignedBranchIds) {
+            s.assignedBranchIds = ['br_vi', 'br_abj'];
+            s.canReviewReports = true;
+            mutated = true;
+          }
+          if (s.mfaEnabled === undefined) {
+            s.mfaEnabled = isPrivilegedRole(s.role);
+            mutated = true;
+          }
+          if (s.mfaEnabled && !s.mfaSecretEncrypted) {
+            s.mfaSecretEncrypted = encryptSensitive(generateMfaSecretHex());
+            mutated = true;
+          }
+        }
+
+        if (!Array.isArray(parsed.branches) || parsed.branches.length === 0) {
+          parsed.branches = fresh.branches;
+          for (const r of fresh.rooms) {
+            if (!parsed.rooms.some((x) => x.id === r.id)) parsed.rooms.push(r);
+          }
+          for (const r of fresh.reservations) {
+            if (!parsed.reservations.some((x) => x.id === r.id)) parsed.reservations.push(r);
+          }
+          for (const f of fresh.folios) {
+            if (!parsed.folios.some((x) => x.id === f.id)) parsed.folios.push(f);
+          }
+          for (const fe of fresh.folioEntries) {
+            if (!parsed.folioEntries.some((x) => x.id === fe.id)) parsed.folioEntries.push(fe);
+          }
+          for (const rc of fresh.rfidCards) {
+            if (!parsed.rfidCards.some((x) => x.id === rc.id)) parsed.rfidCards.push(rc);
+          }
+          for (const iv of fresh.inventoryItems) {
+            if (!parsed.inventoryItems.some((x) => x.id === iv.id)) parsed.inventoryItems.push(iv);
+          }
+          for (const pt of fresh.posTerminals) {
+            if (!parsed.posTerminals.some((x) => x.id === pt.id)) parsed.posTerminals.push(pt);
+          }
+          for (const po of fresh.posOrders) {
+            if (!parsed.posOrders.some((x) => x.id === po.id)) parsed.posOrders.push(po);
+          }
+          for (const tx of fresh.ledgerTransactions) {
+            if (!parsed.ledgerTransactions.some((x) => x.id === tx.id)) {
+              parsed.ledgerTransactions.push(tx);
+            }
+          }
+          for (const sh of fresh.shiftReports) {
+            if (!parsed.shiftReports.some((x) => x.id === sh.id)) parsed.shiftReports.push(sh);
+          }
+          mutated = true;
+        }
+
+        if (!Array.isArray(parsed.corporateAccounts)) {
+          parsed.corporateAccounts = fresh.corporateAccounts;
+          parsed.corporatePayments = fresh.corporatePayments;
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.corporatePayments)) {
+          parsed.corporatePayments = fresh.corporatePayments;
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.halls)) {
+          parsed.halls = fresh.halls;
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.eventBookings)) {
+          parsed.eventBookings = fresh.eventBookings;
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.damagedStockReports)) {
+          parsed.damagedStockReports = fresh.damagedStockReports;
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.marketLists)) {
+          parsed.marketLists = fresh.marketLists;
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.purchaseRequests)) {
+          parsed.purchaseRequests = fresh.purchaseRequests;
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.notifications)) {
+          parsed.notifications = fresh.notifications;
+          mutated = true;
+        }
+        // Ensure corporate surcharge type defaults & City Ledger sample records exist on older DBs
+        for (const corp of parsed.corporateAccounts || []) {
+          if (!corp.surchargeType) {
+            if (corp.id === 'corp_abc') {
+              corp.surchargeType = 'Both';
+              corp.surchargePct = 5;
+              corp.surchargeFixedNgn = corp.surchargeNgn || 25000;
+            } else {
+              corp.surchargeType = (corp.surchargeNgn || 0) > 0 ? 'Fixed' : 'None';
+              corp.surchargePct = 0;
+              corp.surchargeFixedNgn = corp.surchargeNgn || 0;
+            }
+            mutated = true;
+          }
+        }
+        if (!parsed.folios.some((f) => f.id === 'fol_cl_credit' || f.id === 'fol_cl_debit')) {
+          for (const res of fresh.reservations.filter((r) => r.id.startsWith('res_cl_'))) {
+            if (!parsed.reservations.some((x) => x.id === res.id)) parsed.reservations.push(res);
+          }
+          for (const fol of fresh.folios.filter((f) => f.id.startsWith('fol_cl_'))) {
+            if (!parsed.folios.some((x) => x.id === fol.id)) parsed.folios.push(fol);
+          }
+          for (const fe of fresh.folioEntries.filter((e) => e.id.startsWith('fe_cl_'))) {
+            if (!parsed.folioEntries.some((x) => x.id === fe.id)) parsed.folioEntries.push(fe);
+          }
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.branchTransfers)) {
+          parsed.branchTransfers = fresh.branchTransfers;
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.executiveReviews)) {
+          parsed.executiveReviews = fresh.executiveReviews;
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.sessions)) {
+          parsed.sessions = [];
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.loginAttempts)) {
+          parsed.loginAttempts = fresh.loginAttempts;
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.securityAuditTrails)) {
+          parsed.securityAuditTrails = fresh.securityAuditTrails;
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.backups)) {
+          parsed.backups = [];
+          mutated = true;
+        }
+        if (!parsed.securityPolicy) {
+          parsed.securityPolicy = fresh.securityPolicy;
+          mutated = true;
+        }
+
+        // Backfill branchId, encrypted guest IDs, and 2:00 PM scheduled checkout
+        const tagBranch = (arr: any[] | undefined) => {
+          if (!Array.isArray(arr)) return;
+          for (const item of arr) {
+            if (item && !item.branchId) {
+              item.branchId = 'br_vi';
+              mutated = true;
+            }
+          }
+        };
+        tagBranch(parsed.rooms);
+        tagBranch(parsed.reservations);
+        tagBranch(parsed.folios);
+        tagBranch(parsed.folioEntries);
+        tagBranch(parsed.pendingFolioCharges);
+        tagBranch(parsed.posOrders);
+        tagBranch(parsed.laundryOrders);
+        tagBranch(parsed.inventoryItems);
+        tagBranch(parsed.stockRequisitions);
+        tagBranch(parsed.purchaseCommitments);
+        tagBranch(parsed.purchaseRequests);
+        tagBranch(parsed.inventoryMovements);
+        tagBranch(parsed.ledgerTransactions);
+        tagBranch(parsed.expenses);
+        tagBranch(parsed.approvals);
+        tagBranch(parsed.shiftReports);
+        tagBranch(parsed.shiftLogs);
+        tagBranch(parsed.shiftHandovers);
+        tagBranch(parsed.auditFindings);
+        tagBranch(parsed.posTerminals);
+        tagBranch(parsed.voidRequests);
+        tagBranch(parsed.rfidCards);
+        tagBranch(parsed.rfidAccessLogs);
+        tagBranch(parsed.activityLogs);
+        tagBranch(parsed.notifications);
+
+        for (const res of parsed.reservations) {
+          if (!res.scheduledCheckOutAt && res.checkOutDate) {
+            res.scheduledCheckOutAt = buildScheduledCheckOutIso(res.checkOutDate);
+            mutated = true;
+          }
+          if (res.idNumber && !res.idNumberEncrypted) {
+            res.idNumberEncrypted = encryptSensitive(res.idNumber);
+            res.idNumber = maskSensitive(res.idNumber);
+            mutated = true;
+          }
+        }
+        for (const rc of parsed.rfidCards) {
+          if (rc.status === 'Active' && rc.reservationId && !rc.expiresAt) {
+            const linked = parsed.reservations.find((r) => r.id === rc.reservationId);
+            if (linked) {
+              rc.expiresAt = linked.scheduledCheckOutAt || buildScheduledCheckOutIso(linked.checkOutDate);
+              mutated = true;
+            }
+          }
+        }
+
+        if (!Array.isArray(parsed.pendingFolioCharges)) {
+          parsed.pendingFolioCharges = fresh.pendingFolioCharges;
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.shiftLogs)) {
+          parsed.shiftLogs = fresh.shiftLogs;
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.auditFindings)) {
+          parsed.auditFindings = fresh.auditFindings;
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.posTerminals)) {
+          parsed.posTerminals = fresh.posTerminals;
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.posCatalogLogs)) {
+          parsed.posCatalogLogs = fresh.posCatalogLogs;
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.voidRequests)) {
+          parsed.voidRequests = fresh.voidRequests;
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.recipeCostings)) {
+          parsed.recipeCostings = fresh.recipeCostings;
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.shiftHandovers)) {
+          parsed.shiftHandovers = fresh.shiftHandovers;
+          mutated = true;
+        }
+
+        if (parsed.counters) {
+          const counterKeys = Object.keys(fresh.counters) as Array<keyof typeof fresh.counters>;
+          for (const key of counterKeys) {
+            if (typeof parsed.counters[key] !== 'number') {
+              (parsed.counters as Record<string, number>)[key] = Number(fresh.counters[key] ?? 1);
+              mutated = true;
+            }
+          }
+        }
+
+        if (Array.isArray(parsed.inventoryItems)) {
+          for (const item of parsed.inventoryItems) {
+            if (typeof item.storeStock !== 'number' || typeof item.departmentStock !== 'number') {
+              const seedMatch = fresh.inventoryItems.find((fi) => fi.id === item.id);
+              item.storeStock = seedMatch ? seedMatch.storeStock : Math.max(20, item.currentStock || 20);
+              item.departmentStock = seedMatch ? seedMatch.departmentStock : Math.max(0, item.currentStock || 5);
+              item.departmentReorderLevel =
+                seedMatch?.departmentReorderLevel ?? Math.max(4, Math.floor(item.reorderLevel / 2));
+              item.currentStock = item.storeStock;
+              mutated = true;
+            }
+          }
+        }
+
+        const legacyShifts = new Set([
+          'All Shifts',
+          'Day (08:00 - 17:00)',
+          'Morning (07:00 - 15:00)',
+          'Evening (15:00 - 23:00)',
+          'Afternoon (15:00 - 23:00)',
+          'Night (23:00 - 07:00)',
+          'Morning (06:30 - 14:30)',
+          'Evening (16:00 - 00:00)',
+        ]);
+        for (const s of parsed.staff) {
+          if (!s.shiftAssignment || legacyShifts.has(s.shiftAssignment)) {
+            s.shiftAssignment = SHIFT_WINDOW_LABEL;
+            mutated = true;
+          }
+          if (!s.assignedUnit) {
+            const match = fresh.staff.find((fsMember) => fsMember.id === s.id);
+            if (match?.assignedUnit) s.assignedUnit = match.assignedUnit;
+            else if (s.salesPoint === 'Sky Lounge Bar') s.assignedUnit = 'Bar';
+            else if (s.salesPoint === 'Pool Bar') s.assignedUnit = 'Pool Bar';
+            else if (s.salesPoint === 'Main Restaurant' || s.department === 'Restaurant') {
+              s.assignedUnit = 'Main Restaurant';
+            } else if (s.department === 'Bar') s.assignedUnit = 'Bar';
+            else if (s.department === 'Laundry') s.assignedUnit = 'Laundry Desk';
+            else if (s.department === 'Housekeeping') s.assignedUnit = 'Housekeeping';
+            else if (s.department === 'Inventory') s.assignedUnit = 'Inventory & Store';
+            else if (s.department === 'Finance') s.assignedUnit = 'Finance & Accounts';
+            else s.assignedUnit = 'Front Desk';
+            mutated = true;
+          }
+        }
+
+        if (mutated) {
+          persistSync(parsed);
+        }
+        memoryDb = parsed;
+        return memoryDb;
+      }
+    } catch {
+      // Fallback to fresh seed if file is corrupted
+    }
+  }
+  memoryDb = createSeedDatabase();
+  persistSync(memoryDb);
+  return memoryDb;
+}
+
+function persistSync(db: HotelDatabase): void {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  const tmpFile = `${DB_FILE}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify(db, null, 2), 'utf8');
+  fs.renameSync(tmpFile, DB_FILE);
+}
+
+export function getDbSnapshot(): HotelDatabase {
+  return loadDb();
+}
+
+export async function withTransaction<T>(fn: (db: HotelDatabase) => Promise<T> | T): Promise<T> {
+  let result!: T;
+  const task = writeQueue.then(async () => {
+    const db = loadDb();
+    const clone = structuredClone(db);
+    result = await fn(clone);
+    memoryDb = clone;
+    persistSync(clone);
+  });
+  writeQueue = task.then(
+    () => undefined,
+    () => undefined
+  );
+  await task;
+  broadcastStateUpdate();
+  return result;
+}
+
+export function applyAutomatedCheckoutSweepOnDb(db: HotelDatabase, now = new Date()): number {
+  let processed = 0;
+  const nowMs = now.getTime();
+  const nowIso = now.toISOString();
+
+  for (const res of db.reservations) {
+    if (res.status !== 'Checked In') continue;
+    const cutoffIso = res.scheduledCheckOutAt || buildScheduledCheckOutIso(res.checkOutDate);
+    const cutoffMs = new Date(cutoffIso).getTime();
+    if (Number.isNaN(cutoffMs) || nowMs < cutoffMs) continue;
+
+    const branch = db.branches.find((b) => b.id === (res.branchId || 'br_vi'));
+    const pendingRule = branch?.pendingExtensionRule || 'Enforce 2PM Cutoff Until Approved';
+    if (res.extensionStatus === 'Pending Approval' && pendingRule === 'Hold Keycard Until Reviewed') {
+      continue;
+    }
+
+    res.status = 'Checked Out';
+    res.checkedOutAt = nowIso;
+    res.autoCheckedOut = true;
+
+    const room = db.rooms.find((r) => r.id === res.roomId);
+    if (room) {
+      room.status = 'Awaiting Cleaning';
+      room.activeReservationId = null;
+      room.activeFolioId = null;
+      room.activeRfidCardId = null;
+      room.notes = `Auto-checked out at 2:00 PM WAT (${res.checkOutDate}). Ready for housekeeping inspection.`;
+    }
+
+    for (const card of db.rfidCards) {
+      if (card.reservationId === res.id && card.status === 'Active') {
+        card.status = 'Expired';
+        card.autoExpired = true;
+        card.revokedAt = nowIso;
+        db.rfidAccessLogs.unshift({
+          id: `rflog_${Date.now()}_${processed}`,
+          branchId: res.branchId || 'br_vi',
+          cardUid: card.cardUid,
+          roomNumber: res.roomNumber,
+          guestName: res.guestName,
+          result: 'Denied',
+          reason: 'Automated 2:00 PM checkout expiration completed',
+          scannedAt: nowIso,
+        });
+      }
+    }
+
+    const folio = res.folioId ? db.folios.find((f) => f.id === res.folioId) : null;
+    if (folio && folio.balanceNgn <= 0) {
+      folio.status = 'Closed';
+      folio.closedAt = nowIso;
+    }
+
+    db.activityLogs.unshift({
+      id: `act_auto_${Date.now()}_${processed}`,
+      branchId: res.branchId || 'br_vi',
+      action: 'Automated 2:00 PM Checkout & RFID Deactivation',
+      department: 'Front Desk',
+      actorName: 'Automated 2:00 PM Scheduler',
+      actorRole: 'System',
+      details: `${res.bookingRef} (${res.guestName} · Rm ${res.roomNumber}) checked out at 2:00 PM cutoff; RFID expired and room set to Awaiting Cleaning.`,
+      createdAt: nowIso,
+    });
+
+    recordSecurityAudit(db, {
+      actorStaffId: 'system_2pm',
+      actorName: 'Automated 2:00 PM Checkout Engine',
+      actorRole: 'System',
+      branchId: res.branchId || 'br_vi',
+      action: 'Auto Checkout & RFID Keycard Expired',
+      resourceType: 'Reservation',
+      resourceId: res.bookingRef,
+      summary: `Room ${res.roomNumber} (${res.guestName}) processed at 2:00 PM cutoff; RFID deactivated.`,
+    });
+
+    processed += 1;
+  }
+
+  return processed;
+}
+
+export async function runAutomatedCheckoutSweep(): Promise<number> {
+  const db = loadDb();
+  const nowMs = Date.now();
+  const hasDue = db.reservations.some((res) => {
+    if (res.status !== 'Checked In') return false;
+    const cutoffMs = new Date(res.scheduledCheckOutAt || buildScheduledCheckOutIso(res.checkOutDate)).getTime();
+    return !Number.isNaN(cutoffMs) && nowMs >= cutoffMs;
+  });
+  if (!hasDue) return 0;
+  return withTransaction((draft) => applyAutomatedCheckoutSweepOnDb(draft));
+}
+
+export async function createEncryptedBackup(
+  actor: StaffUser,
+  notes: string
+): Promise<BackupSnapshotRecord> {
+  return withTransaction((db) => {
+    if (!fs.existsSync(BACKUP_DIR)) {
+      fs.mkdirSync(BACKUP_DIR, { recursive: true });
+    }
+    if (!Array.isArray(db.backups)) db.backups = [];
+    if (typeof db.counters.backup !== 'number') db.counters.backup = db.backups.length + 1;
+    const seq = db.counters.backup++;
+    const backupRef = `BKP-2611-${String(seq).padStart(3, '0')}`;
+    const filename = `${backupRef.toLowerCase()}_${Date.now()}.gladmann.enc`;
+    const fullPath = path.join(BACKUP_DIR, filename);
+
+    const serialized = JSON.stringify(db);
+    const checksumSha256 = crypto.createHash('sha256').update(serialized).digest('hex');
+    const encryptedEnvelope = encryptSensitive(serialized);
+    fs.writeFileSync(fullPath, encryptedEnvelope, 'utf8');
+
+    const record: BackupSnapshotRecord = {
+      id: `bkp_${Date.now()}_${seq}`,
+      backupRef,
+      filename,
+      createdByStaffId: actor.id,
+      createdByName: actor.name,
+      checksumSha256,
+      encrypted: true,
+      sizeBytes: Buffer.byteLength(encryptedEnvelope, 'utf8'),
+      recordCounts: {
+        branches: db.branches.length,
+        reservations: db.reservations.length,
+        folios: db.folios.length,
+        ledgerTransactions: db.ledgerTransactions.length,
+        inventoryItems: db.inventoryItems.length,
+        auditEntries: db.securityAuditTrails.length,
+      },
+      notes: notes || 'Encrypted operational & ledger snapshot',
+      createdAt: new Date().toISOString(),
+    };
+    db.backups.unshift(record);
+    recordSecurityAudit(db, {
+      actorStaffId: actor.id,
+      actorName: actor.name,
+      actorRole: actor.role,
+      branchId: actor.branchId,
+      action: 'Encrypted Database Backup Created',
+      resourceType: 'BackupSnapshot',
+      resourceId: backupRef,
+      summary: `Created encrypted backup ${filename} (SHA-256: ${checksumSha256.slice(0, 16)}...)`,
+    });
+    return record;
+  });
+}
+
+export async function restoreEncryptedBackup(
+  backupId: string,
+  actor: StaffUser
+): Promise<{ restoredRef: string; safetyBackupRef: string }> {
+  // Always create a pre-restore safety snapshot first
+  const safety = await createEncryptedBackup(actor, `Pre-restore safety snapshot before restoring ${backupId}`);
+  let restoredRef = '';
+
+  await withTransaction((currentDb) => {
+    const targetMeta = currentDb.backups.find((b) => b.id === backupId);
+    if (!targetMeta) throw new Error('Selected backup snapshot was not found.');
+    const fullPath = path.join(BACKUP_DIR, targetMeta.filename);
+    if (!fs.existsSync(fullPath)) {
+      throw new Error('Encrypted backup file is missing from vault storage.');
+    }
+    const encrypted = fs.readFileSync(fullPath, 'utf8');
+    const decrypted = decryptSensitive(encrypted);
+    if (!decrypted) {
+      throw new Error('Failed to decrypt backup snapshot (key or integrity mismatch).');
+    }
+    const checksum = crypto.createHash('sha256').update(decrypted).digest('hex');
+    if (checksum !== targetMeta.checksumSha256) {
+      throw new Error('Backup integrity check failed (SHA-256 checksum mismatch).');
+    }
+    const restoredDb = JSON.parse(decrypted) as HotelDatabase;
+    // Preserve current backups list & current sessions so actor stays connected, plus append audit trail
+    restoredDb.backups = currentDb.backups;
+    restoredDb.sessions = currentDb.sessions;
+    recordSecurityAudit(restoredDb, {
+      actorStaffId: actor.id,
+      actorName: actor.name,
+      actorRole: actor.role,
+      branchId: actor.branchId,
+      action: 'Database Restored from Encrypted Backup',
+      resourceType: 'BackupSnapshot',
+      resourceId: targetMeta.backupRef,
+      summary: `Restored HMS database from ${targetMeta.backupRef} (Safety backup: ${safety.backupRef}).`,
+    });
+    restoredRef = targetMeta.backupRef;
+    // Mutate current clone in place so withTransaction persists it atomically
+    for (const k of Object.keys(currentDb) as Array<keyof HotelDatabase>) {
+      delete (currentDb as any)[k];
+    }
+    Object.assign(currentDb, restoredDb);
+  });
+
+  return { restoredRef, safetyBackupRef: safety.backupRef };
+}
+
+export function touchActiveSession(sessionId: string, idleMinutes = 30): void {
+  const db = loadDb();
+  const sess = db.sessions.find((s) => s.id === sessionId);
+  if (sess && !sess.revoked) {
+    const now = Date.now();
+    sess.lastActivityAt = new Date(now).toISOString();
+    sess.idleExpiresAt = new Date(now + idleMinutes * 60_000).toISOString();
+  }
+}
+
+export function recalculateFolio(db: HotelDatabase, folioId: string): Folio | null {
+  const folio = db.folios.find((f) => f.id === folioId);
+  if (!folio) return null;
+
+  const entries = db.folioEntries.filter((e) => e.folioId === folioId && e.voidStatus !== 'Voided');
+  let charges = 0;
+  let payments = 0;
+  let discounts = 0;
+  let adjustments = 0;
+
+  for (const entry of entries) {
+    if (entry.entryType === 'Charge') charges += entry.amountNgn;
+    else if (entry.entryType === 'Payment') payments += entry.amountNgn;
+    else if (entry.entryType === 'Discount') discounts += entry.amountNgn;
+    else if (entry.entryType === 'Adjustment') adjustments += entry.amountNgn;
+    else if (entry.entryType === 'Refund') payments -= entry.amountNgn;
+  }
+
+  folio.totalChargesNgn = Math.round(charges);
+  folio.totalPaymentsNgn = Math.round(payments);
+  folio.totalDiscountsNgn = Math.round(discounts);
+  folio.totalAdjustmentsNgn = Math.round(adjustments);
+  folio.balanceNgn = Math.round(charges + adjustments - discounts - payments);
+  return folio;
+}
+
+export function getPublicCatalog(): PublicHotelCatalog {
+  const db = loadDb();
+  const activeBranches = db.branches.filter((b) => b.active);
+  const availabilitySummary = db.categories.map((cat) => {
+    const catRooms = db.rooms.filter((r) => r.categoryId === cat.id);
+    const availableNow = catRooms.filter((r) => r.status === 'Available' || r.status === 'Inspected').length;
+    return {
+      categoryId: cat.id,
+      totalRooms: catRooms.length,
+      availableNow,
+    };
+  });
+
+  return {
+    hotelName: 'Gladmann Hotel',
+    timezone: HOTEL_TIMEZONE,
+    currency: HOTEL_CURRENCY,
+    branches: activeBranches.map((b) => ({ id: b.id, code: b.code, name: b.name, city: b.city })),
+    categories: db.categories,
+    availabilitySummary,
+    menuHighlights: db.menuItems.filter((m) => m.active).slice(0, 6),
+  };
+}
+
+export function getAllowedBranchIdsForUser(db: HotelDatabase, viewer?: StaffUser): Set<string> | null {
+  if (!viewer) return null;
+  if (viewer.role === 'Super Administrator' || viewer.role === 'Auditor') {
+    return null; // Group-wide access
+  }
+  if (viewer.role === 'Managing Director' || viewer.role === 'General Manager') {
+    const ids = viewer.assignedBranchIds && viewer.assignedBranchIds.length > 0
+      ? viewer.assignedBranchIds
+      : [viewer.branchId || 'br_vi'];
+    return new Set(ids);
+  }
+  if (viewer.role === 'Supervisor') {
+    return new Set([viewer.branchId || 'br_vi']);
+  }
+  return new Set([viewer.branchId || 'br_vi']);
+}
+
+export function getManagementSnapshot(viewer?: StaffUser): ManagementStateSnapshot {
+  const db = loadDb();
+  const allowedBranches = getAllowedBranchIdsForUser(db, viewer);
+  const inBranch = <T extends { branchId?: string }>(arr: T[]): T[] => {
+    if (!allowedBranches) return arr;
+    return arr.filter((item) => allowedBranches.has(item.branchId || 'br_vi'));
+  };
+
+  const canViewSecurityAdmin =
+    !viewer || viewer.role === 'Super Administrator' || viewer.role === 'Auditor';
+  const canViewOwnSessions = Boolean(viewer);
+
+  // Mask guest ID numbers except for authorized Front Desk / Audit / Super Admin staff
+  const canSeeMaskedReservation = (res: HotelDatabase['reservations'][number]) => ({
+    ...res,
+    idNumberEncrypted: undefined,
+    idNumber: res.idNumber || maskSensitive(decryptSensitive(res.idNumberEncrypted)),
+  });
+
+  const filterNotificationsForViewer = (list: StaffNotification[]) => {
+    if (!viewer) return [];
+    return inBranch(list).filter((n) => {
+      if (viewer.role === 'Super Administrator') return true;
+      return n.targetRoles.includes(viewer.role);
+    });
+  };
+
+  const branchFiltered: ManagementStateSnapshot = {
+    branches: allowedBranches ? db.branches.filter((b) => allowedBranches.has(b.id)) : db.branches,
+    branchTransfers:
+      !allowedBranches ||
+      viewer?.role === 'Super Administrator' ||
+      viewer?.role === 'Auditor' ||
+      viewer?.role === 'Supervisor'
+        ? db.branchTransfers
+        : db.branchTransfers.filter(
+            (t) => allowedBranches.has(t.fromBranchId) || allowedBranches.has(t.toBranchId)
+          ),
+    executiveReviews: allowedBranches
+      ? db.executiveReviews.filter((r) => allowedBranches.has(r.branchId))
+      : db.executiveReviews,
+    categories: db.categories,
+    rooms: inBranch(db.rooms),
+    reservations: inBranch(db.reservations).map(canSeeMaskedReservation),
+    folios: inBranch(db.folios),
+    folioEntries: inBranch(db.folioEntries),
+    pendingFolioCharges: inBranch(db.pendingFolioCharges || []),
+    corporateAccounts: inBranch(db.corporateAccounts || []),
+    corporatePayments: inBranch(db.corporatePayments || []),
+    halls: inBranch(db.halls || []),
+    eventBookings: inBranch(db.eventBookings || []),
+    menuItems: db.menuItems,
+    posOrders: inBranch(db.posOrders),
+    laundryServices: db.laundryServices,
+    laundryOrders: inBranch(db.laundryOrders),
+    inventoryItems: inBranch(db.inventoryItems),
+    stockRequisitions: inBranch(db.stockRequisitions),
+    damagedStockReports: inBranch(db.damagedStockReports || []),
+    marketLists: inBranch(db.marketLists || []),
+    purchaseCommitments: inBranch(db.purchaseCommitments),
+    purchaseRequests: inBranch(db.purchaseRequests || []),
+    inventoryMovements: inBranch(db.inventoryMovements),
+    ledgerTransactions: inBranch(db.ledgerTransactions),
+    expenses: inBranch(db.expenses),
+    approvals: inBranch(db.approvals),
+    shiftReports: inBranch(db.shiftReports),
+    shiftLogs: inBranch(db.shiftLogs || []),
+    shiftHandovers: inBranch(db.shiftHandovers || []),
+    auditFindings: inBranch(db.auditFindings || []),
+    posTerminals: inBranch(db.posTerminals || []),
+    posCatalogLogs: db.posCatalogLogs || [],
+    voidRequests: inBranch(db.voidRequests || []),
+    recipeCostings: db.recipeCostings || [],
+    rfidCards: inBranch(db.rfidCards),
+    rfidAccessLogs: inBranch(db.rfidAccessLogs),
+    activityLogs: inBranch(db.activityLogs),
+    notifications: filterNotificationsForViewer(db.notifications || []),
+    staffUsers:
+      viewer?.role === 'Super Administrator' || viewer?.role === 'Supervisor'
+        ? db.staff.map(sanitizeStaffUser)
+        : db.staff
+            .filter((s) => !allowedBranches || allowedBranches.has(s.branchId || 'br_vi'))
+            .map(sanitizeStaffUser),
+    sessions: canViewSecurityAdmin
+      ? db.sessions
+      : canViewOwnSessions && viewer
+        ? db.sessions.filter((s) => s.staffId === viewer.id)
+        : [],
+    loginAttempts: canViewSecurityAdmin ? db.loginAttempts : [],
+    securityAuditTrails: canViewSecurityAdmin
+      ? db.securityAuditTrails
+      : viewer?.role === 'Managing Director' || viewer?.role === 'General Manager'
+        ? db.securityAuditTrails.filter((t) => !allowedBranches || allowedBranches.has(t.branchId))
+        : [],
+    backups: viewer?.role === 'Super Administrator' ? db.backups : [],
+    securityPolicy: db.securityPolicy,
+    integrationStatus: {
+      firebaseConfigured: false,
+      storageMode: 'Node.js Atomic JSON Ledger + AES-256-GCM Encrypted Vault',
+      timezone: HOTEL_TIMEZONE,
+      currency: HOTEL_CURRENCY,
+      encryptionAlgorithm: 'AES-256-GCM + scrypt + RFC-6238 TOTP',
+    },
+  };
+
+  // Receptionist RBAC sanitization: strip Laundry Desk, Housekeeping logs/controls, Inventory, and Store data
+  if (viewer?.role === 'Receptionist') {
+    return {
+      ...branchFiltered,
+      laundryServices: [],
+      laundryOrders: [],
+      inventoryItems: [],
+      stockRequisitions: [],
+      damagedStockReports: [],
+      marketLists: [],
+      purchaseCommitments: [],
+      purchaseRequests: [],
+      inventoryMovements: [],
+      recipeCostings: [],
+      shiftLogs: branchFiltered.shiftLogs.filter(
+        (sl) => sl.unit === 'Front Desk' || sl.unit === 'Finance & Accounts'
+      ),
+      shiftHandovers: branchFiltered.shiftHandovers.filter(
+        (hv) => hv.unit === 'Front Desk' || hv.unit === 'Finance & Accounts'
+      ),
+    };
+  }
+
+  if (!viewer || viewer.role !== 'Supervisor') {
+    return branchFiltered;
+  }
+
+  const scope = getSupervisorScope(viewer.supervisorUnit);
+  const hasDept = (dept: string) => scope.departments.includes(dept as any);
+  const hasInvDept = (dept: string) =>
+    scope.canAccessCentralStoreAll || scope.inventoryDepartments.includes(dept as any);
+  const hasSalesPoint = (sp: string) => scope.salesPoints.includes(sp as any);
+
+  const isFrontDeskSup = scope.unit === 'Front Desk & Rooms';
+  const isPosSup = scope.unit === 'Restaurant & Bar POS';
+  const isLaundrySup = scope.unit === 'Laundry Desk';
+  const isHousekeepingSup = scope.unit === 'Housekeeping';
+  const isFinanceSup = scope.unit === 'Finance & Accounts';
+
+  return {
+    ...branchFiltered,
+    // Supervisors have exclusive branch transfer authority across all branches for staff/guests
+    branches: db.branches,
+    categories: isFrontDeskSup || isFinanceSup ? branchFiltered.categories : [],
+    rooms:
+      isFrontDeskSup || isHousekeepingSup || isFinanceSup
+        ? branchFiltered.rooms
+        : isPosSup || isLaundrySup
+          ? branchFiltered.rooms.filter((r) => r.status === 'Occupied' && Boolean(r.activeFolioId))
+          : [],
+    reservations: isFrontDeskSup || isFinanceSup ? branchFiltered.reservations : [],
+    folios:
+      isFrontDeskSup || isFinanceSup
+        ? branchFiltered.folios
+        : isPosSup || isLaundrySup
+          ? branchFiltered.folios.filter((f) => f.status === 'Open')
+          : [],
+    folioEntries: isFrontDeskSup || isFinanceSup ? branchFiltered.folioEntries : [],
+    pendingFolioCharges: isFrontDeskSup ? branchFiltered.pendingFolioCharges : [],
+    corporateAccounts: isFrontDeskSup || isFinanceSup ? branchFiltered.corporateAccounts : [],
+    corporatePayments: isFrontDeskSup || isFinanceSup ? branchFiltered.corporatePayments : [],
+    halls: isFrontDeskSup || isFinanceSup ? branchFiltered.halls : [],
+    eventBookings: isFrontDeskSup || isFinanceSup ? branchFiltered.eventBookings : [],
+    menuItems: isPosSup ? branchFiltered.menuItems : [],
+    posOrders: isPosSup || isFinanceSup ? branchFiltered.posOrders : [],
+    laundryServices: isLaundrySup ? branchFiltered.laundryServices : [],
+    laundryOrders: isLaundrySup || isFinanceSup ? branchFiltered.laundryOrders : [],
+    inventoryItems: isFinanceSup
+      ? branchFiltered.inventoryItems
+      : branchFiltered.inventoryItems.filter((item) => hasInvDept(item.department)),
+    stockRequisitions: isFinanceSup
+      ? branchFiltered.stockRequisitions
+      : branchFiltered.stockRequisitions.filter((req) => hasInvDept(req.department)),
+    damagedStockReports: isFinanceSup
+      ? branchFiltered.damagedStockReports
+      : branchFiltered.damagedStockReports.filter((d) => hasInvDept(d.department)),
+    purchaseCommitments:
+      scope.canAccessCentralStoreAll || isFinanceSup
+        ? branchFiltered.purchaseCommitments
+        : branchFiltered.purchaseCommitments.filter((po) => hasDept(po.department)),
+    purchaseRequests:
+      scope.canAccessCentralStoreAll || isFinanceSup
+        ? branchFiltered.purchaseRequests
+        : branchFiltered.purchaseRequests.filter((pr) => hasInvDept(pr.department)),
+    inventoryMovements: isFinanceSup
+      ? branchFiltered.inventoryMovements
+      : branchFiltered.inventoryMovements.filter((mv) => hasInvDept(mv.department)),
+    ledgerTransactions: isFinanceSup
+      ? branchFiltered.ledgerTransactions
+      : branchFiltered.ledgerTransactions.filter((tx) => hasDept(tx.department)),
+    expenses: isFinanceSup
+      ? branchFiltered.expenses
+      : branchFiltered.expenses.filter((exp) => hasDept(exp.department)),
+    approvals: isFinanceSup
+      ? branchFiltered.approvals
+      : branchFiltered.approvals.filter((apr) => hasDept(apr.department)),
+    shiftReports: isFinanceSup
+      ? branchFiltered.shiftReports
+      : branchFiltered.shiftReports.filter((sh) => hasDept(sh.department)),
+    shiftLogs: branchFiltered.shiftLogs.filter((log) => scope.operationalUnits.includes(log.unit)),
+    shiftHandovers: isFinanceSup
+      ? branchFiltered.shiftHandovers
+      : branchFiltered.shiftHandovers.filter(
+          (hov) => scope.operationalUnits.includes(hov.unit) || hasDept(hov.department)
+        ),
+    auditFindings: isFinanceSup
+      ? branchFiltered.auditFindings
+      : branchFiltered.auditFindings.filter((af) => hasDept(af.department)),
+    posTerminals: isFinanceSup
+      ? branchFiltered.posTerminals
+      : branchFiltered.posTerminals.filter((t) => hasSalesPoint(t.salesPoint)),
+    posCatalogLogs: isPosSup ? branchFiltered.posCatalogLogs : [],
+    voidRequests: isFinanceSup
+      ? branchFiltered.voidRequests
+      : branchFiltered.voidRequests.filter((vr) => hasDept(vr.department)),
+    recipeCostings: isPosSup ? branchFiltered.recipeCostings : [],
+    rfidCards: isFrontDeskSup ? branchFiltered.rfidCards : [],
+    rfidAccessLogs: isFrontDeskSup ? branchFiltered.rfidAccessLogs : [],
+    activityLogs: isFinanceSup
+      ? branchFiltered.activityLogs
+      : branchFiltered.activityLogs.filter((al) => hasDept(al.department)),
+    staffUsers: branchFiltered.staffUsers.filter(
+      (s) => s.id === viewer.id || isStaffInSupervisorScope(s, scope)
+    ),
+  };
+}
+
+// SSE subscriber registry for real-time updates across connected management & public views
+type SseListener = (event: string, data: unknown) => void;
+const sseListeners = new Set<SseListener>();
+
+export function subscribeSse(listener: SseListener): () => void {
+  sseListeners.add(listener);
+  return () => {
+    sseListeners.delete(listener);
+  };
+}
+
+export function broadcastStateUpdate(): void {
+  const payload = { updatedAt: new Date().toISOString() };
+  for (const listener of sseListeners) {
+    try {
+      listener('hotel_sync', payload);
+    } catch {
+      // Ignore closed stream errors
+    }
+  }
+}

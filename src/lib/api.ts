@@ -1,0 +1,742 @@
+import type {
+  BackupSnapshotRecord,
+  BranchTransferRecord,
+  CorporateAccount,
+  CorporatePaymentRecord,
+  DamagedStockReport,
+  EventBooking,
+  ExecutiveReportReview,
+  HotelBranch,
+  ManagementStateSnapshot,
+  MarketListRecord,
+  PublicHotelCatalog,
+  PurchaseRequest,
+  ShiftReport,
+  StaffNotification,
+  StaffRole,
+  StaffSession,
+  StaffUser,
+  SurchargeType,
+} from '../types/hotel';
+
+const TOKEN_KEY = 'gladmann_staff_token';
+const CSRF_KEY = 'gladmann_csrf_token';
+
+export type LoginResponse =
+  | {
+      mfaRequired: true;
+      challengeToken: string;
+      mfaMethod: string;
+      staffName: string;
+      staffRole: StaffRole;
+      verificationCodePreview: string;
+    }
+  | {
+      mfaRequired?: false;
+      user: StaffUser;
+      token: string;
+      csrfToken?: string;
+      sessionId?: string;
+    };
+
+export function getStoredToken(): string | null {
+  try {
+    return window.sessionStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredToken(token: string | null): void {
+  try {
+    if (token) {
+      window.sessionStorage.setItem(TOKEN_KEY, token);
+    } else {
+      window.sessionStorage.removeItem(TOKEN_KEY);
+    }
+  } catch {
+    // Ignore storage restriction errors
+  }
+}
+
+export function getStoredCsrf(): string | null {
+  try {
+    const fromStorage = window.sessionStorage.getItem(CSRF_KEY);
+    if (fromStorage) return fromStorage;
+    if (typeof document !== 'undefined' && document.cookie) {
+      for (const part of document.cookie.split(';')) {
+        const idx = part.indexOf('=');
+        if (idx === -1) continue;
+        if (part.slice(0, idx).trim() === 'gladmann_csrf') {
+          return decodeURIComponent(part.slice(idx + 1).trim());
+        }
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredCsrf(token: string | null): void {
+  try {
+    if (token) {
+      window.sessionStorage.setItem(CSRF_KEY, token);
+    } else {
+      window.sessionStorage.removeItem(CSRF_KEY);
+    }
+  } catch {
+    // Ignore storage restriction errors
+  }
+}
+
+async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
+  const token = getStoredToken();
+  const csrf = getStoredCsrf();
+  const headers = new Headers(options.headers || {});
+  if (!headers.has('Content-Type') && options.body) {
+    headers.set('Content-Type', 'application/json');
+  }
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  const method = (options.method || 'GET').toUpperCase();
+  if (csrf && !['GET', 'HEAD', 'OPTIONS'].includes(method) && !headers.has('X-CSRF-Token')) {
+    headers.set('X-CSRF-Token', csrf);
+  }
+
+  const res = await fetch(url, {
+    ...options,
+    headers,
+    credentials: 'include',
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data && data.error) || `Request failed (${res.status})`);
+  }
+  return data as T;
+}
+
+export const api = {
+  getPublicCatalog: () => request<PublicHotelCatalog>('/api/public/catalog'),
+
+  checkAvailability: (checkIn: string, checkOut: string, guests: number) =>
+    request<{
+      checkIn: string;
+      checkOut: string;
+      nights: number;
+      guests: number;
+      results: Array<{
+        category: PublicHotelCatalog['categories'][number];
+        availableCount: number;
+        nights: number;
+        estimatedTotalNgn: number;
+      }>;
+    }>(`/api/public/availability?checkIn=${encodeURIComponent(checkIn)}&checkOut=${encodeURIComponent(checkOut)}&guests=${guests}`),
+
+  createPublicReservation: (payload: {
+    categoryId: string;
+    checkInDate: string;
+    checkOutDate: string;
+    guestName: string;
+    guestPhone: string;
+    guestEmail: string;
+    guestCount: number;
+    depositNgn?: number;
+    paymentMethod?: string;
+  }) => request<{ reservation: any }>('/api/public/reservations', { method: 'POST', body: JSON.stringify(payload) }),
+
+  lookupPublicReservation: (bookingRef: string, contact: string) =>
+    request<{
+      bookingRef: string;
+      guestName: string;
+      categoryName: string;
+      roomNumber: string;
+      checkInDate: string;
+      checkOutDate: string;
+      nights: number;
+      nightlyRateNgn: number;
+      roomSubtotalNgn: number;
+      discountNgn: number;
+      depositNgn: number;
+      status: string;
+    }>(
+      `/api/public/reservations/lookup?bookingRef=${encodeURIComponent(bookingRef)}&contact=${encodeURIComponent(contact)}`
+    ),
+
+  login: async (email: string, password: string): Promise<LoginResponse> => {
+    const res = await request<LoginResponse>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    });
+    if (!('mfaRequired' in res && res.mfaRequired)) {
+      const authed = res as { user: StaffUser; token: string; csrfToken?: string };
+      setStoredToken(authed.token);
+      if (authed.csrfToken) setStoredCsrf(authed.csrfToken);
+    }
+    return res;
+  },
+
+  verifyMfa: async (challengeToken: string, code: string): Promise<StaffUser> => {
+    const res = await request<{ user: StaffUser; token: string; csrfToken?: string; sessionId?: string }>(
+      '/api/auth/mfa/verify',
+      {
+        method: 'POST',
+        body: JSON.stringify({ challengeToken, code }),
+      }
+    );
+    setStoredToken(res.token);
+    if (res.csrfToken) setStoredCsrf(res.csrfToken);
+    return res.user;
+  },
+
+  changePassword: (currentPassword: string, newPassword: string) =>
+    request<{ ok: boolean }>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    }),
+
+  logout: async () => {
+    try {
+      await request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
+    } finally {
+      setStoredToken(null);
+      setStoredCsrf(null);
+    }
+    return { ok: true };
+  },
+
+  getMe: async () => {
+    const res = await request<{ user: StaffUser; csrfToken?: string; sessionId?: string }>('/api/auth/me');
+    if (res.csrfToken) setStoredCsrf(res.csrfToken);
+    return res;
+  },
+
+  getManagementState: () => request<ManagementStateSnapshot>('/api/staff/state'),
+
+  // Security & Backups
+  getMfaSetup: () =>
+    request<{ mfaEnabled: boolean; secretPreview: string; currentTotp: string }>('/api/staff/security/mfa-setup'),
+
+  revokeSession: (id: string) =>
+    request<{ session: StaffSession }>(`/api/staff/security/sessions/${id}/revoke`, { method: 'POST' }),
+
+  unlockUserAccount: (userId: string) =>
+    request<{ ok: boolean; email: string }>('/api/staff/security/unlock-user', {
+      method: 'POST',
+      body: JSON.stringify({ userId }),
+    }),
+
+  updateSecurityPolicy: (payload: Record<string, unknown>) =>
+    request<{ securityPolicy: ManagementStateSnapshot['securityPolicy'] }>('/api/staff/security/policy', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  createEncryptedBackup: (notes?: string) =>
+    request<{ backup: BackupSnapshotRecord }>('/api/staff/security/backups', {
+      method: 'POST',
+      body: JSON.stringify({ notes }),
+    }),
+
+  restoreEncryptedBackup: (backupId: string, confirmation: string) =>
+    request<{ restoredRef: string; safetyBackupRef: string }>(`/api/staff/security/backups/${backupId}/restore`, {
+      method: 'POST',
+      body: JSON.stringify({ confirmation }),
+    }),
+
+  // Multi-Branch & Executive Reviews & Branch Transfers
+  createBranch: (payload: Record<string, unknown>) =>
+    request<{ branch: HotelBranch }>('/api/staff/branches', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateBranch: (id: string, payload: Record<string, unknown>) =>
+    request<{ branch: HotelBranch }>(`/api/staff/branches/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  assignExecutiveBranches: (payload: { staffId: string; assignedBranchIds: string[]; canReviewReports: boolean }) =>
+    request<{ ok: boolean; assignedBranchIds: string[]; canReviewReports: boolean }>(
+      '/api/staff/branches/assign-executive',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  submitExecutiveReview: (payload: {
+    branchId: string;
+    reportScope: string;
+    decision: 'Acknowledged' | 'Flagged for Action' | 'Approved';
+    comment: string;
+  }) =>
+    request<{ review: ExecutiveReportReview }>('/api/staff/executive-reviews', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  transferStaffBranch: (payload: {
+    staffId: string;
+    toBranchId: string;
+    effectiveDate: string;
+    reason: string;
+  }) =>
+    request<{ transfer: BranchTransferRecord }>('/api/staff/transfers/staff', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  transferGuestBranch: (payload: {
+    reservationId: string;
+    toBranchId: string;
+    targetRoomId?: string;
+    reason: string;
+  }) =>
+    request<{ transfer: BranchTransferRecord }>('/api/staff/transfers/guest', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // Front Desk, 2PM Auto-Checkout & Extensions
+  createCategory: (payload: Record<string, unknown>) =>
+    request('/api/staff/categories', { method: 'POST', body: JSON.stringify(payload) }),
+
+  updateCategory: (id: string, payload: Record<string, unknown>) =>
+    request(`/api/staff/categories/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+
+  createRoom: (payload: Record<string, unknown>) =>
+    request('/api/staff/rooms', { method: 'POST', body: JSON.stringify(payload) }),
+
+  updateRoomStatus: (id: string, status: string, notes?: string) =>
+    request(`/api/staff/rooms/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status, notes }) }),
+
+  createStaffReservation: (payload: Record<string, unknown>) =>
+    request<{ reservation: any; pendingApproval: boolean }>('/api/staff/reservations', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  checkInReservation: (id: string, payload: Record<string, unknown>) =>
+    request(`/api/staff/reservations/${id}/check-in`, { method: 'POST', body: JSON.stringify(payload) }),
+
+  cancelReservation: (id: string) =>
+    request(`/api/staff/reservations/${id}/cancel`, { method: 'PATCH' }),
+
+  runAutomatedCheckoutSweep: () =>
+    request<{ processedCount: number }>('/api/staff/reservations/run-auto-checkout', { method: 'POST' }),
+
+  extendReservationStay: (reservationId: string, payload: { additionalDays: number; reason: string }) =>
+    request<{ reservation: any; extension: any; pendingApproval: boolean }>(
+      `/api/staff/reservations/${reservationId}/extend`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  postFolioEntry: (folioId: string, payload: Record<string, unknown>) =>
+    request(`/api/staff/folios/${folioId}/entries`, { method: 'POST', body: JSON.stringify(payload) }),
+
+  checkoutFolio: (folioId: string, payload: Record<string, unknown>) =>
+    request(`/api/staff/folios/${folioId}/checkout`, { method: 'POST', body: JSON.stringify(payload) }),
+
+  updateFolioSurcharge: (
+    folioId: string,
+    payload: {
+      surchargeType: SurchargeType;
+      surchargePct: number;
+      surchargeFixedNgn: number;
+      surchargeDescription?: string;
+      note?: string;
+    }
+  ) =>
+    request<{ folio: any }>(`/api/staff/folios/${folioId}/surcharge`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  postCityLedgerTransaction: (
+    folioId: string,
+    payload: {
+      actionType: 'Payment' | 'Refund';
+      amountNgn: number;
+      paymentMethod: string;
+      description?: string;
+    }
+  ) =>
+    request<{ entry: any; folio: any }>(`/api/staff/city-ledger/${folioId}/transaction`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // Corporate Accounts & Group Folios
+  createCorporateAccount: (payload: Record<string, unknown>) =>
+    request<{ account: CorporateAccount }>('/api/staff/corporate-accounts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateCorporateAccount: (id: string, payload: Record<string, unknown>) =>
+    request<{ account: CorporateAccount }>(`/api/staff/corporate-accounts/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  linkFolioToCorporateAccount: (
+    accountId: string,
+    payload: { folioId: string; applyAgreedDiscount?: boolean; applySurcharge?: boolean }
+  ) =>
+    request<{ folio: any }>(`/api/staff/corporate-accounts/${accountId}/link-folio`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  postCorporateGroupPayment: (
+    accountId: string,
+    payload: {
+      paymentMethod: string;
+      referenceNote?: string;
+      terminalPayment?: Record<string, unknown>;
+      allocations: Array<{ folioId: string; amountNgn: number }>;
+    }
+  ) =>
+    request<{ payment: CorporatePaymentRecord }>(`/api/staff/corporate-accounts/${accountId}/group-payment`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // Events & Hall Management
+  createEventBooking: (payload: Record<string, unknown>) =>
+    request<{ booking: EventBooking }>('/api/staff/events', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  postEventPayment: (
+    eventId: string,
+    payload: {
+      paymentMethod: string;
+      terminalPayment?: Record<string, unknown>;
+      allocations: Array<{ serviceLineId: string; amountNgn: number }>;
+    }
+  ) =>
+    request<{ booking: EventBooking }>(`/api/staff/events/${eventId}/payments`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // POS & Laundry
+  createPosOrder: (payload: Record<string, unknown>) =>
+    request('/api/staff/pos/orders', { method: 'POST', body: JSON.stringify(payload) }),
+
+  updatePosOrderStatus: (id: string, status: string) =>
+    request(`/api/staff/pos/orders/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }),
+
+  createLaundryOrder: (payload: Record<string, unknown>) =>
+    request('/api/staff/laundry/orders', { method: 'POST', body: JSON.stringify(payload) }),
+
+  updateLaundryStatus: (id: string, status: string) =>
+    request(`/api/staff/laundry/orders/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }),
+
+  // Inventory, Requisitions, Damaged Stock & Market Lists
+  createRequisition: (payload: Record<string, unknown>) =>
+    request('/api/staff/inventory/requisitions', { method: 'POST', body: JSON.stringify(payload) }),
+
+  releaseRequisition: (
+    id: string,
+    payload?: {
+      itemIds?: string[];
+      lines?: Array<{ itemId: string; quantityToRelease?: number }>;
+    }
+  ) =>
+    request<{ requisition: any }>(`/api/staff/inventory/requisitions/${id}/release`, {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+
+  rejectRequisition: (
+    id: string,
+    reasonOrPayload?: string | { reason?: string; itemIds?: string[] }
+  ) => {
+    const body =
+      typeof reasonOrPayload === 'string'
+        ? { reason: reasonOrPayload }
+        : reasonOrPayload || {};
+    return request<{ requisition: any }>(`/api/staff/inventory/requisitions/${id}/reject`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  createPurchaseRequest: (payload: {
+    itemId?: string | null;
+    itemName: string;
+    unit: string;
+    department: string;
+    quantity: number;
+    estimatedUnitCostNgn: number;
+    supplierName?: string;
+    reason: string;
+    dateNeeded: string;
+  }) =>
+    request<{ purchaseRequest: PurchaseRequest }>('/api/staff/inventory/purchase-requests', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  reviewPurchaseRequest: (
+    id: string,
+    payload: { decision: 'Approve' | 'Reject'; comment?: string }
+  ) =>
+    request<{ purchaseRequest: PurchaseRequest }>(`/api/staff/inventory/purchase-requests/${id}/review`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  convertPurchaseRequestToPo: (id: string) =>
+    request<{ purchaseRequest: PurchaseRequest; purchaseCommitment: any }>(
+      `/api/staff/inventory/purchase-requests/${id}/convert-to-po`,
+      { method: 'POST' }
+    ),
+
+  receivePurchaseRequestToStore: (
+    id: string,
+    payload?: { actualUnitCostNgn?: number; supplierName?: string; notes?: string }
+  ) =>
+    request<{ purchaseRequest: PurchaseRequest; grnRef: string; item: any }>(
+      `/api/staff/inventory/purchase-requests/${id}/receive`,
+      { method: 'POST', body: JSON.stringify(payload || {}) }
+    ),
+
+  markNotificationRead: (id: string) =>
+    request<{ notification: StaffNotification }>(`/api/staff/notifications/${id}/read`, {
+      method: 'POST',
+    }),
+
+  reportDamagedStock: (payload: {
+    itemId: string;
+    category: 'Damaged' | 'Expired' | 'Spoiled' | 'Missing / Unaccounted' | 'Unusable';
+    quantity: number;
+    location: 'Central Store' | 'Department';
+    dateIdentified: string;
+    reason: string;
+    evidenceName?: string;
+    evidenceDataUrl?: string;
+  }) =>
+    request<{ report: DamagedStockReport }>('/api/staff/inventory/damaged', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  reviewDamagedStock: (
+    reportId: string,
+    payload: { decision: 'Approve' | 'Reject'; reviewNote?: string; rejectionReason?: string }
+  ) =>
+    request<{ report: DamagedStockReport }>(`/api/staff/inventory/damaged/${reportId}/review`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  createMarketList: (payload: {
+    title: string;
+    department: string;
+    listDate: string;
+    items: Array<{
+      itemName: string;
+      inventoryItemId?: string | null;
+      unit: string;
+      qty: number;
+      marketPriceNgn: number;
+      actualPaidPriceNgn: number;
+      supplierName: string;
+    }>;
+  }) =>
+    request<{ marketList: MarketListRecord }>('/api/staff/cost-control/market-lists', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  createShiftHandover: (payload: {
+    moduleScope: 'POS' | 'Inventory';
+    unit: string;
+    incomingStaffId?: string | null;
+    summaryReport: string;
+    cashFloatNgn?: number;
+    stockAndEquipmentStatus?: string;
+    pendingTasks?: string;
+  }) =>
+    request<{ handover: any }>('/api/staff/shift-handovers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  acknowledgeShiftHandover: (
+    id: string,
+    payload: { acknowledgmentNote?: string; discrepancyFlagged?: boolean }
+  ) =>
+    request<{ handover: any }>(`/api/staff/shift-handovers/${id}/acknowledge`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  restockInventory: (payload: Record<string, unknown>) =>
+    request<{
+      reference?: string;
+      supplierName?: string | null;
+      item: any;
+      items?: any[];
+      movements?: any[];
+    }>('/api/staff/inventory/restock', { method: 'POST', body: JSON.stringify(payload) }),
+
+  receiveFolioCharge: (id: string) =>
+    request(`/api/staff/folio-charges/${id}/receive`, { method: 'POST' }),
+
+  rejectFolioCharge: (id: string, reason: string) =>
+    request(`/api/staff/folio-charges/${id}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+
+  recordExpense: (payload: Record<string, unknown>) =>
+    request('/api/staff/expenses', { method: 'POST', body: JSON.stringify(payload) }),
+
+  resolveApproval: (id: string, decision: 'Approved' | 'Rejected', reviewNotes?: string) =>
+    request(`/api/staff/approvals/${id}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify({ decision, reviewNotes }),
+    }),
+
+  // Shifts & Redesign Review / Flag / Adjustment
+  openShiftReport: (payload: Record<string, unknown>) =>
+    request('/api/staff/shifts/open', { method: 'POST', body: JSON.stringify(payload) }),
+
+  submitShiftReport: (id: string, payload: Record<string, unknown>) =>
+    request(`/api/staff/shifts/${id}/submit`, { method: 'POST', body: JSON.stringify(payload) }),
+
+  reconcileShift: (id: string, notes?: string) =>
+    request(`/api/staff/shifts/${id}/reconcile`, {
+      method: 'POST',
+      body: JSON.stringify({ notes }),
+    }),
+
+  reviewShiftRecord: (
+    id: string,
+    payload: { decision: 'Reviewed' | 'Clarification Requested'; comment: string; flaggedTransactionRefs?: string[] }
+  ) =>
+    request<{ shift: ShiftReport }>(`/api/staff/shifts/${id}/review`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  flagShiftTransaction: (shiftId: string, payload: { txRef: string; comment: string }) =>
+    request<{ shift: ShiftReport }>(`/api/staff/shifts/${shiftId}/flag-tx`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  adjustShiftCollection: (
+    shiftId: string,
+    payload: {
+      field: 'declaredCashNgn' | 'declaredPosNgn' | 'declaredTransferNgn' | 'declaredOtherNgn';
+      newValueNgn: number;
+      reason: string;
+    }
+  ) =>
+    request<{ shift: ShiftReport }>(`/api/staff/shifts/${shiftId}/adjust`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  createShiftLog: (payload: Record<string, unknown>) =>
+    request<{ shiftLog: any }>('/api/staff/shift-logs', { method: 'POST', body: JSON.stringify(payload) }),
+
+  updateShiftLog: (id: string, payload: Record<string, unknown>) =>
+    request<{ shiftLog: any }>(`/api/staff/shift-logs/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+
+  assignStaffUnit: (payload: Record<string, unknown>) =>
+    request<{ user: StaffUser }>('/api/staff/shift-logs/assign-unit', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  createAuditFinding: (payload: Record<string, unknown>) =>
+    request<{ finding: any }>('/api/staff/audit-findings', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateAuditFinding: (id: string, payload: Record<string, unknown>) =>
+    request<{ finding: any }>(`/api/staff/audit-findings/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  issueRfidCard: (payload: Record<string, unknown>) =>
+    request('/api/staff/rfid/issue', { method: 'POST', body: JSON.stringify(payload) }),
+
+  revokeRfidCard: (cardId: string, markLost = false) =>
+    request('/api/staff/rfid/revoke', { method: 'POST', body: JSON.stringify({ cardId, markLost }) }),
+
+  scanRfidCard: (cardUid: string, roomNumber: string) =>
+    request<{ log: any }>('/api/staff/rfid/scan', { method: 'POST', body: JSON.stringify({ cardUid, roomNumber }) }),
+
+  createPosTerminal: (payload: Record<string, unknown>) =>
+    request<{ terminal: any }>('/api/staff/pos-terminals', { method: 'POST', body: JSON.stringify(payload) }),
+
+  updatePosTerminal: (id: string, payload: Record<string, unknown>) =>
+    request<{ terminal: any }>(`/api/staff/pos-terminals/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+
+  addPosCatalogItem: (payload: Record<string, unknown>) =>
+    request<{ item: any; log: any }>('/api/staff/catalog/items', { method: 'POST', body: JSON.stringify(payload) }),
+
+  removePosCatalogItem: (id: string, reason: string) =>
+    request<{ item: any; log: any }>(`/api/staff/catalog/items/${id}/remove`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+
+  restorePosCatalogItem: (id: string, reason?: string) =>
+    request<{ item: any; log: any }>(`/api/staff/catalog/items/${id}/restore`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+
+  createVoidRequest: (payload: { sourceType: 'POS' | 'Laundry' | 'Front Desk'; sourceId: string; flagReason: string }) =>
+    request<{ voidRequest: any }>('/api/staff/void-requests', { method: 'POST', body: JSON.stringify(payload) }),
+
+  resolveVoidRequest: (id: string, payload: { decision: 'Voided' | 'Rejected'; adminNote?: string }) =>
+    request<{ voidRequest: any }>(`/api/staff/void-requests/${id}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  saveRecipeCosting: (payload: Record<string, unknown>) =>
+    request<{ costing: any }>('/api/staff/cost-control/recipes', { method: 'POST', body: JSON.stringify(payload) }),
+
+  reviewRecipeCosting: (
+    id: string,
+    payload: {
+      decision: 'Approve' | 'Reject';
+      note?: string;
+      roleSlot?: 'auditor' | 'administrator' | 'posSupervisor';
+    }
+  ) =>
+    request<{ costing: any }>(`/api/staff/cost-control/recipes/${id}/review`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  createStaffUser: (payload: Record<string, unknown>) =>
+    request<{ user: StaffUser }>('/api/staff/users', { method: 'POST', body: JSON.stringify(payload) }),
+
+  updateStaffUser: (id: string, payload: Record<string, unknown>) =>
+    request<{ user: StaffUser }>(`/api/staff/users/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+};
+
+export function subscribeToHotelEvents(onSync: () => void): () => void {
+  const source = new EventSource('/api/events');
+  source.addEventListener('hotel_sync', () => {
+    onSync();
+  });
+  return () => {
+    source.close();
+  };
+}

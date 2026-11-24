@@ -1,0 +1,6 @@
+{
+  "name": "Gladmann Hotel",
+  "description": "Full-stack hotel management, hospitality booking, departmental POS, finance, inventory, and RFID access control platform for Gladmann Hotel.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
