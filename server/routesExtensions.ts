@@ -32,7 +32,7 @@ import {
   withTransaction,
 } from './db.ts';
 import { buildScheduledCheckOutIso } from './seedExtensions.ts';
-import { addDaysToDateString, getLagosDateString, getLagosShiftDate } from './time.ts';
+import { addDaysToDateString, getLagosDateString, getLagosShiftDate, getLagosShiftDateFromIso } from './time.ts';
 import type { HotelDatabase } from './seed.ts';
 
 function computeCorporateSurcharge(
@@ -475,18 +475,21 @@ export function registerExtendedRoutes(router: express.Router, requireStaff: Req
             throw new Error('Your executive account is currently configured as View-Only without report-review permission.');
           }
           const targetBranchId = branchId || req.staffUser!.branchId || 'br_vi';
+          const targetBranchObj =
+            targetBranchId === 'ALL' ? null : db.branches.find((b) => b.id === targetBranchId);
           const branchName =
             targetBranchId === 'ALL'
               ? 'Consolidated Group (All Assigned Branches)'
-              : db.branches.find((b) => b.id === targetBranchId)?.name || targetBranchId;
+              : targetBranchObj?.name || targetBranchId;
 
           if (
             targetBranchId !== 'ALL' &&
             (req.staffUser!.role === 'Managing Director' || req.staffUser!.role === 'General Manager') &&
-            actorRecord?.assignedBranchIds &&
-            !actorRecord.assignedBranchIds.includes(targetBranchId)
+            ((actorRecord?.assignedBranchIds && !actorRecord.assignedBranchIds.includes(targetBranchId)) ||
+              !targetBranchObj ||
+              targetBranchObj.active === false)
           ) {
-            throw new Error('You are not assigned access to review reports for this branch.');
+            throw new Error('This branch is either deactivated or not assigned to your executive dashboard.');
           }
 
           if (typeof db.counters.execReview !== 'number') {
@@ -1038,6 +1041,10 @@ export function registerExtendedRoutes(router: express.Router, requireStaff: Req
           }
           target.status = 'Approved & Written Off';
 
+          const dmgShiftDate = getLagosShiftDateFromIso(nowIso);
+          const dmgOpenShift = db.shiftReports.find(
+            (s) => s.staffId === req.staffUser!.id && s.shiftDate === dmgShiftDate && s.status === 'Open'
+          );
           db.inventoryMovements.unshift({
             id: `imv_dmg_${Date.now()}`,
             branchId: target.branchId,
@@ -1052,7 +1059,11 @@ export function registerExtendedRoutes(router: express.Router, requireStaff: Req
             reference: target.reportRef,
             unitCostNgn: item.unitCostNgn,
             notes: `Auditor approved ${target.category} write-off: ${target.reason}`,
+            staffId: req.staffUser!.id,
             staffName: req.staffUser!.name,
+            shiftDate: dmgShiftDate,
+            shiftRef: dmgOpenShift?.shiftRef || `24H-${dmgShiftDate}`,
+            issuedTo: `${target.department} (${target.location})`,
             createdAt: nowIso,
           });
 
@@ -1594,7 +1605,7 @@ export function registerExtendedRoutes(router: express.Router, requireStaff: Req
           const seq = db.counters.corpPay++;
           const paymentRef = `CORP-PAY-${seq}`;
           const nowIso = new Date().toISOString();
-          const method = (['Cash', 'POS', 'Bank Transfer', 'Corporate Account', 'Other'].includes(paymentMethod)
+          const method = (['Cash', 'POS', 'Bank Transfer', 'Corporate Account', 'Complimentary', 'Other'].includes(paymentMethod)
             ? paymentMethod
             : 'Bank Transfer') as PaymentMethod;
 
@@ -1826,7 +1837,7 @@ export function registerExtendedRoutes(router: express.Router, requireStaff: Req
         const booking = await withTransaction((db) => {
           const target = db.eventBookings.find((e) => e.id === req.params.id);
           if (!target) throw new Error('Event booking not found.');
-          const method = (['Cash', 'POS', 'Bank Transfer', 'Corporate Account', 'Other'].includes(paymentMethod)
+          const method = (['Cash', 'POS', 'Bank Transfer', 'Corporate Account', 'Complimentary', 'Other'].includes(paymentMethod)
             ? paymentMethod
             : 'Bank Transfer') as PaymentMethod;
           const nowIso = new Date().toISOString();
@@ -2461,6 +2472,10 @@ export function registerExtendedRoutes(router: express.Router, requireStaff: Req
           inv.currentStock = inv.storeStock;
           inv.unitCostNgn = finalCost;
 
+          const prShiftDate = getLagosShiftDateFromIso(nowIso);
+          const prOpenShift = db.shiftReports.find(
+            (s) => s.staffId === req.staffUser!.id && s.shiftDate === prShiftDate && s.status === 'Open'
+          );
           db.inventoryMovements.unshift({
             id: `imv_pr_${Date.now()}`,
             branchId: pr.branchId,
@@ -2476,7 +2491,11 @@ export function registerExtendedRoutes(router: express.Router, requireStaff: Req
             supplierName: vendor,
             unitCostNgn: finalCost,
             notes: sanitizePlainText(notes || `Received from approved ${pr.prRef}`, 200),
+            staffId: req.staffUser!.id,
             staffName: req.staffUser!.name,
+            shiftDate: prShiftDate,
+            shiftRef: prOpenShift?.shiftRef || `24H-${prShiftDate}`,
+            issuedTo: 'Central Store',
             createdAt: nowIso,
           });
 
@@ -2577,7 +2596,7 @@ export function registerExtendedRoutes(router: express.Router, requireStaff: Req
           }
 
           const validMethod: PaymentMethod = (
-            ['Cash', 'POS', 'Bank Transfer', 'Corporate Account', 'Other'].includes(paymentMethod)
+            ['Cash', 'POS', 'Bank Transfer', 'Corporate Account', 'Complimentary', 'Other'].includes(paymentMethod)
               ? paymentMethod
               : 'Bank Transfer'
           ) as PaymentMethod;

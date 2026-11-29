@@ -24,6 +24,7 @@ import {
   formatLagosDateTime,
   formatNgn,
   formatRoleLabel,
+  getLagosShiftDateFromIso,
   getLagosToday,
   getRoomStatusTone,
   getUserGroupDescription,
@@ -48,6 +49,7 @@ import type {
 import { ShiftRecordsPanel } from './ShiftRecordsPanel';
 import { ShiftHandoverQuickModal } from './ShiftHandoverView';
 import { DamagedStockView } from './DamagedStockView';
+import { RfidAuditLogPanel } from './RfidAuditLogPanel';
 import {
   createDefaultTerminalSelection,
   PosTerminalSelector,
@@ -69,7 +71,9 @@ export const LaundryView: React.FC<SharedModuleProps> = ({ state, user, onRefres
   const [categoryFilter, setCategoryFilter] = useState<string>('All');
   const [cart, setCart] = useState<Array<{ item: LaundryServiceItem; qty: number }>>([]);
   const [customerType, setCustomerType] = useState<'In-House Guest' | 'Outside Customer'>('In-House Guest');
-  const [paymentMethod, setPaymentMethod] = useState<'Room Charge' | 'Cash' | 'POS' | 'Bank Transfer'>('Room Charge');
+  const [paymentMethod, setPaymentMethod] = useState<
+    'Room Charge' | 'Cash' | 'POS' | 'Bank Transfer' | 'Corporate Account' | 'Complimentary'
+  >('Room Charge');
   const [roomNumber, setRoomNumber] = useState('');
   const [guestName, setGuestName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
@@ -532,7 +536,13 @@ export const LaundryView: React.FC<SharedModuleProps> = ({ state, user, onRefres
                 <select
                   value={paymentMethod}
                   onChange={(e) => {
-                    const nextMethod = e.target.value as 'Room Charge' | 'Cash' | 'POS' | 'Bank Transfer';
+                    const nextMethod = e.target.value as
+                      | 'Room Charge'
+                      | 'Cash'
+                      | 'POS'
+                      | 'Bank Transfer'
+                      | 'Corporate Account'
+                      | 'Complimentary';
                     setPaymentMethod(nextMethod);
                     if (nextMethod === 'Room Charge') setCustomerType('In-House Guest');
                   }}
@@ -544,6 +554,8 @@ export const LaundryView: React.FC<SharedModuleProps> = ({ state, user, onRefres
                   <option value="Cash">Cash</option>
                   <option value="POS">POS Card</option>
                   <option value="Bank Transfer">Bank Transfer</option>
+                  <option value="Corporate Account">Corporate / Company Account</option>
+                  <option value="Complimentary">Complimentary</option>
                 </select>
               </div>
 
@@ -1165,6 +1177,52 @@ export const InventoryView: React.FC<SharedModuleProps> = ({ state, user, onRefr
   const [expandedReqs, setExpandedReqs] = useState<Record<string, boolean>>({});
   const [expandedGrnRef, setExpandedGrnRef] = useState<string | null>(null);
   const [expandedMoveId, setExpandedMoveId] = useState<string | null>(null);
+
+  // Trackable Stock Movement Ledger filters (by Item, Date, Issued Shift/Staff, Type, Dept)
+  const [ledgerItemFilter, setLedgerItemFilter] = useState<string>('ALL');
+  const [ledgerDateFrom, setLedgerDateFrom] = useState<string>('');
+  const [ledgerDateTo, setLedgerDateTo] = useState<string>('');
+  const [ledgerStaffShiftFilter, setLedgerStaffShiftFilter] = useState<string>('ALL');
+  const [ledgerTypeFilter, setLedgerTypeFilter] = useState<string>('ALL');
+  const [ledgerDeptFilter, setLedgerDeptFilter] = useState<string>(() => singleLockedDept || 'ALL');
+
+  const ledgerStaffShiftOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const mv of scopedMovements) {
+      const sDate = mv.shiftDate || getLagosShiftDateFromIso(mv.createdAt, today);
+      const sRef = mv.shiftRef || `24H-${sDate}`;
+      const key = `${mv.staffName}__${sRef}`;
+      if (!map.has(key)) {
+        map.set(key, `${mv.staffName} (${sRef})`);
+      }
+    }
+    return Array.from(map.entries()).map(([value, label]) => ({ value, label }));
+  }, [scopedMovements, today]);
+
+  const filteredLedgerMovements = useMemo(() => {
+    return scopedMovements.filter((mv) => {
+      if (ledgerItemFilter !== 'ALL' && mv.itemId !== ledgerItemFilter) return false;
+      if (ledgerDeptFilter !== 'ALL' && mv.department !== ledgerDeptFilter) return false;
+      if (ledgerTypeFilter !== 'ALL' && mv.movementType !== ledgerTypeFilter) return false;
+      const mvShiftDate = mv.shiftDate || getLagosShiftDateFromIso(mv.createdAt, today);
+      if (ledgerDateFrom && mvShiftDate < ledgerDateFrom) return false;
+      if (ledgerDateTo && mvShiftDate > ledgerDateTo) return false;
+      if (ledgerStaffShiftFilter !== 'ALL') {
+        const mvKey = `${mv.staffName}__${mv.shiftRef || `24H-${mvShiftDate}`}`;
+        if (mvKey !== ledgerStaffShiftFilter && mv.staffName !== ledgerStaffShiftFilter) return false;
+      }
+      return true;
+    });
+  }, [
+    scopedMovements,
+    ledgerItemFilter,
+    ledgerDeptFilter,
+    ledgerTypeFilter,
+    ledgerDateFrom,
+    ledgerDateTo,
+    ledgerStaffShiftFilter,
+    today,
+  ]);
 
   // Digital Shift Handover modal state
   const [handoverModalOpen, setHandoverModalOpen] = useState(false);
@@ -3887,117 +3945,311 @@ export const InventoryView: React.FC<SharedModuleProps> = ({ state, user, onRefr
 
       {/* TAB 3: IMMUTABLE INVENTORY MOVEMENT LEDGER */}
       {invSectionTab === 'ledger' && (
-        <div className="bg-white border border-slate-200 rounded-lg p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <h3 className="text-sm font-semibold text-[#0B192C]">
-              Immutable Inventory Movement Ledger ({scopedMovements.length})
-            </h3>
-            <button
-              type="button"
-              onClick={() =>
-                exportToExcel(
-                  `gladmann_inventory_movements_${today}`,
-                  'Inventory Movements',
-                  [
-                    { header: 'Timestamp', value: (m) => formatLagosDateTime(m.createdAt) },
-                    { header: 'Location', value: (m) => m.location || 'Department' },
-                    { header: 'Department', value: (m) => m.department },
-                    { header: 'Item', value: (m) => m.itemName },
-                    { header: 'Movement Type', value: (m) => m.movementType },
-                    { header: 'Delta', value: (m) => m.quantityDelta },
-                    { header: 'New Balance', value: (m) => m.newStock },
-                    { header: 'Reference', value: (m) => m.reference },
-                    { header: 'Staff', value: (m) => m.staffName },
-                  ],
-                  scopedMovements
-                )
-              }
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 rounded text-xs font-semibold text-[#0B192C] hover:bg-slate-50 cursor-pointer"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
-              Export Excel
-            </button>
+        <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold text-[#0B192C]">
+                Trackable Stock Movement Ledger ({filteredLedgerMovements.length} of {scopedMovements.length})
+              </h3>
+              <p className="text-xs text-slate-500">
+                Track store receipts, departmental releases, POS stock deductions, and write-offs by item, 24h shift date, and issuing staff/shift.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setLedgerDateFrom(today);
+                  setLedgerDateTo(today);
+                }}
+                className="px-3 py-1.5 border border-slate-300 rounded text-xs font-medium text-[#0B192C] hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+              >
+                Today&apos;s 24h Shift
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  printDocument({
+                    format: 'invoice',
+                    title: 'Stock Movement Tracking Report',
+                    docRef: `MOV-${today}`,
+                    subtitle: 'Central Store & Departmental Floor Movements',
+                    issuedAt: formatLagosDateTime(new Date().toISOString()),
+                    issuedBy: user.name,
+                    meta: [
+                      { label: 'Date Scope', value: `${ledgerDateFrom || 'Start'} → ${ledgerDateTo || 'Latest'}` },
+                      { label: 'Records Shown', value: `${filteredLedgerMovements.length}` },
+                    ],
+                    columns: [
+                      { header: 'Shift Date' },
+                      { header: 'Shift / Staff' },
+                      { header: 'Item' },
+                      { header: 'Dept / Location' },
+                      { header: 'Type' },
+                      { header: 'Delta', align: 'right' },
+                      { header: 'Balance', align: 'right' },
+                      { header: 'Ref' },
+                    ],
+                    rows: filteredLedgerMovements.map((m) => [
+                      m.shiftDate || getLagosShiftDateFromIso(m.createdAt, today),
+                      `${m.shiftRef || '24H'} · ${m.staffName}`,
+                      m.itemName,
+                      `${m.department} (${m.location || 'Department'})`,
+                      m.movementType,
+                      m.quantityDelta > 0 ? `+${m.quantityDelta}` : String(m.quantityDelta),
+                      String(m.newStock),
+                      m.reference,
+                    ]),
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 rounded text-xs font-semibold text-[#0B192C] hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                Print
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  exportToExcel(
+                    `gladmann_inventory_movements_${today}`,
+                    'Inventory Movements',
+                    [
+                      { header: 'Timestamp', value: (m) => formatLagosDateTime(m.createdAt) },
+                      { header: 'Shift Date', value: (m) => m.shiftDate || getLagosShiftDateFromIso(m.createdAt, today) },
+                      { header: 'Issued Shift', value: (m) => m.shiftRef || `24H-${m.shiftDate || getLagosShiftDateFromIso(m.createdAt, today)}` },
+                      { header: 'Staff', value: (m) => m.staffName },
+                      { header: 'Issued To', value: (m) => m.issuedTo || m.department },
+                      { header: 'Location', value: (m) => m.location || 'Department' },
+                      { header: 'Department', value: (m) => m.department },
+                      { header: 'Item', value: (m) => m.itemName },
+                      { header: 'Movement Type', value: (m) => m.movementType },
+                      { header: 'Delta', value: (m) => m.quantityDelta },
+                      { header: 'New Balance', value: (m) => m.newStock },
+                      { header: 'Reference', value: (m) => m.reference },
+                    ],
+                    filteredLedgerMovements
+                  )
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 rounded text-xs font-semibold text-[#0B192C] hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+                Export Excel
+              </button>
+            </div>
           </div>
-          <div className="overflow-x-auto max-h-96 overflow-y-auto">
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2 pt-2 border-t border-slate-100 text-xs">
+            <select
+              value={ledgerItemFilter}
+              onChange={(e) => setLedgerItemFilter(e.target.value)}
+              aria-label="Filter movements by item"
+              className="h-9 px-2.5 border border-slate-300 rounded bg-white"
+            >
+              <option value="ALL">All Items ({scopedItems.length})</option>
+              {scopedItems.map((it) => (
+                <option key={it.id} value={it.id}>
+                  {it.sku} · {it.name}
+                </option>
+              ))}
+            </select>
+
+            <input
+              type="date"
+              value={ledgerDateFrom}
+              onChange={(e) => setLedgerDateFrom(e.target.value)}
+              aria-label="Filter shift date from"
+              className="h-9 px-2.5 border border-slate-300 rounded bg-white font-mono"
+            />
+
+            <input
+              type="date"
+              value={ledgerDateTo}
+              onChange={(e) => setLedgerDateTo(e.target.value)}
+              aria-label="Filter shift date to"
+              className="h-9 px-2.5 border border-slate-300 rounded bg-white font-mono"
+            />
+
+            <select
+              value={ledgerStaffShiftFilter}
+              onChange={(e) => setLedgerStaffShiftFilter(e.target.value)}
+              aria-label="Filter by issued shift or staff"
+              className="h-9 px-2.5 border border-slate-300 rounded bg-white"
+            >
+              <option value="ALL">All Shifts &amp; Staff</option>
+              {ledgerStaffShiftOptions.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={ledgerTypeFilter}
+              onChange={(e) => setLedgerTypeFilter(e.target.value)}
+              aria-label="Filter by movement type"
+              className="h-9 px-2.5 border border-slate-300 rounded bg-white"
+            >
+              <option value="ALL">All Movement Types</option>
+              <option value="Restock">Restock (GRN)</option>
+              <option value="Store Release">Store Release</option>
+              <option value="Requisition">Dept Requisition</option>
+              <option value="Deduction">POS / Sale Deduction</option>
+              <option value="Adjustment">Adjustment</option>
+              <option value="Write-Off">Damaged / Write-Off</option>
+            </select>
+
+            <div className="flex items-center gap-2">
+              {!singleLockedDept && (
+                <select
+                  value={ledgerDeptFilter}
+                  onChange={(e) => setLedgerDeptFilter(e.target.value)}
+                  aria-label="Filter by department"
+                  className="flex-1 h-9 px-2.5 border border-slate-300 rounded bg-white"
+                >
+                  <option value="ALL">All Depts</option>
+                  {allowedInvDepts.map((d) => (
+                    <option key={d} value={d}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setLedgerItemFilter('ALL');
+                  setLedgerDateFrom('');
+                  setLedgerDateTo('');
+                  setLedgerStaffShiftFilter('ALL');
+                  setLedgerTypeFilter('ALL');
+                  setLedgerDeptFilter(singleLockedDept || 'ALL');
+                }}
+                className="h-9 px-2.5 border border-slate-300 rounded text-xs text-slate-600 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+              >
+                Reset
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-6 text-xs text-slate-600 py-2 border-y border-slate-100">
+            <span>
+              Filtered Entries: <strong className="font-mono text-[#0B192C]">{filteredLedgerMovements.length}</strong>
+            </span>
+            <span>
+              Units Added (+):{' '}
+              <strong className="font-mono text-emerald-700">
+                +{filteredLedgerMovements.filter((m) => m.quantityDelta > 0).reduce((s, m) => s + m.quantityDelta, 0)}
+              </strong>
+            </span>
+            <span>
+              Units Issued / Deducted (-):{' '}
+              <strong className="font-mono text-rose-700">
+                -{filteredLedgerMovements.filter((m) => m.quantityDelta < 0).reduce((s, m) => s + Math.abs(m.quantityDelta), 0)}
+              </strong>
+            </span>
+          </div>
+
+          <div className="overflow-x-auto max-h-[28rem] overflow-y-auto">
             <table className="w-full text-xs">
               <thead>
                 <tr className="border-b border-slate-200 text-left text-slate-500">
                   <th className="py-2 pr-2 w-7" aria-label="Expand movement" />
-                  <th className="py-2 pr-3">Time</th>
-                  <th className="py-2 pr-3">Location</th>
+                  <th className="py-2 pr-3">Timestamp</th>
+                  <th className="py-2 pr-3">Shift Date</th>
+                  <th className="py-2 pr-3">Location / Dept</th>
                   <th className="py-2 pr-3">Item</th>
                   <th className="py-2 pr-3">Type</th>
                   <th className="py-2 pr-3 text-right">Delta</th>
                   <th className="py-2 pr-3 text-right">Balance</th>
                   <th className="py-2 pr-3">Ref</th>
-                  <th className="py-2">Staff</th>
+                  <th className="py-2">Issued Shift / Staff</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {scopedMovements.map((mv) => {
-                  const isExpanded = expandedMoveId === mv.id;
-                  return (
-                    <React.Fragment key={mv.id}>
-                      <tr className="h-9">
-                        <td className="py-1.5 pr-2">
-                          <button
-                            type="button"
-                            onClick={() => setExpandedMoveId(isExpanded ? null : mv.id)}
-                            className="p-0.5 text-slate-500 hover:text-[#0B192C] cursor-pointer"
-                            aria-label={isExpanded ? 'Collapse movement details' : 'Expand movement details'}
-                          >
-                            {isExpanded ? (
-                              <ChevronDown className="w-3.5 h-3.5" />
-                            ) : (
-                              <ChevronRight className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                        </td>
-                        <td className="py-1.5 pr-3 font-mono text-slate-500">{formatLagosDateTime(mv.createdAt)}</td>
-                        <td className="py-1.5 pr-3 font-medium text-[#0B192C]">{mv.location || 'Department'}</td>
-                        <td className="py-1.5 pr-3 font-medium text-[#0B192C]">{mv.itemName}</td>
-                        <td className="py-1.5 pr-3">{mv.movementType}</td>
-                        <td className={`py-1.5 pr-3 text-right font-mono tabular-nums font-semibold ${mv.quantityDelta < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
-                          {mv.quantityDelta > 0 ? `+${mv.quantityDelta}` : mv.quantityDelta}
-                        </td>
-                        <td className="py-1.5 pr-3 text-right font-mono tabular-nums">{mv.newStock}</td>
-                        <td className="py-1.5 pr-3 font-mono">{mv.reference}</td>
-                        <td className="py-1.5 text-slate-600">{mv.staffName}</td>
-                      </tr>
-                      {isExpanded && (
-                        <tr className="bg-slate-50/80">
-                          <td colSpan={9} className="px-4 py-2.5 text-[11px] text-slate-600">
-                            <div className="flex flex-wrap gap-x-6 gap-y-1">
-                              <span>
-                                Department: <strong className="text-[#0B192C]">{mv.department}</strong>
-                              </span>
-                              <span>
-                                Stock Transition:{' '}
-                                <strong className="font-mono text-[#0B192C]">
-                                  {mv.previousStock} → {mv.newStock}
-                                </strong>
-                              </span>
-                              {typeof mv.unitCostNgn === 'number' && mv.unitCostNgn > 0 && (
+                {filteredLedgerMovements.length === 0 ? (
+                  <tr>
+                    <td colSpan={10} className="py-8 text-center text-slate-400">
+                      No stock movements match the selected item, date, or shift/staff filters.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredLedgerMovements.map((mv) => {
+                    const isExpanded = expandedMoveId === mv.id;
+                    const mvShiftDate = mv.shiftDate || getLagosShiftDateFromIso(mv.createdAt, today);
+                    const mvShiftRef = mv.shiftRef || `24H-${mvShiftDate}`;
+                    return (
+                      <React.Fragment key={mv.id}>
+                        <tr className="h-9 hover:bg-slate-50/70">
+                          <td className="py-1.5 pr-2">
+                            <button
+                              type="button"
+                              onClick={() => setExpandedMoveId(isExpanded ? null : mv.id)}
+                              className="p-0.5 text-slate-500 hover:text-[#0B192C] cursor-pointer"
+                              aria-label={isExpanded ? 'Collapse movement details' : 'Expand movement details'}
+                            >
+                              {isExpanded ? (
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              ) : (
+                                <ChevronRight className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          </td>
+                          <td className="py-1.5 pr-3 font-mono text-slate-500 whitespace-nowrap">{formatLagosDateTime(mv.createdAt)}</td>
+                          <td className="py-1.5 pr-3 font-mono text-[#0B192C] whitespace-nowrap">{mvShiftDate}</td>
+                          <td className="py-1.5 pr-3 font-medium text-[#0B192C]">
+                            {mv.location || 'Department'} · {mv.department}
+                          </td>
+                          <td className="py-1.5 pr-3 font-medium text-[#0B192C]">{mv.itemName}</td>
+                          <td className="py-1.5 pr-3 whitespace-nowrap">{mv.movementType}</td>
+                          <td className={`py-1.5 pr-3 text-right font-mono tabular-nums font-semibold ${mv.quantityDelta < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                            {mv.quantityDelta > 0 ? `+${mv.quantityDelta}` : mv.quantityDelta}
+                          </td>
+                          <td className="py-1.5 pr-3 text-right font-mono tabular-nums">{mv.newStock}</td>
+                          <td className="py-1.5 pr-3 font-mono">{mv.reference}</td>
+                          <td className="py-1.5 text-slate-600">
+                            <span className="font-medium text-[#0B192C]">{mv.staffName}</span>{' '}
+                            <span className="font-mono text-[11px] text-slate-500">· {mvShiftRef}</span>
+                          </td>
+                        </tr>
+                        {isExpanded && (
+                          <tr className="bg-slate-50/80">
+                            <td colSpan={10} className="px-4 py-2.5 text-[11px] text-slate-600">
+                              <div className="flex flex-wrap gap-x-6 gap-y-1">
                                 <span>
-                                  Unit Cost:{' '}
+                                  Issued Shift: <strong className="font-mono text-[#0B192C]">{mvShiftRef} ({mvShiftDate})</strong>
+                                </span>
+                                {mv.issuedTo && (
+                                  <span>
+                                    Destination / Point: <strong className="text-[#0B192C]">{mv.issuedTo}</strong>
+                                  </span>
+                                )}
+                                <span>
+                                  Stock Transition:{' '}
                                   <strong className="font-mono text-[#0B192C]">
-                                    {formatNgn(mv.unitCostNgn)}
+                                    {mv.previousStock} → {mv.newStock}
                                   </strong>
                                 </span>
-                              )}
-                              {mv.supplierName && (
-                                <span>
-                                  Supplier: <strong className="text-[#0B192C]">{mv.supplierName}</strong>
-                                </span>
-                              )}
-                              {mv.notes && <span>Notes: {mv.notes}</span>}
-                            </div>
+                                {typeof mv.unitCostNgn === 'number' && mv.unitCostNgn > 0 && (
+                                  <span>
+                                    Unit Cost:{' '}
+                                    <strong className="font-mono text-[#0B192C]">
+                                      {formatNgn(mv.unitCostNgn)}
+                                    </strong>
+                                  </span>
+                                )}
+                                {mv.supplierName && (
+                                  <span>
+                                    Supplier: <strong className="text-[#0B192C]">{mv.supplierName}</strong>
+                                  </span>
+                                )}
+                                {mv.notes && <span>Notes: {mv.notes}</span>}
+                              </div>
                           </td>
                         </tr>
                       )}
                     </React.Fragment>
                   );
-                })}
+                }))}
               </tbody>
             </table>
           </div>
@@ -4309,59 +4561,7 @@ export const RfidView: React.FC<SharedModuleProps> = ({ state, user, onRefresh }
         </div>
       </div>
 
-      <div className="bg-white border border-slate-200 rounded-lg p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-          <h3 className="text-sm font-semibold text-[#0B192C]">Recent Door Access Scans</h3>
-          <button
-            type="button"
-            onClick={() =>
-              exportToExcel(
-                `gladmann_rfid_access_logs_${today}`,
-                'RFID Access Logs',
-                [
-                  { header: 'Scanned At', value: (l) => formatLagosDateTime(l.scannedAt) },
-                  { header: 'Card UID', value: (l) => l.cardUid },
-                  { header: 'Room', value: (l) => l.roomNumber },
-                  { header: 'Guest', value: (l) => l.guestName || '—' },
-                  { header: 'Result', value: (l) => l.result },
-                  { header: 'Reason', value: (l) => l.reason },
-                ],
-                state.rfidAccessLogs
-              )
-            }
-            className="inline-flex items-center gap-1 px-2.5 py-1 border border-slate-300 rounded text-xs font-semibold text-[#0B192C] hover:bg-slate-50 cursor-pointer"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
-            Export Logs
-          </button>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs">
-            <thead>
-              <tr className="border-b border-slate-200 text-left text-slate-500">
-                <th className="py-2 pr-3">Scanned At</th>
-                <th className="py-2 pr-3">Card UID</th>
-                <th className="py-2 pr-3">Room</th>
-                <th className="py-2 pr-3">Result</th>
-                <th className="py-2">Reason</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {state.rfidAccessLogs.map((log) => (
-                <tr key={log.id} className="h-9">
-                  <td className="py-1.5 pr-3 font-mono text-slate-500">{formatLagosDateTime(log.scannedAt)}</td>
-                  <td className="py-1.5 pr-3 font-mono font-medium">{log.cardUid}</td>
-                  <td className="py-1.5 pr-3 font-mono">Rm {log.roomNumber}</td>
-                  <td className={`py-1.5 pr-3 font-semibold ${log.result === 'Granted' ? 'text-emerald-700' : 'text-rose-700'}`}>
-                    {log.result}
-                  </td>
-                  <td className="py-1.5 text-slate-600">{log.reason}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+      <RfidAuditLogPanel state={state} user={user} onRefresh={onRefresh} />
     </div>
   );
 };
@@ -4600,6 +4800,8 @@ export const FinanceView: React.FC<SharedModuleProps> = ({ state, user, onRefres
                 <option value="Bank Transfer">Bank Transfer</option>
                 <option value="Cash">Cash</option>
                 <option value="POS">POS Card</option>
+                <option value="Corporate Account">Corporate / Company Account</option>
+                <option value="Complimentary">Complimentary</option>
               </select>
             </div>
             <input

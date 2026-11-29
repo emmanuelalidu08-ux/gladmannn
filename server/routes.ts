@@ -44,6 +44,7 @@ import {
   type AuthedRequest,
 } from './auth.ts';
 import {
+  broadcastRfidEvent,
   getDbSnapshot,
   getManagementSnapshot,
   getPublicCatalog,
@@ -224,6 +225,24 @@ function attachTerminalPayment(
     cardScheme,
     maskedPan: cleanPan,
     settledAt: nowIso,
+  };
+}
+
+function resolveMovementShiftMeta(
+  db: HotelDatabase,
+  staff: { id: string; name: string },
+  isoTimestamp: string,
+  issuedTo?: string
+) {
+  const shiftDate = getLagosShiftDateFromIso(isoTimestamp);
+  const openShift = db.shiftReports.find(
+    (s) => s.staffId === staff.id && s.shiftDate === shiftDate && s.status === 'Open'
+  );
+  return {
+    staffId: staff.id,
+    shiftDate,
+    shiftRef: openShift?.shiftRef || `24H-${shiftDate}`,
+    ...(issuedTo ? { issuedTo } : {}),
   };
 }
 
@@ -1122,7 +1141,12 @@ export function createApiRouter() {
 
         const parsedDeposit = Math.max(0, Math.min(roomSubtotalNgn, Math.round(Number(depositNgn || 0))));
         const validPayMethod: PaymentMethod =
-          parsedDeposit > 0 && (paymentMethod === 'Cash' || paymentMethod === 'POS' || paymentMethod === 'Bank Transfer')
+          parsedDeposit > 0 &&
+          (paymentMethod === 'Cash' ||
+            paymentMethod === 'POS' ||
+            paymentMethod === 'Bank Transfer' ||
+            paymentMethod === 'Corporate Account' ||
+            paymentMethod === 'Complimentary')
             ? paymentMethod
             : parsedDeposit > 0
               ? 'POS'
@@ -1356,6 +1380,21 @@ export function createApiRouter() {
           room.activeReservationId = reservation.id;
           room.activeFolioId = folioId;
           room.activeRfidCardId = spareCard.id;
+
+          db.rfidAccessLogs.unshift({
+            id: `rlog_${Date.now()}_in`,
+            branchId: room.branchId || 'br_vi',
+            cardUid: spareCard.cardUid,
+            roomNumber: room.roomNumber,
+            guestName: reservation.guestName,
+            eventType: 'Keycard Issued',
+            staffId: req.staffUser!.id,
+            staffName: req.staffUser!.name,
+            staffRole: req.staffUser!.role,
+            result: 'Granted',
+            reason: 'Walk-in check-in keycard encoded',
+            scannedAt: nowIso,
+          });
         } else if (String(checkInDate) === todayLagos && (room.status === 'Available' || room.status === 'Inspected')) {
           room.status = 'Reserved';
           room.activeReservationId = reservation.id;
@@ -1371,10 +1410,14 @@ export function createApiRouter() {
           createdAt: nowIso,
         });
 
-        return { reservation, pendingApproval };
+        const issuedRfidLog = immediateCheckIn ? db.rfidAccessLogs[0] : null;
+        return { reservation, pendingApproval, issuedRfidLog };
       });
 
-      res.status(201).json(result);
+      if (result.issuedRfidLog) {
+        broadcastRfidEvent(result.issuedRfidLog);
+      }
+      res.status(201).json({ reservation: result.reservation, pendingApproval: result.pendingApproval });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create reservation.' });
     }
@@ -1482,7 +1525,11 @@ export function createApiRouter() {
         const extraDeposit = Math.max(0, Math.round(Number(additionalDepositNgn || 0)));
         if (extraDeposit > 0) {
           const payMethod: PaymentMethod =
-            paymentMethod === 'Cash' || paymentMethod === 'POS' || paymentMethod === 'Bank Transfer'
+            paymentMethod === 'Cash' ||
+            paymentMethod === 'POS' ||
+            paymentMethod === 'Bank Transfer' ||
+            paymentMethod === 'Corporate Account' ||
+            paymentMethod === 'Complimentary'
               ? paymentMethod
               : 'POS';
           const terminalPayment = attachTerminalPayment(
@@ -1577,6 +1624,22 @@ export function createApiRouter() {
         room.activeFolioId = folioId;
         room.activeRfidCardId = spareCard.id;
 
+        const rfidLog = {
+          id: `rlog_${Date.now()}_ci`,
+          branchId: room.branchId || 'br_vi',
+          cardUid: spareCard.cardUid,
+          roomNumber: room.roomNumber,
+          guestName: reservation.guestName,
+          eventType: 'Keycard Issued' as const,
+          staffId: req.staffUser!.id,
+          staffName: req.staffUser!.name,
+          staffRole: req.staffUser!.role,
+          result: 'Granted' as const,
+          reason: 'Guest check-in keycard encoded',
+          scannedAt: nowIso,
+        };
+        db.rfidAccessLogs.unshift(rfidLog);
+
         db.activityLogs.unshift({
           id: `act_${Date.now()}`,
           action: 'Guest Check-In Completed',
@@ -1587,9 +1650,10 @@ export function createApiRouter() {
           createdAt: nowIso,
         });
 
-        return { reservation, folio, rfidCard: spareCard };
+        return { reservation, folio, rfidCard: spareCard, rfidLog };
       });
-      res.json(result);
+      broadcastRfidEvent(result.rfidLog);
+      res.json({ reservation: result.reservation, folio: result.folio, rfidCard: result.rfidCard });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Check-in failed.' });
     }
@@ -1663,7 +1727,11 @@ export function createApiRouter() {
         const dept: DepartmentName = department || 'Other Services';
         const payMethod: PaymentMethod =
           validType === 'Payment'
-            ? paymentMethod === 'Cash' || paymentMethod === 'POS' || paymentMethod === 'Bank Transfer'
+            ? paymentMethod === 'Cash' ||
+              paymentMethod === 'POS' ||
+              paymentMethod === 'Bank Transfer' ||
+              paymentMethod === 'Corporate Account' ||
+              paymentMethod === 'Complimentary'
               ? paymentMethod
               : 'POS'
             : validType === 'Charge'
@@ -1758,7 +1826,11 @@ export function createApiRouter() {
         const settleAmount = Math.max(0, Math.round(Number(paymentAmountNgn || 0)));
         if (settleAmount > 0) {
           const validMethod: PaymentMethod =
-            paymentMethod === 'Cash' || paymentMethod === 'POS' || paymentMethod === 'Bank Transfer'
+            paymentMethod === 'Cash' ||
+            paymentMethod === 'POS' ||
+            paymentMethod === 'Bank Transfer' ||
+            paymentMethod === 'Corporate Account' ||
+            paymentMethod === 'Complimentary'
               ? paymentMethod
               : 'POS';
           const terminalPayment = attachTerminalPayment(
@@ -1833,6 +1905,7 @@ export function createApiRouter() {
 
         // Revoke RFID access
         const revokedCards: string[] = [];
+        const revokedLogs: any[] = [];
         for (const card of db.rfidCards) {
           if (card.roomId === folio.roomId && card.status === 'Active') {
             card.status = 'Revoked';
@@ -1842,6 +1915,22 @@ export function createApiRouter() {
             card.reservationId = null;
             card.guestName = null;
             revokedCards.push(card.cardUid);
+            const rLog = {
+              id: `rlog_${Date.now()}_co_${revokedCards.length}`,
+              branchId: folio.branchId || 'br_vi',
+              cardUid: card.cardUid,
+              roomNumber: folio.roomNumber,
+              guestName: folio.guestName,
+              eventType: 'Keycard Revoked' as const,
+              staffId: req.staffUser!.id,
+              staffName: req.staffUser!.name,
+              staffRole: req.staffUser!.role,
+              result: 'Denied' as const,
+              reason: 'Keycard revoked upon guest check-out',
+              scannedAt: nowIso,
+            };
+            db.rfidAccessLogs.unshift(rLog);
+            revokedLogs.push(rLog);
           }
         }
 
@@ -1864,9 +1953,12 @@ export function createApiRouter() {
           createdAt: nowIso,
         });
 
-        return { folio, revokedCards, room };
+        return { folio, revokedCards, room, revokedLogs };
       });
-      res.json(result);
+      for (const rl of result.revokedLogs) {
+        broadcastRfidEvent(rl);
+      }
+      res.json({ folio: result.folio, revokedCards: result.revokedCards, room: result.room });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Checkout failed.' });
     }
@@ -2050,6 +2142,7 @@ export function createApiRouter() {
                 newStock: inv.departmentStock,
                 reference: orderRef,
                 staffName: req.staffUser!.name,
+                ...resolveMovementShiftMeta(db, req.staffUser!, nowIso, sp),
                 createdAt: nowIso,
               });
             }
@@ -2075,7 +2168,12 @@ export function createApiRouter() {
         const totalNgn = subtotalNgn - parsedDiscount;
 
         const validMethod: PaymentMethod =
-          paymentMethod === 'Cash' || paymentMethod === 'POS' || paymentMethod === 'Bank Transfer' || paymentMethod === 'Room Charge'
+          paymentMethod === 'Cash' ||
+          paymentMethod === 'POS' ||
+          paymentMethod === 'Bank Transfer' ||
+          paymentMethod === 'Room Charge' ||
+          paymentMethod === 'Corporate Account' ||
+          paymentMethod === 'Complimentary'
             ? paymentMethod
             : 'POS';
 
@@ -2295,7 +2393,12 @@ export function createApiRouter() {
         const totalNgn = subtotalNgn - parsedDiscount;
 
         const validMethod: PaymentMethod =
-          paymentMethod === 'Cash' || paymentMethod === 'POS' || paymentMethod === 'Bank Transfer' || paymentMethod === 'Room Charge'
+          paymentMethod === 'Cash' ||
+          paymentMethod === 'POS' ||
+          paymentMethod === 'Bank Transfer' ||
+          paymentMethod === 'Room Charge' ||
+          paymentMethod === 'Corporate Account' ||
+          paymentMethod === 'Complimentary'
             ? paymentMethod
             : 'Room Charge';
 
@@ -2693,6 +2796,7 @@ export function createApiRouter() {
 
             db.inventoryMovements.unshift({
               id: `imv_${Date.now()}_rel_${inv.id}`,
+              branchId: inv.branchId || sreq.branchId || req.staffUser!.branchId || 'br_vi',
               itemId: inv.id,
               itemName: inv.name,
               department: sreq.department,
@@ -2705,11 +2809,13 @@ export function createApiRouter() {
               unitCostNgn: inv.unitCostNgn,
               notes: `Released ${qtyToRelease} of ${line.quantityRequested} ${inv.unit} to ${sreq.department}`,
               staffName: req.staffUser!.name,
+              ...resolveMovementShiftMeta(db, req.staffUser!, nowIso, `${sreq.department} (${sreq.requestedByName})`),
               createdAt: nowIso,
             });
 
             db.inventoryMovements.unshift({
               id: `imv_${Date.now()}_dept_${inv.id}`,
+              branchId: inv.branchId || sreq.branchId || req.staffUser!.branchId || 'br_vi',
               itemId: inv.id,
               itemName: inv.name,
               department: sreq.department,
@@ -2721,6 +2827,7 @@ export function createApiRouter() {
               reference: sreq.reqRef,
               unitCostNgn: inv.unitCostNgn,
               staffName: req.staffUser!.name,
+              ...resolveMovementShiftMeta(db, req.staffUser!, nowIso, `${sreq.department} (${sreq.requestedByName})`),
               createdAt: nowIso,
             });
           }
@@ -2951,6 +3058,7 @@ export function createApiRouter() {
 
             const movement = {
               id: `imv_${Date.now()}_${target.id}_${Math.random().toString(36).slice(2, 6)}`,
+              branchId: target.branchId || req.staffUser!.branchId || 'br_vi',
               itemId: target.id,
               itemName: target.name,
               department: target.department,
@@ -2964,6 +3072,7 @@ export function createApiRouter() {
               unitCostNgn: target.unitCostNgn,
               notes: cleanNotes,
               staffName: req.staffUser!.name,
+              ...resolveMovementShiftMeta(db, req.staffUser!, nowIso, 'Central Store'),
               createdAt: nowIso,
             };
             db.inventoryMovements.unshift(movement);
@@ -3015,7 +3124,11 @@ export function createApiRouter() {
         const nowIso = new Date().toISOString();
         const todayLagos = getLagosDateString();
         const validPay: PaymentMethod =
-          paymentMethod === 'Cash' || paymentMethod === 'POS' || paymentMethod === 'Bank Transfer'
+          paymentMethod === 'Cash' ||
+          paymentMethod === 'POS' ||
+          paymentMethod === 'Bank Transfer' ||
+          paymentMethod === 'Corporate Account' ||
+          paymentMethod === 'Complimentary'
             ? paymentMethod
             : 'Bank Transfer';
 
@@ -3140,6 +3253,7 @@ export function createApiRouter() {
 
                 db.inventoryMovements.unshift({
                   id: `imv_${Date.now()}_rel_${inv.id}`,
+                  branchId: inv.branchId || sreq.branchId || req.staffUser!.branchId || 'br_vi',
                   itemId: inv.id,
                   itemName: inv.name,
                   department: sreq.department,
@@ -3150,11 +3264,13 @@ export function createApiRouter() {
                   newStock: inv.storeStock,
                   reference: sreq.reqRef,
                   staffName: req.staffUser!.name,
+                  ...resolveMovementShiftMeta(db, req.staffUser!, nowIso, `${sreq.department} (${sreq.requestedByName})`),
                   createdAt: nowIso,
                 });
 
                 db.inventoryMovements.unshift({
                   id: `imv_${Date.now()}_dept_${inv.id}`,
+                  branchId: inv.branchId || sreq.branchId || req.staffUser!.branchId || 'br_vi',
                   itemId: inv.id,
                   itemName: inv.name,
                   department: sreq.department,
@@ -3165,6 +3281,7 @@ export function createApiRouter() {
                   newStock: inv.departmentStock,
                   reference: sreq.reqRef,
                   staffName: req.staffUser!.name,
+                  ...resolveMovementShiftMeta(db, req.staffUser!, nowIso, `${sreq.department} (${sreq.requestedByName})`),
                   createdAt: nowIso,
                 });
               }
@@ -3290,6 +3407,7 @@ export function createApiRouter() {
         const expCash = matchingTx.filter((t) => t.paymentMethod === 'Cash').reduce((a, b) => a + b.amountNgn, 0);
         const expPos = matchingTx.filter((t) => t.paymentMethod === 'POS').reduce((a, b) => a + b.amountNgn, 0);
         const expTrf = matchingTx.filter((t) => t.paymentMethod === 'Bank Transfer').reduce((a, b) => a + b.amountNgn, 0);
+        const expCorporate = matchingTx.filter((t) => t.paymentMethod === 'Corporate Account').reduce((a, b) => a + b.amountNgn, 0);
 
         const created = {
           id: `shf_${Date.now()}_${shNum}`,
@@ -3303,6 +3421,7 @@ export function createApiRouter() {
           expectedCashNgn: expCash,
           expectedPosNgn: expPos,
           expectedTransferNgn: expTrf,
+          expectedCorporateNgn: expCorporate,
           declaredCashNgn: 0,
           declaredPosNgn: 0,
           declaredTransferNgn: 0,
@@ -3347,10 +3466,12 @@ export function createApiRouter() {
         const expCash = matchingTx.filter((t) => t.paymentMethod === 'Cash').reduce((a, b) => a + b.amountNgn, 0);
         const expPos = matchingTx.filter((t) => t.paymentMethod === 'POS').reduce((a, b) => a + b.amountNgn, 0);
         const expTrf = matchingTx.filter((t) => t.paymentMethod === 'Bank Transfer').reduce((a, b) => a + b.amountNgn, 0);
+        const expCorporate = matchingTx.filter((t) => t.paymentMethod === 'Corporate Account').reduce((a, b) => a + b.amountNgn, 0);
 
         target.expectedCashNgn = expCash;
         target.expectedPosNgn = expPos;
         target.expectedTransferNgn = expTrf;
+        target.expectedCorporateNgn = expCorporate;
         target.declaredCashNgn = Math.max(0, Math.round(Number(declaredCashNgn || 0)));
         target.declaredPosNgn = Math.max(0, Math.round(Number(declaredPosNgn || 0)));
         target.declaredTransferNgn = Math.max(0, Math.round(Number(declaredTransferNgn || 0)));
@@ -3691,9 +3812,118 @@ export function createApiRouter() {
   );
 
   // ---------------------------------------------------------------------------
-  // RFID ACCESS CONTROL
+  // RFID ACCESS CONTROL & REAL-TIME AUDIT LOGS
   // ---------------------------------------------------------------------------
-  router.post('/staff/rfid/issue', requireStaff(['Super Administrator', 'Administrator', 'Supervisor', 'Receptionist']), async (req: AuthedRequest, res) => {
+  router.get(
+    '/staff/rfid/logs',
+    requireStaff(['Super Administrator', 'Administrator', 'Supervisor', 'Auditor']),
+    (req: AuthedRequest, res) => {
+      try {
+        assertSupervisorUnit(req.staffUser!, ['Front Desk & Rooms']);
+        const snapshot = getManagementSnapshot(req.staffUser!);
+        const allBranchLogs = snapshot.rfidAccessLogs || [];
+
+        const staffFilter = String(req.query.staff || '').trim().toLowerCase();
+        const guestFilter = String(req.query.guest || '').trim().toLowerCase();
+        const resultFilter = String(req.query.result || '').trim();
+        const eventTypeFilter = String(req.query.eventType || '').trim();
+        const roomFilter = String(req.query.roomNumber || '').trim().toLowerCase();
+        const qFilter = String(req.query.q || '').trim().toLowerCase();
+        const fromRaw = String(req.query.from || '').trim();
+        const toRaw = String(req.query.to || '').trim();
+        const limitRaw = Number(req.query.limit || 200);
+        const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(Math.floor(limitRaw), 500) : 200;
+
+        const fromMs = fromRaw ? new Date(fromRaw).getTime() : NaN;
+        const toMs = toRaw ? new Date(toRaw).getTime() : NaN;
+
+        const filtered = allBranchLogs.filter((log) => {
+          if (staffFilter) {
+            const idMatch = (log.staffId || '').toLowerCase() === staffFilter;
+            const nameMatch = (log.staffName || '').toLowerCase().includes(staffFilter);
+            if (!idMatch && !nameMatch) return false;
+          }
+          if (guestFilter) {
+            if (!(log.guestName || '').toLowerCase().includes(guestFilter)) return false;
+          }
+          if (resultFilter && resultFilter !== 'All' && log.result !== resultFilter) {
+            return false;
+          }
+          if (eventTypeFilter && eventTypeFilter !== 'All' && (log.eventType || 'Door Scan') !== eventTypeFilter) {
+            return false;
+          }
+          if (roomFilter && !log.roomNumber.toLowerCase().includes(roomFilter)) {
+            return false;
+          }
+          if (qFilter) {
+            const hay = [
+              log.cardUid,
+              log.roomNumber,
+              log.guestName || '',
+              log.staffName || '',
+              log.staffRole || '',
+              log.eventType || 'Door Scan',
+              log.reason || '',
+            ]
+              .join(' ')
+              .toLowerCase();
+            if (!hay.includes(qFilter)) return false;
+          }
+          if (!Number.isNaN(fromMs)) {
+            const ts = new Date(log.scannedAt).getTime();
+            if (Number.isNaN(ts) || ts < fromMs) return false;
+          }
+          if (!Number.isNaN(toMs)) {
+            const ts = new Date(log.scannedAt).getTime();
+            if (Number.isNaN(ts) || ts > toMs) return false;
+          }
+          return true;
+        });
+
+        const sorted = [...filtered].sort(
+          (a, b) => new Date(b.scannedAt).getTime() - new Date(a.scannedAt).getTime()
+        );
+
+        const staffMap = new Map<string, { id: string; name: string; role: string }>();
+        for (const s of snapshot.staffUsers || []) {
+          staffMap.set(s.id, { id: s.id, name: s.name, role: s.role });
+        }
+        for (const log of allBranchLogs) {
+          if (log.staffName) {
+            const key = log.staffId || log.staffName;
+            if (!staffMap.has(key)) {
+              staffMap.set(key, {
+                id: log.staffId || log.staffName,
+                name: log.staffName,
+                role: log.staffRole || 'Staff',
+              });
+            }
+          }
+        }
+
+        const guestSet = new Set<string>();
+        for (const log of allBranchLogs) {
+          if (log.guestName) guestSet.add(log.guestName);
+        }
+        for (const r of snapshot.reservations || []) {
+          if (r.guestName) guestSet.add(r.guestName);
+        }
+
+        res.json({
+          logs: sorted.slice(0, limit),
+          totalCount: sorted.length,
+          allCount: allBranchLogs.length,
+          staffMembers: Array.from(staffMap.values()).sort((a, b) => a.name.localeCompare(b.name)),
+          guests: Array.from(guestSet).sort((a, b) => a.localeCompare(b)),
+          serverTime: new Date().toISOString(),
+        });
+      } catch (err) {
+        res.status(403).json({ error: err instanceof Error ? err.message : 'Unable to fetch RFID audit logs.' });
+      }
+    }
+  );
+
+  router.post('/staff/rfid/issue', requireStaff(['Super Administrator', 'Administrator', 'Supervisor']), async (req: AuthedRequest, res) => {
     const { roomId, cardId } = req.body ?? {};
     if (!roomId) {
       res.status(400).json({ error: 'Room selection is required to encode an RFID keycard.' });
@@ -3701,7 +3931,7 @@ export function createApiRouter() {
     }
 
     try {
-      const card = await withTransaction((db) => {
+      const outcome = await withTransaction((db) => {
         assertSupervisorUnit(req.staffUser!, ['Front Desk & Rooms']);
         const room = db.rooms.find((r) => r.id === roomId);
         if (!room || room.status !== 'Occupied' || !room.activeReservationId) {
@@ -3725,6 +3955,7 @@ export function createApiRouter() {
           (() => {
             const c = {
               id: `rfid_${Date.now()}`,
+              branchId: room.branchId || 'br_vi',
               cardUid: `GLM-RF-${Math.floor(1000 + Math.random() * 9000)}X`,
               label: `Keycard #${db.rfidCards.length + 1}`,
               roomId: null,
@@ -3750,6 +3981,22 @@ export function createApiRouter() {
         targetCard.issuedByName = req.staffUser!.name;
         room.activeRfidCardId = targetCard.id;
 
+        const rfidLog = {
+          id: `rlog_${Date.now()}_iss`,
+          branchId: room.branchId || 'br_vi',
+          cardUid: targetCard.cardUid,
+          roomNumber: room.roomNumber,
+          guestName: reservation.guestName,
+          eventType: 'Keycard Issued' as const,
+          staffId: req.staffUser!.id,
+          staffName: req.staffUser!.name,
+          staffRole: req.staffUser!.role,
+          result: 'Granted' as const,
+          reason: `Keycard encoded for Room ${room.roomNumber} (${reservation.guestName})`,
+          scannedAt: nowIso,
+        };
+        db.rfidAccessLogs.unshift(rfidLog);
+
         db.activityLogs.unshift({
           id: `act_${Date.now()}`,
           action: 'RFID Keycard Encoded',
@@ -3760,23 +4007,26 @@ export function createApiRouter() {
           createdAt: nowIso,
         });
 
-        return targetCard;
+        return { card: targetCard, rfidLog };
       });
-      res.json({ card });
+      broadcastRfidEvent(outcome.rfidLog);
+      res.json({ card: outcome.card });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to encode RFID keycard.' });
     }
   });
 
-  router.post('/staff/rfid/revoke', requireStaff(['Super Administrator', 'Administrator', 'Supervisor', 'Receptionist']), async (req: AuthedRequest, res) => {
+  router.post('/staff/rfid/revoke', requireStaff(['Super Administrator', 'Administrator', 'Supervisor']), async (req: AuthedRequest, res) => {
     const { cardId, markLost } = req.body ?? {};
     try {
-      const card = await withTransaction((db) => {
+      const outcome = await withTransaction((db) => {
         assertSupervisorUnit(req.staffUser!, ['Front Desk & Rooms']);
         const target = db.rfidCards.find((c) => c.id === cardId);
         if (!target) throw new Error('RFID card not found.');
         const nowIso = new Date().toISOString();
         const prevRoom = target.roomNumber;
+        const prevGuest = target.guestName;
+        const prevBranch = target.branchId || 'br_vi';
         target.status = markLost ? 'Lost' : 'Revoked';
         target.revokedAt = nowIso;
 
@@ -3791,6 +4041,24 @@ export function createApiRouter() {
         target.reservationId = null;
         target.guestName = null;
 
+        const rfidLog = {
+          id: `rlog_${Date.now()}_rev`,
+          branchId: prevBranch,
+          cardUid: target.cardUid,
+          roomNumber: prevRoom || 'N/A',
+          guestName: prevGuest,
+          eventType: (markLost ? 'Marked Lost' : 'Keycard Revoked') as 'Marked Lost' | 'Keycard Revoked',
+          staffId: req.staffUser!.id,
+          staffName: req.staffUser!.name,
+          staffRole: req.staffUser!.role,
+          result: 'Denied' as const,
+          reason: markLost
+            ? `Keycard flagged lost and deactivated by ${req.staffUser!.name}`
+            : `Keycard revoked by ${req.staffUser!.name}`,
+          scannedAt: nowIso,
+        };
+        db.rfidAccessLogs.unshift(rfidLog);
+
         db.activityLogs.unshift({
           id: `act_${Date.now()}`,
           action: markLost ? 'RFID Card Marked Lost' : 'RFID Card Revoked',
@@ -3800,15 +4068,16 @@ export function createApiRouter() {
           details: `${target.cardUid} (Room ${prevRoom || 'N/A'}) deactivated`,
           createdAt: nowIso,
         });
-        return target;
+        return { card: target, rfidLog };
       });
-      res.json({ card });
+      broadcastRfidEvent(outcome.rfidLog);
+      res.json({ card: outcome.card });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to revoke RFID card.' });
     }
   });
 
-  router.post('/staff/rfid/scan', requireStaff(['Super Administrator', 'Administrator', 'Supervisor', 'Receptionist']), async (req: AuthedRequest, res) => {
+  router.post('/staff/rfid/scan', requireStaff(['Super Administrator', 'Administrator', 'Supervisor']), async (req: AuthedRequest, res) => {
     const { cardUid, roomNumber } = req.body ?? {};
     if (!cardUid || !roomNumber) {
       res.status(400).json({ error: 'Card UID and target room number are required.' });
@@ -3842,9 +4111,14 @@ export function createApiRouter() {
 
         const log = {
           id: `rlog_${Date.now()}`,
+          branchId: room?.branchId || card?.branchId || req.staffUser!.branchId || 'br_vi',
           cardUid: String(cardUid).trim().toUpperCase(),
           roomNumber: String(roomNumber).trim(),
           guestName,
+          eventType: 'Door Scan' as const,
+          staffId: req.staffUser!.id,
+          staffName: req.staffUser!.name,
+          staffRole: req.staffUser!.role,
           result: (granted ? 'Granted' : 'Denied') as 'Granted' | 'Denied',
           reason,
           scannedAt: nowIso,
@@ -3852,6 +4126,7 @@ export function createApiRouter() {
         db.rfidAccessLogs.unshift(log);
         return log;
       });
+      broadcastRfidEvent(logEntry);
       res.json({ log: logEntry });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'RFID scan verification failed.' });
@@ -4583,6 +4858,7 @@ export function createApiRouter() {
                     inv.departmentStock = prevDept + restoreQty;
                     db.inventoryMovements.unshift({
                       id: `imv_${Date.now()}_void_${inv.id}`,
+                      branchId: inv.branchId || req.staffUser!.branchId || 'br_vi',
                       itemId: inv.id,
                       itemName: inv.name,
                       department: inv.department,
@@ -4593,6 +4869,7 @@ export function createApiRouter() {
                       newStock: inv.departmentStock,
                       reference: `${vr.voidRef} (${ord.orderRef})`,
                       staffName: req.staffUser!.name,
+                      ...resolveMovementShiftMeta(db, req.staffUser!, nowIso, ord.salesPoint),
                       createdAt: nowIso,
                     });
                   }
@@ -4690,6 +4967,7 @@ export function createApiRouter() {
               if (vr.paymentMethod === 'Cash') openShift.expectedCashNgn = Math.max(0, openShift.expectedCashNgn - vr.amountNgn);
               else if (vr.paymentMethod === 'POS') openShift.expectedPosNgn = Math.max(0, openShift.expectedPosNgn - vr.amountNgn);
               else if (vr.paymentMethod === 'Bank Transfer') openShift.expectedTransferNgn = Math.max(0, openShift.expectedTransferNgn - vr.amountNgn);
+              else if (vr.paymentMethod === 'Corporate Account') openShift.expectedCorporateNgn = Math.max(0, (openShift.expectedCorporateNgn || 0) - vr.amountNgn);
             }
           }
 

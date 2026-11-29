@@ -623,7 +623,8 @@ export const EventsManagementView: React.FC<EventsManagementViewProps> = ({
                 <option value="Bank Transfer">Bank Transfer</option>
                 <option value="POS">POS Terminal</option>
                 <option value="Cash">Cash</option>
-                <option value="Corporate Account">Corporate Account</option>
+                <option value="Corporate Account">Corporate / Company Account</option>
+                <option value="Complimentary">Complimentary</option>
               </select>
             </div>
             <div className="flex items-center gap-4">

@@ -6,6 +6,7 @@ import type {
   Folio,
   ManagementStateSnapshot,
   PublicHotelCatalog,
+  RfidAccessLog,
   StaffNotification,
   StaffUser,
 } from '../src/types/hotel.ts';
@@ -20,7 +21,7 @@ import {
 } from './auth.ts';
 import { createSeedDatabase, type HotelDatabase } from './seed.ts';
 import { buildScheduledCheckOutIso } from './seedExtensions.ts';
-import { HOTEL_CURRENCY, HOTEL_TIMEZONE, SHIFT_WINDOW_LABEL } from './time.ts';
+import { getLagosShiftDateFromIso, HOTEL_CURRENCY, HOTEL_TIMEZONE, SHIFT_WINDOW_LABEL } from './time.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
@@ -337,6 +338,32 @@ function loadDb(): HotelDatabase {
             }
           }
         }
+        if (Array.isArray(parsed.rfidAccessLogs)) {
+          for (const rl of parsed.rfidAccessLogs) {
+            if (!rl.eventType) {
+              const r = String(rl.reason || '').toLowerCase();
+              rl.eventType = r.includes('auto') || r.includes('2:00 pm') ? 'Auto-Expired' : 'Door Scan';
+              mutated = true;
+            }
+            if (rl.staffName === undefined) {
+              const linkedCard = parsed.rfidCards?.find((c) => c.cardUid === rl.cardUid);
+              const issuerName = linkedCard?.issuedByName || (rl.eventType === 'Auto-Expired' ? 'Automated 2:00 PM Scheduler' : 'Chinedu Eze');
+              const issuerStaff = parsed.staff?.find((s) => s.name === issuerName);
+              rl.staffId = issuerStaff?.id || (rl.eventType === 'Auto-Expired' ? 'system_scheduler' : null);
+              rl.staffName = issuerName;
+              rl.staffRole = issuerStaff?.role || (rl.eventType === 'Auto-Expired' ? 'System' : 'Receptionist');
+              mutated = true;
+            }
+          }
+        }
+        if (Array.isArray(parsed.inventoryMovements)) {
+          for (const mv of parsed.inventoryMovements) {
+            if (!mv.shiftDate && mv.createdAt) {
+              mv.shiftDate = getLagosShiftDateFromIso(mv.createdAt);
+              mutated = true;
+            }
+          }
+        }
 
         if (!Array.isArray(parsed.pendingFolioCharges)) {
           parsed.pendingFolioCharges = fresh.pendingFolioCharges;
@@ -514,6 +541,10 @@ export function applyAutomatedCheckoutSweepOnDb(db: HotelDatabase, now = new Dat
           cardUid: card.cardUid,
           roomNumber: res.roomNumber,
           guestName: res.guestName,
+          eventType: 'Auto-Expired',
+          staffId: 'system_scheduler',
+          staffName: 'Automated 2:00 PM Scheduler',
+          staffRole: 'System',
           result: 'Denied',
           reason: 'Automated 2:00 PM checkout expiration completed',
           scannedAt: nowIso,
@@ -740,7 +771,10 @@ export function getAllowedBranchIdsForUser(db: HotelDatabase, viewer?: StaffUser
     const ids = viewer.assignedBranchIds && viewer.assignedBranchIds.length > 0
       ? viewer.assignedBranchIds
       : [viewer.branchId || 'br_vi'];
-    return new Set(ids);
+    const activeIds = ids.filter((id) =>
+      db.branches.some((b) => b.id === id && b.active !== false)
+    );
+    return new Set(activeIds);
   }
   if (viewer.role === 'Supervisor') {
     return new Set([viewer.branchId || 'br_vi']);
@@ -867,6 +901,8 @@ export function getManagementSnapshot(viewer?: StaffUser): ManagementStateSnapsh
       purchaseRequests: [],
       inventoryMovements: [],
       recipeCostings: [],
+      rfidCards: [],
+      rfidAccessLogs: [],
       shiftLogs: branchFiltered.shiftLogs.filter(
         (sl) => sl.unit === 'Front Desk' || sl.unit === 'Finance & Accounts'
       ),
@@ -996,6 +1032,16 @@ export function broadcastStateUpdate(): void {
   for (const listener of sseListeners) {
     try {
       listener('hotel_sync', payload);
+    } catch {
+      // Ignore closed stream errors
+    }
+  }
+}
+
+export function broadcastRfidEvent(log: RfidAccessLog): void {
+  for (const listener of sseListeners) {
+    try {
+      listener('rfid_access', log);
     } catch {
       // Ignore closed stream errors
     }

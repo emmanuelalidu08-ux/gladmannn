@@ -139,13 +139,15 @@ export const ShiftSummaryReport: React.FC<ShiftSummaryReportProps> = ({
       } else if (o.paymentMethod === 'Room Charge') {
         addReceipt('Guest Account (Room Charge)', o.totalNgn);
       } else if (o.paymentMethod === 'Corporate Account') {
-        addReceipt('Customer / Corporate Account', o.totalNgn);
+        addReceipt('Corporate / Company Account', o.totalNgn);
+      } else if (o.paymentMethod === 'Complimentary') {
+        addReceipt('Complimentary (House / Zero-Charge)', o.totalNgn);
       } else if (o.paymentMethod === 'Cash') {
         addReceipt('Cash', o.totalNgn);
       } else if (o.paymentMethod === 'Bank Transfer') {
         addReceipt('Bank Transfer', o.totalNgn);
       } else {
-        addReceipt(o.paymentMethod || 'Complimentary / Other', o.totalNgn);
+        addReceipt(o.paymentMethod || 'Other', o.totalNgn);
       }
     }
 
@@ -170,6 +172,10 @@ export const ShiftSummaryReport: React.FC<ShiftSummaryReportProps> = ({
         addReceipt(label, l.totalNgn);
       } else if (l.paymentMethod === 'Room Charge') {
         addReceipt('Guest Account (Room Charge)', l.totalNgn);
+      } else if (l.paymentMethod === 'Corporate Account') {
+        addReceipt('Corporate / Company Account', l.totalNgn);
+      } else if (l.paymentMethod === 'Complimentary') {
+        addReceipt('Complimentary (House / Zero-Charge)', l.totalNgn);
       } else {
         addReceipt(l.paymentMethod || 'Cash', l.totalNgn);
       }

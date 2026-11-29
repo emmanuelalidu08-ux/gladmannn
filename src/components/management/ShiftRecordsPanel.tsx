@@ -312,6 +312,7 @@ export const ShiftRecordsPanel: React.FC<ShiftRecordsPanelProps> = ({
       'Bank Transfer': { count: 0, amountNgn: 0 },
       'Guest Folio': { count: 0, amountNgn: 0 },
       'Corporate Account': { count: 0, amountNgn: 0 },
+      Complimentary: { count: 0, amountNgn: 0 },
       Other: { count: 0, amountNgn: 0 },
     };
 

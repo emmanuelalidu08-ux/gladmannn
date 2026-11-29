@@ -230,7 +230,10 @@
       "passwordHash": "7627db3b11ed38f4cbf11ab8faec7713:43c908124e8cc1c5a22fe67acaea2a53dfae70818d248c9986f927e2e65db88bb50a7463bb46bfcd28520915eab7ba774ca2b127321faef605e3dbc3bbd6ef43",
       "branchId": "br_vi",
       "mfaEnabled": true,
-      "mfaSecretEncrypted": "enc:v1:LJ7wn_pI8LpngxB7:1G44zYYXt6odPqwx6quloA:8EXIMMd3siKzHvGzSX7fJRiHKH6p4LIOLNBQoIw-eXViMOVTQrmYsQ"
+      "mfaSecretEncrypted": "enc:v1:LJ7wn_pI8LpngxB7:1G44zYYXt6odPqwx6quloA:8EXIMMd3siKzHvGzSX7fJRiHKH6p4LIOLNBQoIw-eXViMOVTQrmYsQ",
+      "failedLoginCount": 0,
+      "lockedUntil": null,
+      "lastLoginAt": "2026-11-29T01:19:33.223Z"
     },
     {
       "id": "stf_md1",
@@ -3004,7 +3007,8 @@
       "reference": "ORD-1007",
       "staffName": "Toluwanimi Adeyemi",
       "createdAt": "2026-11-19T14:36:58.608Z",
-      "branchId": "br_vi"
+      "branchId": "br_vi",
+      "shiftDate": "2026-11-19"
     },
     {
       "id": "imv_1795099018608_inv_2",
@@ -3019,7 +3023,8 @@
       "reference": "ORD-1007",
       "staffName": "Toluwanimi Adeyemi",
       "createdAt": "2026-11-19T14:36:58.608Z",
-      "branchId": "br_vi"
+      "branchId": "br_vi",
+      "shiftDate": "2026-11-19"
     },
     {
       "id": "imv_1795099005514_inv_2",
@@ -3034,7 +3039,8 @@
       "reference": "ORD-1006",
       "staffName": "Toluwanimi Adeyemi",
       "createdAt": "2026-11-19T14:36:45.514Z",
-      "branchId": "br_vi"
+      "branchId": "br_vi",
+      "shiftDate": "2026-11-19"
     },
     {
       "id": "imv_1",
@@ -3050,7 +3056,8 @@
       "unitCostNgn": 9500,
       "staffName": "Toluwanimi Adeyemi",
       "createdAt": "2026-11-18T20:10:00+01:00",
-      "branchId": "br_vi"
+      "branchId": "br_vi",
+      "shiftDate": "2026-11-18"
     },
     {
       "id": "imv_2",
@@ -3066,7 +3073,8 @@
       "unitCostNgn": 11000,
       "staffName": "Toluwanimi Adeyemi",
       "createdAt": "2026-11-19T00:15:00+01:00",
-      "branchId": "br_vi"
+      "branchId": "br_vi",
+      "shiftDate": "2026-11-18"
     },
     {
       "id": "imv_rel_1",
@@ -3083,7 +3091,8 @@
       "notes": "Released from Central Store to Main Restaurant cold-room",
       "staffName": "Ibrahim Danjuma",
       "createdAt": "2026-11-18T11:30:00+01:00",
-      "branchId": "br_vi"
+      "branchId": "br_vi",
+      "shiftDate": "2026-11-18"
     },
     {
       "id": "imv_rel_1_dept",
@@ -3099,7 +3108,8 @@
       "unitCostNgn": 9500,
       "staffName": "Ibrahim Danjuma",
       "createdAt": "2026-11-18T11:30:00+01:00",
-      "branchId": "br_vi"
+      "branchId": "br_vi",
+      "shiftDate": "2026-11-18"
     },
     {
       "id": "imv_rel_2",
@@ -3116,7 +3126,8 @@
       "notes": "Released from Central Store to Sky Lounge Bar",
       "staffName": "Ibrahim Danjuma",
       "createdAt": "2026-11-18T11:30:00+01:00",
-      "branchId": "br_vi"
+      "branchId": "br_vi",
+      "shiftDate": "2026-11-18"
     },
     {
       "id": "imv_rel_3",
@@ -3133,7 +3144,8 @@
       "notes": "Issued from Central Store to Housekeeping floor linen pantry",
       "staffName": "Ibrahim Danjuma",
       "createdAt": "2026-11-18T10:15:00+01:00",
-      "branchId": "br_vi"
+      "branchId": "br_vi",
+      "shiftDate": "2026-11-18"
     },
     {
       "id": "imv_rel_4",
@@ -3150,7 +3162,8 @@
       "notes": "Issued from Central Store to Laundry Desk",
       "staffName": "Ibrahim Danjuma",
       "createdAt": "2026-11-18T09:40:00+01:00",
-      "branchId": "br_vi"
+      "branchId": "br_vi",
+      "shiftDate": "2026-11-18"
     },
     {
       "id": "imv_grn_1",
@@ -3168,7 +3181,8 @@
       "notes": "Multi-item Central Store delivery verified",
       "staffName": "Ibrahim Danjuma",
       "createdAt": "2026-11-17T14:20:00+01:00",
-      "branchId": "br_vi"
+      "branchId": "br_vi",
+      "shiftDate": "2026-11-17"
     },
     {
       "id": "imv_grn_2",
@@ -3186,7 +3200,8 @@
       "notes": "Multi-item Central Store delivery verified",
       "staffName": "Ibrahim Danjuma",
       "createdAt": "2026-11-17T14:20:00+01:00",
-      "branchId": "br_vi"
+      "branchId": "br_vi",
+      "shiftDate": "2026-11-17"
     },
     {
       "id": "imv_grn_3",
@@ -3204,7 +3219,8 @@
       "notes": "Linen replenishment batch received into Central Store",
       "staffName": "Ibrahim Danjuma",
       "createdAt": "2026-11-16T12:00:00+01:00",
-      "branchId": "br_vi"
+      "branchId": "br_vi",
+      "shiftDate": "2026-11-16"
     }
   ],
   "ledgerTransactions": [
@@ -4776,7 +4792,11 @@
       "guestName": "Chidinma Nwosu",
       "result": "Denied",
       "reason": "Automated 2:00 PM checkout expiration completed",
-      "scannedAt": "2026-11-24T14:23:45.991Z"
+      "scannedAt": "2026-11-24T14:23:45.991Z",
+      "eventType": "Auto-Expired",
+      "staffId": "stf_fd1",
+      "staffName": "Chinedu Eze",
+      "staffRole": "Receptionist"
     },
     {
       "id": "rflog_1795530225991_6",
@@ -4786,7 +4806,11 @@
       "guestName": "Dr. Efe Omoregie",
       "result": "Denied",
       "reason": "Automated 2:00 PM checkout expiration completed",
-      "scannedAt": "2026-11-24T14:23:45.991Z"
+      "scannedAt": "2026-11-24T14:23:45.991Z",
+      "eventType": "Auto-Expired",
+      "staffId": "stf_fd1",
+      "staffName": "Chinedu Eze",
+      "staffRole": "Receptionist"
     },
     {
       "id": "rflog_1795530225991_5",
@@ -4796,7 +4820,11 @@
       "guestName": "Yusuf Abdullahi",
       "result": "Denied",
       "reason": "Automated 2:00 PM checkout expiration completed",
-      "scannedAt": "2026-11-24T14:23:45.991Z"
+      "scannedAt": "2026-11-24T14:23:45.991Z",
+      "eventType": "Auto-Expired",
+      "staffId": "stf_fd1",
+      "staffName": "Chinedu Eze",
+      "staffRole": "Receptionist"
     },
     {
       "id": "rflog_1795530225991_4",
@@ -4806,7 +4834,11 @@
       "guestName": "Nkechi Okoli",
       "result": "Denied",
       "reason": "Automated 2:00 PM checkout expiration completed",
-      "scannedAt": "2026-11-24T14:23:45.991Z"
+      "scannedAt": "2026-11-24T14:23:45.991Z",
+      "eventType": "Auto-Expired",
+      "staffId": "stf_fd1",
+      "staffName": "Chinedu Eze",
+      "staffRole": "Receptionist"
     },
     {
       "id": "rflog_1795530225991_3",
@@ -4816,7 +4848,11 @@
       "guestName": "Engr. Babatunde Salami",
       "result": "Denied",
       "reason": "Automated 2:00 PM checkout expiration completed",
-      "scannedAt": "2026-11-24T14:23:45.991Z"
+      "scannedAt": "2026-11-24T14:23:45.991Z",
+      "eventType": "Auto-Expired",
+      "staffId": "stf_fd1",
+      "staffName": "Chinedu Eze",
+      "staffRole": "Receptionist"
     },
     {
       "id": "rflog_1795530225991_2",
@@ -4826,7 +4862,11 @@
       "guestName": "Mallam Ibrahim Gusau",
       "result": "Denied",
       "reason": "Automated 2:00 PM checkout expiration completed",
-      "scannedAt": "2026-11-24T14:23:45.991Z"
+      "scannedAt": "2026-11-24T14:23:45.991Z",
+      "eventType": "Auto-Expired",
+      "staffId": "stf_abj_rc1",
+      "staffName": "Hauwa Musa",
+      "staffRole": "Receptionist"
     },
     {
       "id": "rflog_1795530225991_1",
@@ -4836,7 +4876,11 @@
       "guestName": "Dr. Kolawole Martins",
       "result": "Denied",
       "reason": "Automated 2:00 PM checkout expiration completed",
-      "scannedAt": "2026-11-24T14:23:45.991Z"
+      "scannedAt": "2026-11-24T14:23:45.991Z",
+      "eventType": "Auto-Expired",
+      "staffId": "stf_fd1",
+      "staffName": "Chinedu Eze",
+      "staffRole": "Receptionist"
     },
     {
       "id": "rflog_1795530225991_0",
@@ -4846,7 +4890,11 @@
       "guestName": "Olumide Babatunde",
       "result": "Denied",
       "reason": "Automated 2:00 PM checkout expiration completed",
-      "scannedAt": "2026-11-24T14:23:45.991Z"
+      "scannedAt": "2026-11-24T14:23:45.991Z",
+      "eventType": "Auto-Expired",
+      "staffId": "stf_fd1",
+      "staffName": "Chinedu Eze",
+      "staffRole": "Receptionist"
     },
     {
       "id": "rflog_1795110255320_0",
@@ -4856,7 +4904,11 @@
       "guestName": "Amara Chukwu",
       "result": "Denied",
       "reason": "Automated 2:00 PM checkout expiration completed",
-      "scannedAt": "2026-11-19T17:44:15.320Z"
+      "scannedAt": "2026-11-19T17:44:15.320Z",
+      "eventType": "Auto-Expired",
+      "staffId": "stf_fd1",
+      "staffName": "Chinedu Eze",
+      "staffRole": "Receptionist"
     },
     {
       "id": "rlog_1795087138767",
@@ -4866,7 +4918,11 @@
       "result": "Granted",
       "reason": "Active guest RFID access verified",
       "scannedAt": "2026-11-19T11:18:58.767Z",
-      "branchId": "br_vi"
+      "branchId": "br_vi",
+      "eventType": "Door Scan",
+      "staffId": "stf_fd1",
+      "staffName": "Chinedu Eze",
+      "staffRole": "Receptionist"
     },
     {
       "id": "rlog_1795087138017",
@@ -4876,7 +4932,11 @@
       "result": "Granted",
       "reason": "Active guest RFID access verified",
       "scannedAt": "2026-11-19T11:18:58.017Z",
-      "branchId": "br_vi"
+      "branchId": "br_vi",
+      "eventType": "Door Scan",
+      "staffId": "stf_fd1",
+      "staffName": "Chinedu Eze",
+      "staffRole": "Receptionist"
     },
     {
       "id": "rlog_1795087132630",
@@ -4886,7 +4946,11 @@
       "result": "Granted",
       "reason": "Active guest RFID access verified",
       "scannedAt": "2026-11-19T11:18:52.630Z",
-      "branchId": "br_vi"
+      "branchId": "br_vi",
+      "eventType": "Door Scan",
+      "staffId": "stf_fd1",
+      "staffName": "Chinedu Eze",
+      "staffRole": "Receptionist"
     },
     {
       "id": "rlog_1795087131550",
@@ -4896,7 +4960,11 @@
       "result": "Granted",
       "reason": "Active guest RFID access verified",
       "scannedAt": "2026-11-19T11:18:51.550Z",
-      "branchId": "br_vi"
+      "branchId": "br_vi",
+      "eventType": "Door Scan",
+      "staffId": "stf_fd1",
+      "staffName": "Chinedu Eze",
+      "staffRole": "Receptionist"
     },
     {
       "id": "rlog_1795087129879",
@@ -4906,7 +4974,11 @@
       "result": "Granted",
       "reason": "Active guest RFID access verified",
       "scannedAt": "2026-11-19T11:18:49.879Z",
-      "branchId": "br_vi"
+      "branchId": "br_vi",
+      "eventType": "Door Scan",
+      "staffId": "stf_fd1",
+      "staffName": "Chinedu Eze",
+      "staffRole": "Receptionist"
     },
     {
       "id": "rlog_1795087125893",
@@ -4916,7 +4988,11 @@
       "result": "Denied",
       "reason": "Keycard authorized for Room 201, not Room 101",
       "scannedAt": "2026-11-19T11:18:45.893Z",
-      "branchId": "br_vi"
+      "branchId": "br_vi",
+      "eventType": "Door Scan",
+      "staffId": "stf_fd1",
+      "staffName": "Chinedu Eze",
+      "staffRole": "Receptionist"
     },
     {
       "id": "rlog_1",
@@ -4926,7 +5002,11 @@
       "result": "Granted",
       "reason": "Active guest stay verified",
       "scannedAt": "2026-11-19T07:45:00+01:00",
-      "branchId": "br_vi"
+      "branchId": "br_vi",
+      "eventType": "Door Scan",
+      "staffId": "stf_fd1",
+      "staffName": "Chinedu Eze",
+      "staffRole": "Receptionist"
     },
     {
       "id": "rlog_2",
@@ -4936,10 +5016,24 @@
       "result": "Denied",
       "reason": "Keycard revoked upon checkout settlement",
       "scannedAt": "2026-11-19T08:35:00+01:00",
-      "branchId": "br_vi"
+      "branchId": "br_vi",
+      "eventType": "Door Scan",
+      "staffId": "stf_fd1",
+      "staffName": "Chinedu Eze",
+      "staffRole": "Receptionist"
     }
   ],
   "activityLogs": [
+    {
+      "id": "act_prr_1795915230885",
+      "branchId": "br_vi",
+      "action": "Purchase Request Stage Approved",
+      "department": "Restaurant",
+      "actorName": "Kikelomo Adesina",
+      "actorRole": "Cost Control",
+      "details": "PR-2611-02 (Cost Control): Approve",
+      "createdAt": "2026-11-29T01:20:30.885Z"
+    },
     {
       "id": "act_auto_1795530225991_7",
       "branchId": "br_vi",
@@ -5436,11 +5530,11 @@
     "event": 2,
     "transfer": 2,
     "execReview": 3,
-    "secAudit": 30,
+    "secAudit": 33,
     "backup": 3,
     "marketList": 2,
     "purchaseReq": 4,
-    "notification": 4
+    "notification": 5
   },
   "branches": [
     {
@@ -5824,6 +5918,34 @@
   ],
   "sessions": [
     {
+      "id": "sess_1795915173223_oh36gu",
+      "staffId": "stf_cc1",
+      "staffName": "Kikelomo Adesina",
+      "role": "Cost Control",
+      "branchId": "br_vi",
+      "deviceLabel": "Chrome on Windows",
+      "ipAddress": "102.90.124.127",
+      "createdAt": "2026-11-29T01:19:33.223Z",
+      "lastActivityAt": "2026-11-29T01:20:30.883Z",
+      "expiresAt": "2026-11-29T09:19:33.223Z",
+      "idleExpiresAt": "2026-11-29T01:50:30.883Z",
+      "revoked": false
+    },
+    {
+      "id": "sess_1795915153902_p30al4",
+      "staffId": "stf_cc1",
+      "staffName": "Kikelomo Adesina",
+      "role": "Cost Control",
+      "branchId": "br_vi",
+      "deviceLabel": "Chrome on Windows",
+      "ipAddress": "102.90.124.127",
+      "createdAt": "2026-11-29T01:19:13.902Z",
+      "lastActivityAt": "2026-11-29T01:19:13.902Z",
+      "expiresAt": "2026-11-29T09:19:13.902Z",
+      "idleExpiresAt": "2026-11-29T01:49:13.902Z",
+      "revoked": false
+    },
+    {
       "id": "sess_1795530478824_g9xnal",
       "staffId": "stf_fd1",
       "staffName": "Chinedu Eze",
@@ -6091,6 +6213,54 @@
     }
   ],
   "loginAttempts": [
+    {
+      "id": "lga_mfa_1795915173223",
+      "email": "costcontrol@gladmannhotel.ng",
+      "staffId": "stf_cc1",
+      "staffName": "Kikelomo Adesina",
+      "success": true,
+      "mfaStage": "Complete",
+      "reason": "Password + MFA verified",
+      "ipAddress": "102.90.124.127",
+      "deviceLabel": "Chrome on Windows",
+      "createdAt": "2026-11-29T01:19:33.223Z"
+    },
+    {
+      "id": "lga_mfa_1795915153902",
+      "email": "costcontrol@gladmannhotel.ng",
+      "staffId": "stf_cc1",
+      "staffName": "Kikelomo Adesina",
+      "success": true,
+      "mfaStage": "Complete",
+      "reason": "Password + MFA verified",
+      "ipAddress": "102.90.124.127",
+      "deviceLabel": "Chrome on Windows",
+      "createdAt": "2026-11-29T01:19:13.902Z"
+    },
+    {
+      "id": "lga_1795915145029",
+      "email": "costcontrol@gladmannhotel.ng",
+      "staffId": "stf_cc1",
+      "staffName": "Kikelomo Adesina",
+      "success": true,
+      "mfaStage": "MFA",
+      "reason": "Password verified; awaiting 6-digit MFA code",
+      "ipAddress": "102.90.124.127",
+      "deviceLabel": "Chrome on Windows",
+      "createdAt": "2026-11-29T01:19:05.029Z"
+    },
+    {
+      "id": "lga_1795915140098",
+      "email": "costcontrol@gladmannhotel.ng",
+      "staffId": "stf_cc1",
+      "staffName": "Kikelomo Adesina",
+      "success": true,
+      "mfaStage": "MFA",
+      "reason": "Password verified; awaiting 6-digit MFA code",
+      "ipAddress": "102.90.124.127",
+      "deviceLabel": "Chrome on Windows",
+      "createdAt": "2026-11-29T01:19:00.098Z"
+    },
     {
       "id": "lga_1795530478824",
       "email": "reception@gladmannhotel.ng",
@@ -6525,6 +6695,48 @@
     }
   ],
   "securityAuditTrails": [
+    {
+      "id": "saud_1795915230887_32",
+      "auditRef": "SEC-2611-032",
+      "actorStaffId": "stf_cc1",
+      "actorName": "Kikelomo Adesina",
+      "actorRole": "Cost Control",
+      "branchId": "br_vi",
+      "action": "Purchase Request Approve (Cost Control)",
+      "resourceType": "PurchaseRequest",
+      "resourceId": "PR-2611-02",
+      "summary": "Kikelomo Adesina (Cost Control) recorded Approve at Cost Control on PR-2611-02. Status: Partially Approved.",
+      "ipAddress": "102.90.124.127",
+      "createdAt": "2026-11-29T01:20:30.887Z"
+    },
+    {
+      "id": "saud_1795915173223_31",
+      "auditRef": "SEC-2611-031",
+      "actorStaffId": "stf_cc1",
+      "actorName": "Kikelomo Adesina",
+      "actorRole": "Cost Control",
+      "branchId": "br_vi",
+      "action": "Privileged MFA Sign-In Verified",
+      "resourceType": "StaffSession",
+      "resourceId": "sess_1795915173223_oh36gu",
+      "summary": "Kikelomo Adesina (Cost Control) completed MFA sign-in from Chrome on Windows (102.90.124.127).",
+      "ipAddress": "102.90.124.127",
+      "createdAt": "2026-11-29T01:19:33.223Z"
+    },
+    {
+      "id": "saud_1795915153902_30",
+      "auditRef": "SEC-2611-030",
+      "actorStaffId": "stf_cc1",
+      "actorName": "Kikelomo Adesina",
+      "actorRole": "Cost Control",
+      "branchId": "br_vi",
+      "action": "Privileged MFA Sign-In Verified",
+      "resourceType": "StaffSession",
+      "resourceId": "sess_1795915153902_p30al4",
+      "summary": "Kikelomo Adesina (Cost Control) completed MFA sign-in from Chrome on Windows (102.90.124.127).",
+      "ipAddress": "102.90.124.127",
+      "createdAt": "2026-11-29T01:19:13.902Z"
+    },
     {
       "id": "saud_1795530225991_29",
       "auditRef": "SEC-2611-029",
@@ -7036,7 +7248,7 @@
       "requestedByStaffId": "stf_inv1",
       "requestedByName": "Ibrahim Danjuma",
       "status": "Partially Approved",
-      "currentStage": "Cost Control",
+      "currentStage": "Admin-Finance",
       "auditTrail": [
         {
           "id": "prat_2",
@@ -7057,10 +7269,20 @@
           "actorRole": "Auditor",
           "comment": "Quantity reconciled with FinBridge 220-pax menu sheet.",
           "createdAt": "2026-11-24T08:45:00+01:00"
+        },
+        {
+          "id": "prat_1795915230885_3",
+          "stage": "Cost Control",
+          "action": "Approved",
+          "actorStaffId": "stf_cc1",
+          "actorName": "Kikelomo Adesina",
+          "actorRole": "Cost Control",
+          "comment": "Approved at Cost Control stage.",
+          "createdAt": "2026-11-29T01:20:30.885Z"
         }
       ],
       "createdAt": "2026-11-23T16:10:00+01:00",
-      "updatedAt": "2026-11-24T08:45:00+01:00"
+      "updatedAt": "2026-11-29T01:20:30.885Z"
     },
     {
       "id": "pr_3",
@@ -7139,6 +7361,24 @@
   ],
   "notifications": [
     {
+      "id": "ntf_1795915230885_4",
+      "notifRef": "NTF-2611-04",
+      "branchId": "br_vi",
+      "category": "Purchase Request",
+      "title": "PR-2611-02 Cleared Cost Control → Awaiting Admin-Finance",
+      "message": "35 kg Prime Nigerian Beef Tenderloin (₦402,500) requires Admin-Finance approval.",
+      "targetRoles": [
+        "Administrator",
+        "Supervisor"
+      ],
+      "targetDepartment": "Inventory",
+      "targetTab": "inventory",
+      "resourceType": "PurchaseRequest",
+      "resourceId": "pr_2",
+      "readByStaffIds": [],
+      "createdAt": "2026-11-29T01:20:30.885Z"
+    },
+    {
       "id": "ntf_1",
       "notifRef": "NTF-2611-01",
       "branchId": "br_vi",
@@ -7169,7 +7409,9 @@
       "targetTab": "inventory",
       "resourceType": "PurchaseRequest",
       "resourceId": "pr_2",
-      "readByStaffIds": [],
+      "readByStaffIds": [
+        "stf_cc1"
+      ],
       "createdAt": "2026-11-24T08:45:00+01:00"
     },
     {

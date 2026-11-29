@@ -55,6 +55,7 @@ export type PaymentMethod =
   | 'Bank Transfer'
   | 'Room Charge'
   | 'Corporate Account'
+  | 'Complimentary'
   | 'Other'
   | 'N/A';
 
@@ -849,7 +850,11 @@ export interface InventoryMovement {
   supplierName?: string;
   unitCostNgn?: number;
   notes?: string;
+  staffId?: string;
   staffName: string;
+  shiftDate?: string;
+  shiftRef?: string;
+  issuedTo?: string;
   createdAt: string;
 }
 
@@ -1056,12 +1061,23 @@ export interface RfidCard {
   issuedByName: string | null;
 }
 
+export type RfidAccessEventType =
+  | 'Door Scan'
+  | 'Keycard Issued'
+  | 'Keycard Revoked'
+  | 'Marked Lost'
+  | 'Auto-Expired';
+
 export interface RfidAccessLog {
   id: string;
   branchId?: string;
   cardUid: string;
   roomNumber: string;
   guestName: string | null;
+  eventType?: RfidAccessEventType;
+  staffId?: string | null;
+  staffName?: string | null;
+  staffRole?: string | null;
   result: 'Granted' | 'Denied';
   reason: string;
   scannedAt: string;

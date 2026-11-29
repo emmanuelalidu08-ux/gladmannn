@@ -724,6 +724,38 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  getRfidAccessLogs: (params?: {
+    staff?: string;
+    guest?: string;
+    from?: string;
+    to?: string;
+    result?: string;
+    eventType?: string;
+    roomNumber?: string;
+    q?: string;
+    limit?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.staff) query.set('staff', params.staff);
+    if (params?.guest) query.set('guest', params.guest);
+    if (params?.from) query.set('from', params.from);
+    if (params?.to) query.set('to', params.to);
+    if (params?.result && params.result !== 'All') query.set('result', params.result);
+    if (params?.eventType && params.eventType !== 'All') query.set('eventType', params.eventType);
+    if (params?.roomNumber) query.set('roomNumber', params.roomNumber);
+    if (params?.q) query.set('q', params.q);
+    if (params?.limit) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return request<{
+      logs: import('../types/hotel').RfidAccessLog[];
+      totalCount: number;
+      allCount: number;
+      staffMembers: { id: string; name: string; role: string }[];
+      guests: string[];
+      serverTime: string;
+    }>(`/api/staff/rfid/logs${qs ? `?${qs}` : ''}`);
+  },
+
   createStaffUser: (payload: Record<string, unknown>) =>
     request<{ user: StaffUser }>('/api/staff/users', { method: 'POST', body: JSON.stringify(payload) }),
 
@@ -735,6 +767,39 @@ export function subscribeToHotelEvents(onSync: () => void): () => void {
   const source = new EventSource('/api/events');
   source.addEventListener('hotel_sync', () => {
     onSync();
+  });
+  return () => {
+    source.close();
+  };
+}
+
+export function subscribeToRfidEvents(handlers: {
+  onRfidEvent: (log: import('../types/hotel').RfidAccessLog) => void;
+  onSync?: () => void;
+  onConnectionChange?: (status: 'live' | 'reconnecting') => void;
+}): () => void {
+  const source = new EventSource('/api/events');
+  source.addEventListener('connected', () => {
+    handlers.onConnectionChange?.('live');
+  });
+  source.onopen = () => {
+    handlers.onConnectionChange?.('live');
+  };
+  source.onerror = () => {
+    handlers.onConnectionChange?.('reconnecting');
+  };
+  source.addEventListener('rfid_access', (ev: MessageEvent) => {
+    try {
+      const parsed = JSON.parse(ev.data);
+      if (parsed && parsed.id) {
+        handlers.onRfidEvent(parsed);
+      }
+    } catch {
+      // Ignore malformed SSE payload
+    }
+  });
+  source.addEventListener('hotel_sync', () => {
+    handlers.onSync?.();
   });
   return () => {
     source.close();

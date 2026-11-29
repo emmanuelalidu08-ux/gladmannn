@@ -25,6 +25,8 @@ import type {
   StaffUser,
 } from '../../types/hotel';
 import { DamagedStockView } from './DamagedStockView';
+import { ShiftRecordsPanel } from './ShiftRecordsPanel';
+import { ShiftSummaryReport } from './ShiftSummaryReport';
 
 interface AuditDashboardViewProps {
   state: ManagementStateSnapshot;
@@ -48,8 +50,21 @@ const AUDIT_DEPARTMENTS: DepartmentName[] = [
   'Restaurant',
   'Bar',
   'Laundry',
+  'Events/Hall',
   'Housekeeping',
   'Inventory',
+];
+
+const ALL_SHIFT_DEPARTMENTS: DepartmentName[] = [
+  'Front Desk',
+  'Accommodation',
+  'Restaurant',
+  'Bar',
+  'Laundry',
+  'Events/Hall',
+  'Housekeeping',
+  'Inventory',
+  'Finance',
 ];
 
 interface LiveExceptionItem {
@@ -69,13 +84,21 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
   onRefresh,
 }) => {
   const shiftToday = getLagosShiftDate();
-  const [auditSection, setAuditSection] = useState<'overview' | 'damaged_stock'>('overview');
+  const [auditSection, setAuditSection] = useState<'overview' | 'shift_summaries' | 'damaged_stock'>('overview');
   const [expandedFindingId, setExpandedFindingId] = useState<string | null>(null);
   const [expandedLedgerId, setExpandedLedgerId] = useState<string | null>(null);
+  const [expandedShiftId, setExpandedShiftId] = useState<string | null>(null);
   const [shiftDateFilter, setShiftDateFilter] = useState<string>('');
   const [departmentFilter, setDepartmentFilter] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [trailTab, setTrailTab] = useState<'ledger' | 'inventory' | 'rfid_activity'>('ledger');
+
+  // Trackable Stock Movement filters in Audit Trail
+  const [mvItemFilter, setMvItemFilter] = useState<string>('ALL');
+  const [mvDateFrom, setMvDateFrom] = useState<string>('');
+  const [mvDateTo, setMvDateTo] = useState<string>('');
+  const [mvStaffShiftFilter, setMvStaffShiftFilter] = useState<string>('ALL');
+  const [mvTypeFilter, setMvTypeFilter] = useState<string>('ALL');
 
   // Audit Finding Form state
   const [findingShiftDate, setFindingShiftDate] = useState<string>(shiftToday);
@@ -136,19 +159,115 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
     });
   }, [state.expenses, shiftDateFilter, departmentFilter]);
 
+  const mvStaffShiftOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const mv of state.inventoryMovements) {
+      const sDate = mv.shiftDate || getLagosShiftDateFromIso(mv.createdAt, shiftToday);
+      const sRef = mv.shiftRef || `24H-${sDate}`;
+      const key = `${mv.staffName}__${sRef}`;
+      if (!map.has(key)) map.set(key, `${mv.staffName} (${sRef})`);
+    }
+    return Array.from(map.entries()).map(([value, label]) => ({ value, label }));
+  }, [state.inventoryMovements, shiftToday]);
+
   const filteredMovements = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return state.inventoryMovements.filter((mv) => {
-      const mvDate = getLagosShiftDateFromIso(mv.createdAt);
+      const mvDate = mv.shiftDate || getLagosShiftDateFromIso(mv.createdAt, shiftToday);
       if (shiftDateFilter && mvDate !== shiftDateFilter) return false;
       if (departmentFilter !== 'All' && mv.department !== departmentFilter) return false;
+      if (mvItemFilter !== 'ALL' && mv.itemId !== mvItemFilter) return false;
+      if (mvTypeFilter !== 'ALL' && mv.movementType !== mvTypeFilter) return false;
+      if (mvDateFrom && mvDate < mvDateFrom) return false;
+      if (mvDateTo && mvDate > mvDateTo) return false;
+      if (mvStaffShiftFilter !== 'ALL') {
+        const mvKey = `${mv.staffName}__${mv.shiftRef || `24H-${mvDate}`}`;
+        if (mvKey !== mvStaffShiftFilter && mv.staffName !== mvStaffShiftFilter) return false;
+      }
       if (q) {
-        const hay = `${mv.itemName} ${mv.reference} ${mv.staffName} ${mv.movementType}`.toLowerCase();
+        const hay = `${mv.itemName} ${mv.reference} ${mv.staffName} ${mv.movementType} ${mv.shiftRef || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [state.inventoryMovements, shiftDateFilter, departmentFilter, searchQuery]);
+  }, [
+    state.inventoryMovements,
+    shiftDateFilter,
+    departmentFilter,
+    mvItemFilter,
+    mvTypeFilter,
+    mvDateFrom,
+    mvDateTo,
+    mvStaffShiftFilter,
+    searchQuery,
+    shiftToday,
+  ]);
+
+  // All-Department 24-Hour Shift Summary Rollup
+  const departmentShiftMatrix = useMemo(() => {
+    return ALL_SHIFT_DEPARTMENTS.map((dept) => {
+      const deptShifts = state.shiftReports.filter((sh) => {
+        if (sh.department !== dept) return false;
+        if (shiftDateFilter && sh.shiftDate !== shiftDateFilter) return false;
+        return true;
+      });
+      const deptRevTxs = state.ledgerTransactions.filter((t) => {
+        if (t.txType !== 'Revenue' || t.voided) return false;
+        if (t.department !== dept) return false;
+        const tDate = getLagosShiftDateFromIso(t.createdAt, t.dateLagos);
+        if (shiftDateFilter && tDate !== shiftDateFilter) return false;
+        return true;
+      });
+      const deptExp = state.expenses
+        .filter((e) => {
+          if (e.department !== dept) return false;
+          const eDate = getLagosShiftDateFromIso(e.createdAt, e.dateLagos);
+          if (shiftDateFilter && eDate !== shiftDateFilter) return false;
+          return true;
+        })
+        .reduce((s, e) => s + e.amountNgn, 0);
+
+      const expectedDrawer = deptShifts.reduce(
+        (s, sh) => s + sh.expectedCashNgn + sh.expectedPosNgn + sh.expectedTransferNgn,
+        0
+      );
+      const declaredDrawer = deptShifts.reduce(
+        (s, sh) => s + sh.declaredCashNgn + sh.declaredPosNgn + sh.declaredTransferNgn,
+        0
+      );
+      const varianceNgn = deptShifts.reduce((s, sh) => s + sh.varianceNgn, 0);
+      const ledgerRevNgn = deptRevTxs.reduce((s, t) => s + t.amountNgn, 0);
+      const corporateCompNgn = deptRevTxs
+        .filter((t) => t.paymentMethod === 'Corporate Account' || t.paymentMethod === 'Complimentary')
+        .reduce((s, t) => s + t.amountNgn, 0);
+      const reconciledCount = deptShifts.filter(
+        (sh) => sh.status === 'Reconciled' || sh.status === 'Reviewed'
+      ).length;
+      const pendingCount = deptShifts.filter(
+        (sh) => sh.status === 'Submitted' || sh.status === 'Open'
+      ).length;
+      const mvCount = state.inventoryMovements.filter((mv) => {
+        if (mv.department !== dept) return false;
+        const mDate = mv.shiftDate || getLagosShiftDateFromIso(mv.createdAt, shiftToday);
+        if (shiftDateFilter && mDate !== shiftDateFilter) return false;
+        return true;
+      }).length;
+
+      return {
+        department: dept,
+        shiftsCount: deptShifts.length,
+        reconciledCount,
+        pendingCount,
+        expectedDrawer,
+        declaredDrawer,
+        varianceNgn,
+        ledgerRevNgn,
+        corporateCompNgn,
+        expensesNgn: deptExp,
+        mvCount,
+      };
+    });
+  }, [state.shiftReports, state.ledgerTransactions, state.expenses, state.inventoryMovements, shiftDateFilter, shiftToday]);
 
   const filteredFindings = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -544,42 +663,24 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
         </div>
       )}
 
-      {/* Header & Filter Toolbar */}
+      {/* Header & Section Tabs */}
       <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-base font-semibold text-[#0B192C]">
-              Internal Audit &amp; 24-Hour Shift Control Dashboard
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#A8802B]">
+              Internal Control &amp; 24-Hour Shift Audit
+            </p>
+            <h2
+              style={{ fontFamily: 'var(--font-display)' }}
+              className="text-xl font-semibold text-[#0B192C]"
+            >
+              Internal Audit &amp; All-Department Shift Summary Dashboard
             </h2>
-            <p className="text-xs text-slate-500">
-              Independent verification of 07:30 AM – 07:30 AM WAT shift settlements, folio integrity, discounts, stock write-offs, and RFID access logs.
+            <p className="text-xs text-slate-500 mt-0.5">
+              07:30 AM – 07:30 AM WAT shift settlements across all hotel departments, exceptions, stock write-offs, and audit trails.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded text-xs">
-              <button
-                type="button"
-                onClick={() => setAuditSection('overview')}
-                className={`px-3 py-1.5 rounded font-semibold cursor-pointer ${
-                  auditSection === 'overview' ? 'bg-[#0B192C] text-white' : 'text-slate-600'
-                }`}
-              >
-                Audit &amp; Shift Overview
-              </button>
-              <button
-                type="button"
-                onClick={() => setAuditSection('damaged_stock')}
-                className={`px-3 py-1.5 rounded font-semibold cursor-pointer ${
-                  auditSection === 'damaged_stock'
-                    ? 'bg-[#0B192C] text-white'
-                    : pendingDamagedCount > 0
-                      ? 'bg-amber-100 text-amber-900'
-                      : 'text-slate-600'
-                }`}
-              >
-                Damaged &amp; Expired Write-Offs ({pendingDamagedCount})
-              </button>
-            </div>
             <button
               type="button"
               onClick={handlePrintAuditReport}
@@ -598,61 +699,214 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
             </button>
           </div>
         </div>
+
+        <div className="flex flex-wrap items-center gap-6 border-t border-slate-100 pt-3 text-xs">
+          <button
+            type="button"
+            onClick={() => setAuditSection('overview')}
+            className={`pb-1.5 border-b-2 font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              auditSection === 'overview'
+                ? 'border-[#0B192C] text-[#0B192C]'
+                : 'border-transparent text-slate-500 hover:text-[#0B192C]'
+            }`}
+          >
+            Audit Overview &amp; Exceptions
+          </button>
+          <button
+            type="button"
+            onClick={() => setAuditSection('shift_summaries')}
+            className={`pb-1.5 border-b-2 font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              auditSection === 'shift_summaries'
+                ? 'border-[#0B192C] text-[#0B192C]'
+                : 'border-transparent text-slate-500 hover:text-[#0B192C]'
+            }`}
+          >
+            All-Dept Shift Summaries ({state.shiftReports.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setAuditSection('damaged_stock')}
+            className={`pb-1.5 border-b-2 font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              auditSection === 'damaged_stock'
+                ? 'border-[#0B192C] text-[#0B192C]'
+                : pendingDamagedCount > 0
+                  ? 'border-transparent text-amber-800 hover:text-amber-900'
+                  : 'border-transparent text-slate-500 hover:text-[#0B192C]'
+            }`}
+          >
+            Damaged &amp; Expired Write-Offs ({pendingDamagedCount})
+          </button>
+        </div>
       </div>
 
       {auditSection === 'damaged_stock' ? (
         <DamagedStockView state={state} user={user} onRefresh={onRefresh} />
+      ) : auditSection === 'shift_summaries' ? (
+        <div className="space-y-6">
+          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-[#0B192C]">
+                  Departmental 24-Hour Shift Summary Matrix ({shiftDateFilter || 'All Dates'})
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Side-by-side cash drawer, ledger revenue, corporate/complimentary volume, expenses, and shift reconciliation status across every hotel department.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <input
+                  type="date"
+                  value={shiftDateFilter}
+                  onChange={(e) => setShiftDateFilter(e.target.value)}
+                  className="h-8 px-2.5 border border-slate-300 rounded font-mono bg-white"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShiftDateFilter(shiftDateFilter === shiftToday ? '' : shiftToday)}
+                  className="h-8 px-2.5 border border-slate-300 rounded font-medium text-[#0B192C] hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                >
+                  {shiftDateFilter === shiftToday ? 'All Dates' : "Today's Shift"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportToExcel(
+                      `gladmann_dept_shift_summary_${shiftDateFilter || 'all'}`,
+                      'Dept Shift Summary',
+                      [
+                        { header: 'Department', value: (d) => d.department },
+                        { header: 'Shifts', value: (d) => d.shiftsCount },
+                        { header: 'Reconciled', value: (d) => d.reconciledCount },
+                        { header: 'Open/Submitted', value: (d) => d.pendingCount },
+                        { header: 'Expected Drawer (NGN)', value: (d) => d.expectedDrawer },
+                        { header: 'Declared Drawer (NGN)', value: (d) => d.declaredDrawer },
+                        { header: 'Variance (NGN)', value: (d) => d.varianceNgn },
+                        { header: 'Ledger Revenue (NGN)', value: (d) => d.ledgerRevNgn },
+                        { header: 'Corporate/Comp (NGN)', value: (d) => d.corporateCompNgn },
+                        { header: 'Expenses (NGN)', value: (d) => d.expensesNgn },
+                      ],
+                      departmentShiftMatrix
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 h-8 px-3 border border-slate-300 rounded font-semibold text-[#0B192C] hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+                  Export Matrix
+                </button>
+              </div>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-left text-slate-500">
+                    <th className="py-2.5 px-4 font-semibold">Department</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Shifts</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Expected Drawer</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Declared Drawer</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Variance</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Dept Revenue</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Corp / Comp</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Expenses</th>
+                    <th className="py-2.5 px-4 font-semibold text-right">Audit Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
+                  {departmentShiftMatrix.map((row) => (
+                    <tr key={row.department} className="hover:bg-slate-50">
+                      <td className="py-2.5 px-4 font-sans font-semibold text-[#0B192C]">
+                        {row.department}
+                      </td>
+                      <td className="py-2.5 px-3 text-right">{row.shiftsCount}</td>
+                      <td className="py-2.5 px-3 text-right">{formatNgn(row.expectedDrawer)}</td>
+                      <td className="py-2.5 px-3 text-right">{formatNgn(row.declaredDrawer)}</td>
+                      <td
+                        className={`py-2.5 px-3 text-right font-semibold ${
+                          row.varianceNgn === 0 ? 'text-emerald-700' : 'text-rose-700'
+                        }`}
+                      >
+                        {formatNgn(row.varianceNgn)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-semibold text-[#0B192C]">
+                        {formatNgn(row.ledgerRevNgn)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right text-slate-600">
+                        {formatNgn(row.corporateCompNgn)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right text-rose-700">
+                        {formatNgn(row.expensesNgn)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-sans">
+                        {row.shiftsCount === 0 ? (
+                          <span className="text-slate-400">
+                            {row.mvCount > 0 ? `${row.mvCount} stock moves` : 'Ledger-only'}
+                          </span>
+                        ) : (
+                          <span className={row.pendingCount > 0 ? 'font-semibold text-amber-700' : 'font-semibold text-emerald-700'}>
+                            {row.reconciledCount} verified · {row.pendingCount} pending
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <ShiftRecordsPanel state={state} user={user} scope="all" onRefresh={onRefresh} />
+          <ShiftSummaryReport state={state} user={user} />
+        </div>
       ) : (
         <>
           <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
             {/* KPI Strip */}
-        <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
-          <div className="p-3 bg-[#F8F9FA] border border-slate-200 rounded">
-            <p className="text-slate-500">Audited Revenue</p>
-            <p className="text-base font-bold font-mono tabular-nums text-[#0B192C]">
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-4 text-xs">
+          <div className="p-3.5 border border-slate-200 rounded bg-white">
+            <p className="text-[11px] uppercase tracking-wider text-slate-500">Audited Revenue</p>
+            <p className="text-lg font-bold font-mono tabular-nums text-[#0B192C] mt-1">
               {formatNgn(auditMetrics.ledgerRevenue)}
             </p>
-            <p className="text-[11px] text-slate-500 font-mono">
-              Exp: {formatNgn(auditMetrics.expensesTotal)}
+            <p className="text-[11px] text-slate-500 font-mono mt-0.5">
+              Exp {formatNgn(auditMetrics.expensesTotal)}
             </p>
           </div>
-          <div className="p-3 bg-[#F8F9FA] border border-slate-200 rounded">
-            <p className="text-slate-500">Shift Net Variance</p>
+          <div className="p-3.5 border border-slate-200 rounded bg-white">
+            <p className="text-[11px] uppercase tracking-wider text-slate-500">Shift Net Variance</p>
             <p
-              className={`text-base font-bold font-mono tabular-nums ${
+              className={`text-lg font-bold font-mono tabular-nums mt-1 ${
                 auditMetrics.shiftVarianceTotal === 0 ? 'text-emerald-700' : 'text-rose-700'
               }`}
             >
               {formatNgn(auditMetrics.shiftVarianceTotal)}
             </p>
-            <p className="text-[11px] text-slate-500 font-mono">
-              {auditMetrics.awaitingAuditSignoff} shifts awaiting reconciliation
+            <p className="text-[11px] text-slate-500 font-mono mt-0.5">
+              {auditMetrics.awaitingAuditSignoff} awaiting sign-off
             </p>
           </div>
-          <div className="p-3 bg-[#F8F9FA] border border-slate-200 rounded">
-            <p className="text-slate-500">Pending Folio Queue</p>
-            <p className="text-base font-bold font-mono tabular-nums text-amber-700">
+          <div className="p-3.5 border border-slate-200 rounded bg-white">
+            <p className="text-[11px] uppercase tracking-wider text-slate-500">Pending Folio Queue</p>
+            <p className="text-lg font-bold font-mono tabular-nums text-amber-700 mt-1">
               {formatNgn(auditMetrics.pendingFolioTotal)}
             </p>
-            <p className="text-[11px] text-slate-500 font-mono">
+            <p className="text-[11px] text-slate-500 font-mono mt-0.5">
               {state.pendingFolioCharges.filter((c) => c.status === 'Pending Front Desk Receipt').length} unposted charges
             </p>
           </div>
-          <div className="p-3 bg-[#F8F9FA] border border-slate-200 rounded">
-            <p className="text-slate-500">Discounts &amp; Refunds</p>
-            <p className="text-base font-bold font-mono tabular-nums text-[#0B192C]">
+          <div className="p-3.5 border border-slate-200 rounded bg-white">
+            <p className="text-[11px] uppercase tracking-wider text-slate-500">Discounts &amp; Refunds</p>
+            <p className="text-lg font-bold font-mono tabular-nums text-[#0B192C] mt-1">
               {formatNgn(auditMetrics.discountsAndRefunds)}
             </p>
-            <p className="text-[11px] text-slate-500 font-mono">
+            <p className="text-[11px] text-slate-500 font-mono mt-0.5">
               {state.approvals.filter((a) => a.status === 'Pending').length} pending approvals
             </p>
           </div>
-          <div className="p-3 bg-[#F8F9FA] border border-slate-200 rounded col-span-2 lg:col-span-1">
-            <p className="text-slate-500">Control Findings</p>
-            <p className="text-base font-bold font-mono tabular-nums text-rose-700">
-              {auditMetrics.openFindingsCount} open / {liveExceptions.length} live flags
+          <div className="p-3.5 border border-slate-200 rounded bg-white col-span-2 lg:col-span-1">
+            <p className="text-[11px] uppercase tracking-wider text-slate-500">Control Findings</p>
+            <p className="text-lg font-bold font-mono tabular-nums text-rose-700 mt-1">
+              {auditMetrics.openFindingsCount} open · {liveExceptions.length} live
             </p>
-            <p className="text-[11px] text-slate-500 font-mono">
+            <p className="text-[11px] text-slate-500 font-mono mt-0.5">
               {filteredFindings.filter((f) => f.status === 'Cleared').length} cleared
             </p>
           </div>
@@ -723,6 +977,88 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
         </div>
       </div>
 
+      {/* All-Department Shift Summary Matrix (Quick Overview) */}
+      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold text-[#0B192C]">
+              All-Department Shift Summary Rollup ({shiftDateFilter || 'All 24h Shifts'})
+            </h3>
+            <p className="text-xs text-slate-500">
+              Click any department row to scope the audit view, or open Full Shift Summaries for itemized sales and reconciliation.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAuditSection('shift_summaries')}
+            className="text-xs font-semibold text-[#0B192C] hover:text-[#A8802B] underline cursor-pointer whitespace-nowrap"
+          >
+            Open Full Shift Summaries →
+          </button>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead>
+              <tr className="bg-slate-50 border-b border-slate-200 text-left text-slate-500">
+                <th className="py-2 px-4 font-medium">Department</th>
+                <th className="py-2 px-3 font-medium text-right">Shifts</th>
+                <th className="py-2 px-3 font-medium text-right">Expected</th>
+                <th className="py-2 px-3 font-medium text-right">Declared</th>
+                <th className="py-2 px-3 font-medium text-right">Variance</th>
+                <th className="py-2 px-3 font-medium text-right">Revenue</th>
+                <th className="py-2 px-3 font-medium text-right">Expenses</th>
+                <th className="py-2 px-4 font-medium text-right">Sign-Off</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
+              {departmentShiftMatrix.map((row) => {
+                const isSelected = departmentFilter === row.department;
+                return (
+                  <tr
+                    key={row.department}
+                    onClick={() => setDepartmentFilter(isSelected ? 'All' : row.department)}
+                    className={`cursor-pointer transition-colors ${
+                      isSelected ? 'bg-slate-100/80' : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <td className="py-2 px-4 font-sans font-semibold text-[#0B192C]">
+                      {row.department}
+                    </td>
+                    <td className="py-2 px-3 text-right">{row.shiftsCount}</td>
+                    <td className="py-2 px-3 text-right">{formatNgn(row.expectedDrawer)}</td>
+                    <td className="py-2 px-3 text-right">{formatNgn(row.declaredDrawer)}</td>
+                    <td
+                      className={`py-2 px-3 text-right font-semibold ${
+                        row.varianceNgn === 0 ? 'text-emerald-700' : 'text-rose-700'
+                      }`}
+                    >
+                      {formatNgn(row.varianceNgn)}
+                    </td>
+                    <td className="py-2 px-3 text-right font-semibold text-[#0B192C]">
+                      {formatNgn(row.ledgerRevNgn)}
+                    </td>
+                    <td className="py-2 px-3 text-right text-rose-700">
+                      {formatNgn(row.expensesNgn)}
+                    </td>
+                    <td className="py-2 px-4 text-right font-sans">
+                      {row.shiftsCount === 0 ? (
+                        <span className="text-slate-400">
+                          {row.mvCount > 0 ? `${row.mvCount} moves` : 'Ledger-only'}
+                        </span>
+                      ) : (
+                        <span className={row.pendingCount > 0 ? 'font-semibold text-amber-700' : 'font-semibold text-emerald-700'}>
+                          {row.reconciledCount}/{row.shiftsCount} reconciled
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       {/* Main Split: Live Exceptions + Log Finding Form (Left) | 24h Shift Reconciliation & Audit Register (Right) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <div className="lg:col-span-5 space-y-6">
@@ -747,30 +1083,30 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
             ) : (
               <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
                 {liveExceptions.map((ex) => {
-                  const sevClass =
+                  const sevTextClass =
                     ex.severity === 'High'
-                      ? 'bg-rose-50 border-rose-200 text-rose-800'
+                      ? 'text-rose-700'
                       : ex.severity === 'Medium'
-                        ? 'bg-amber-50 border-amber-200 text-amber-800'
-                        : 'bg-slate-100 border-slate-200 text-slate-700';
+                        ? 'text-amber-700'
+                        : 'text-slate-600';
 
                   return (
                     <div
                       key={ex.id}
-                      className="p-3 border border-slate-200 rounded bg-[#F8F9FA] text-xs space-y-1.5"
+                      className="py-2.5 border-b border-slate-100 last:border-b-0 text-xs space-y-1"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-mono font-semibold text-[#0B192C]">
                           {ex.targetRef} · {ex.department}
                         </span>
-                        <span className={`px-2 py-0.5 border rounded text-[10px] font-semibold ${sevClass}`}>
+                        <span className={`text-[11px] font-semibold uppercase tracking-wide ${sevTextClass}`}>
                           {ex.severity}
                         </span>
                       </div>
                       <p className="font-semibold text-[#0B192C]">{ex.title}</p>
                       <p className="text-slate-600">{ex.detail}</p>
                       {canMutateAudit && (
-                        <div className="pt-1">
+                        <div className="pt-0.5">
                           <button
                             type="button"
                             onClick={() => prefillFindingFromException(ex)}
@@ -934,6 +1270,7 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
               <table className="w-full text-xs">
                 <thead>
                   <tr className="border-b border-slate-200 text-left text-slate-500">
+                    <th className="py-2 pr-1.5 w-6" aria-label="Expand shift" />
                     <th className="py-2 pr-2 font-medium">Shift &amp; Window</th>
                     <th className="py-2 px-2 font-medium">Staff / Unit</th>
                     <th className="py-2 px-2 font-medium text-right">Expected</th>
@@ -946,59 +1283,87 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
                   {filteredShifts.map((sh) => {
                     const exp = sh.expectedCashNgn + sh.expectedPosNgn + sh.expectedTransferNgn;
                     const dec = sh.declaredCashNgn + sh.declaredPosNgn + sh.declaredTransferNgn;
-                    const statusClass =
-                      sh.status === 'Reconciled'
-                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    const isShiftExpanded = expandedShiftId === sh.id;
+                    const statusTextClass =
+                      sh.status === 'Reconciled' || sh.status === 'Reviewed'
+                        ? 'text-emerald-700'
                         : sh.status === 'Submitted'
-                          ? 'bg-sky-50 border-sky-200 text-sky-800'
-                          : 'bg-amber-50 border-amber-200 text-amber-800';
+                          ? 'text-sky-700'
+                          : 'text-amber-700';
 
                     return (
-                      <tr key={sh.id} className="align-middle">
-                        <td className="py-2.5 pr-2">
-                          <span className="font-mono font-bold text-[#0B192C] block">{sh.shiftRef}</span>
-                          <span className="font-mono text-[11px] text-slate-500">
-                            {formatShiftWindow(sh.shiftDate)}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-2">
-                          <span className="font-medium text-[#0B192C] block">{sh.staffName}</span>
-                          <span className="text-[11px] text-slate-500">
-                            {sh.department} · {sh.salesPoint}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-2 text-right font-mono tabular-nums">
-                          {formatNgn(exp)}
-                        </td>
-                        <td className="py-2.5 px-2 text-right font-mono tabular-nums">
-                          {sh.status === 'Open' ? '—' : formatNgn(dec)}
-                        </td>
-                        <td
-                          className={`py-2.5 px-2 text-right font-mono tabular-nums font-semibold ${
-                            sh.varianceNgn === 0 ? 'text-emerald-700' : 'text-rose-700'
-                          }`}
+                      <React.Fragment key={sh.id}>
+                        <tr
+                          onClick={() => setExpandedShiftId(isShiftExpanded ? null : sh.id)}
+                          className="align-middle hover:bg-slate-50/70 cursor-pointer"
                         >
-                          {sh.status === 'Open' ? '—' : formatNgn(sh.varianceNgn)}
-                        </td>
-                        <td className="py-2.5 pl-2 text-right">
-                          <div className="inline-flex items-center gap-1.5 justify-end">
-                            <span className={`px-2 py-0.5 border rounded text-[11px] font-semibold ${statusClass}`}>
-                              {sh.status}
+                          <td className="py-2.5 pr-1.5 text-slate-400">
+                            {isShiftExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                          </td>
+                          <td className="py-2.5 pr-2">
+                            <span className="font-mono font-bold text-[#0B192C] block">{sh.shiftRef}</span>
+                            <span className="font-mono text-[11px] text-slate-500">
+                              {formatShiftWindow(sh.shiftDate)}
                             </span>
-                            {canMutateAudit && sh.status === 'Submitted' && (
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() => handleReconcileShift(sh)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#0B192C] text-white rounded text-[11px] font-medium hover:bg-[#132844] whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
-                              >
-                                <CheckCircle2 className="w-3 h-3" />
-                                Reconcile
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
+                          </td>
+                          <td className="py-2.5 px-2">
+                            <span className="font-medium text-[#0B192C] block">{sh.staffName}</span>
+                            <span className="text-[11px] text-slate-500">
+                              {sh.department} · {sh.salesPoint}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-mono tabular-nums">
+                            {formatNgn(exp)}
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-mono tabular-nums">
+                            {sh.status === 'Open' ? '—' : formatNgn(dec)}
+                          </td>
+                          <td
+                            className={`py-2.5 px-2 text-right font-mono tabular-nums font-semibold ${
+                              sh.varianceNgn === 0 ? 'text-emerald-700' : 'text-rose-700'
+                            }`}
+                          >
+                            {sh.status === 'Open' ? '—' : formatNgn(sh.varianceNgn)}
+                          </td>
+                          <td className="py-2.5 pl-2 text-right">
+                            <div className="inline-flex items-center gap-2 justify-end">
+                              <span className={`text-[11px] font-semibold ${statusTextClass}`}>
+                                {sh.status}
+                              </span>
+                              {canMutateAudit && sh.status === 'Submitted' && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleReconcileShift(sh);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#0B192C] text-white rounded text-[11px] font-medium hover:bg-[#132844] whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                                >
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  Reconcile
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                        {isShiftExpanded && (
+                          <tr className="bg-[#F8F9FA]">
+                            <td colSpan={7} className="px-6 py-3 text-[11px] text-slate-600 space-y-1">
+                              <div className="flex flex-wrap gap-x-6 gap-y-1 font-mono tabular-nums">
+                                <span>Cash: Exp {formatNgn(sh.expectedCashNgn)} / Dec {formatNgn(sh.declaredCashNgn)}</span>
+                                <span>POS: Exp {formatNgn(sh.expectedPosNgn)} / Dec {formatNgn(sh.declaredPosNgn)}</span>
+                                <span>Transfer: Exp {formatNgn(sh.expectedTransferNgn)} / Dec {formatNgn(sh.declaredTransferNgn)}</span>
+                                {(sh.expectedCorporateNgn || 0) > 0 && (
+                                  <span>Corporate Account: {formatNgn(sh.expectedCorporateNgn || 0)}</span>
+                                )}
+                              </div>
+                              {sh.notes && <p className="text-slate-600">Shift Notes: {sh.notes}</p>}
+                              {sh.reviewComment && <p className="text-[#0B192C]">Review Note: {sh.reviewComment}</p>}
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
                     );
                   })}
                 </tbody>
@@ -1019,20 +1384,20 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
                 No audit findings match your current filters.
               </p>
             ) : (
-              <div className="space-y-2.5">
+              <div className="divide-y divide-slate-100">
                 {filteredFindings.map((f) => {
                   const statusTone =
                     f.status === 'Cleared'
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      ? 'text-emerald-700'
                       : f.status === 'Escalated'
-                        ? 'bg-rose-50 border-rose-200 text-rose-800'
-                        : 'bg-amber-50 border-amber-200 text-amber-800';
+                        ? 'text-rose-700'
+                        : 'text-amber-700';
                   const open = expandedFindingId === f.id;
 
                   return (
                     <div
                       key={f.id}
-                      className="border border-slate-200 rounded p-4 text-xs space-y-2 bg-white"
+                      className="py-3 text-xs space-y-2"
                     >
                       <div
                         onClick={() => setExpandedFindingId(open ? null : f.id)}
@@ -1057,13 +1422,10 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
                             <h4 className="text-sm font-semibold text-[#0B192C] mt-0.5">{f.title}</h4>
                           </div>
                         </div>
-                        <div className="flex items-center gap-1.5">
-                          <span className="px-2 py-0.5 border border-slate-200 bg-slate-50 rounded text-[11px] font-medium text-slate-700">
-                            {f.severity}
-                          </span>
-                          <span className={`px-2 py-0.5 border rounded text-[11px] font-semibold ${statusTone}`}>
-                            {f.status}
-                          </span>
+                        <div className="flex items-center gap-2 text-[11px] font-semibold">
+                          <span className="text-slate-600">{f.severity}</span>
+                          <span aria-hidden="true" className="text-slate-300">·</span>
+                          <span className={statusTone}>{f.status}</span>
                         </div>
                       </div>
 
@@ -1252,50 +1614,167 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
         )}
 
         {trailTab === 'inventory' && (
-          <div className="overflow-x-auto max-h-80 overflow-y-auto">
-            <table className="w-full text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 text-left text-slate-500">
-                  <th className="py-2 pr-2 font-medium">Reference</th>
-                  <th className="py-2 px-2 font-medium">24h Shift Date</th>
-                  <th className="py-2 px-2 font-medium">Item &amp; Department</th>
-                  <th className="py-2 px-2 font-medium">Location / Type</th>
-                  <th className="py-2 px-2 font-medium text-right">Delta</th>
-                  <th className="py-2 pl-2 font-medium text-right">Stock After</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {filteredMovements.map((mv) => (
-                  <tr key={mv.id} className="h-10">
-                    <td className="py-2 pr-2 font-mono font-semibold text-[#0B192C]">
-                      {mv.reference}
-                    </td>
-                    <td className="py-2 px-2 font-mono text-slate-600">
-                      {getLagosShiftDateFromIso(mv.createdAt)}
-                    </td>
-                    <td className="py-2 px-2">
-                      <span className="font-medium text-[#0B192C]">{mv.itemName}</span>
-                      <span className="block text-[11px] text-slate-500">
-                        {mv.department} · {mv.staffName}
-                      </span>
-                    </td>
-                    <td className="py-2 px-2 text-slate-600">
-                      {mv.location || 'Store/Dept'} · {mv.movementType}
-                    </td>
-                    <td
-                      className={`py-2 px-2 text-right font-mono tabular-nums font-semibold ${
-                        mv.quantityDelta >= 0 ? 'text-emerald-700' : 'text-rose-700'
-                      }`}
-                    >
-                      {mv.quantityDelta >= 0 ? `+${mv.quantityDelta}` : mv.quantityDelta}
-                    </td>
-                    <td className="py-2 pl-2 text-right font-mono tabular-nums text-slate-700">
-                      {mv.previousStock} → {mv.newStock}
-                    </td>
-                  </tr>
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2 text-xs">
+              <select
+                value={mvItemFilter}
+                onChange={(e) => setMvItemFilter(e.target.value)}
+                aria-label="Audit filter stock movements by item"
+                className="h-9 px-2.5 border border-slate-300 rounded bg-white"
+              >
+                <option value="ALL">All Items ({state.inventoryItems.length})</option>
+                {state.inventoryItems.map((it) => (
+                  <option key={it.id} value={it.id}>
+                    {it.sku} · {it.name}
+                  </option>
                 ))}
-              </tbody>
-            </table>
+              </select>
+              <input
+                type="date"
+                value={mvDateFrom}
+                onChange={(e) => setMvDateFrom(e.target.value)}
+                aria-label="Audit filter movement date from"
+                className="h-9 px-2.5 border border-slate-300 rounded bg-white font-mono"
+              />
+              <input
+                type="date"
+                value={mvDateTo}
+                onChange={(e) => setMvDateTo(e.target.value)}
+                aria-label="Audit filter movement date to"
+                className="h-9 px-2.5 border border-slate-300 rounded bg-white font-mono"
+              />
+              <select
+                value={mvStaffShiftFilter}
+                onChange={(e) => setMvStaffShiftFilter(e.target.value)}
+                aria-label="Audit filter movements by issued shift or staff"
+                className="h-9 px-2.5 border border-slate-300 rounded bg-white"
+              >
+                <option value="ALL">All Shifts &amp; Staff</option>
+                {mvStaffShiftOptions.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={mvTypeFilter}
+                onChange={(e) => setMvTypeFilter(e.target.value)}
+                aria-label="Audit filter movements by type"
+                className="h-9 px-2.5 border border-slate-300 rounded bg-white"
+              >
+                <option value="ALL">All Types</option>
+                <option value="Restock">Restock</option>
+                <option value="Store Release">Store Release</option>
+                <option value="Requisition">Requisition</option>
+                <option value="Deduction">Deduction</option>
+                <option value="Adjustment">Adjustment</option>
+                <option value="Write-Off">Write-Off</option>
+              </select>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportToExcel(
+                      `gladmann_audit_movements_${shiftToday}`,
+                      'Audit Stock Movements',
+                      [
+                        { header: 'Reference', value: (m) => m.reference },
+                        { header: 'Shift Date', value: (m) => m.shiftDate || getLagosShiftDateFromIso(m.createdAt, shiftToday) },
+                        { header: 'Issued Shift', value: (m) => m.shiftRef || `24H-${m.shiftDate || getLagosShiftDateFromIso(m.createdAt, shiftToday)}` },
+                        { header: 'Staff', value: (m) => m.staffName },
+                        { header: 'Issued To', value: (m) => m.issuedTo || m.department },
+                        { header: 'Item', value: (m) => m.itemName },
+                        { header: 'Department', value: (m) => m.department },
+                        { header: 'Type', value: (m) => m.movementType },
+                        { header: 'Delta', value: (m) => m.quantityDelta },
+                        { header: 'New Balance', value: (m) => m.newStock },
+                      ],
+                      filteredMovements
+                    )
+                  }
+                  className="flex-1 inline-flex items-center justify-center gap-1 h-9 px-2.5 border border-slate-300 rounded text-xs font-semibold text-[#0B192C] hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+                  Excel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMvItemFilter('ALL');
+                    setMvDateFrom('');
+                    setMvDateTo('');
+                    setMvStaffShiftFilter('ALL');
+                    setMvTypeFilter('ALL');
+                  }}
+                  className="h-9 px-2.5 border border-slate-300 rounded text-xs text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  Reset
+                </button>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto max-h-80 overflow-y-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 text-left text-slate-500">
+                    <th className="py-2 pr-2 font-medium">Reference</th>
+                    <th className="py-2 px-2 font-medium">24h Shift Date</th>
+                    <th className="py-2 px-2 font-medium">Item &amp; Department</th>
+                    <th className="py-2 px-2 font-medium">Issued Shift / Staff</th>
+                    <th className="py-2 px-2 font-medium">Location / Type</th>
+                    <th className="py-2 px-2 font-medium text-right">Delta</th>
+                    <th className="py-2 pl-2 font-medium text-right">Stock After</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredMovements.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-6 text-center text-slate-400">
+                        No stock movements match the selected filters.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredMovements.map((mv) => {
+                      const mvDate = mv.shiftDate || getLagosShiftDateFromIso(mv.createdAt, shiftToday);
+                      const mvShift = mv.shiftRef || `24H-${mvDate}`;
+                      return (
+                        <tr key={mv.id} className="h-10">
+                          <td className="py-2 pr-2 font-mono font-semibold text-[#0B192C]">
+                            {mv.reference}
+                          </td>
+                          <td className="py-2 px-2 font-mono text-slate-600 whitespace-nowrap">
+                            {mvDate}
+                          </td>
+                          <td className="py-2 px-2">
+                            <span className="font-medium text-[#0B192C]">{mv.itemName}</span>
+                            <span className="block text-[11px] text-slate-500">
+                              {mv.department}{mv.issuedTo ? ` · To: ${mv.issuedTo}` : ''}
+                            </span>
+                          </td>
+                          <td className="py-2 px-2">
+                            <span className="font-medium text-[#0B192C]">{mv.staffName}</span>
+                            <span className="block font-mono text-[11px] text-slate-500">{mvShift}</span>
+                          </td>
+                          <td className="py-2 px-2 text-slate-600">
+                            {mv.location || 'Store/Dept'} · {mv.movementType}
+                          </td>
+                          <td
+                            className={`py-2 px-2 text-right font-mono tabular-nums font-semibold ${
+                              mv.quantityDelta >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                            }`}
+                          >
+                            {mv.quantityDelta >= 0 ? `+${mv.quantityDelta}` : mv.quantityDelta}
+                          </td>
+                          <td className="py-2 pl-2 text-right font-mono tabular-nums text-slate-700">
+                            {mv.previousStock} → {mv.newStock}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
 
@@ -1314,10 +1793,8 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
                     </div>
                     <div className="text-right shrink-0">
                       <span
-                        className={`px-2 py-0.5 border rounded text-[11px] font-semibold ${
-                          r.result === 'Granted'
-                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                            : 'bg-rose-50 border-rose-200 text-rose-800'
+                        className={`text-[11px] font-semibold ${
+                          r.result === 'Granted' ? 'text-emerald-700' : 'text-rose-700'
                         }`}
                       >
                         {r.result}

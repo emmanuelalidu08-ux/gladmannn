@@ -64,6 +64,7 @@ const ALL_STATUSES: RoomStatus[] = [
 ];
 
 export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRefresh }) => {
+  const isReceptionist = user.role === 'Receptionist';
   const today = getLagosToday();
   const [subTab, setSubTab] = useState<
     | 'rack'
@@ -116,7 +117,9 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
   const [checkInIdType, setCheckInIdType] = useState('International Passport');
   const [checkInIdNumber, setCheckInIdNumber] = useState('');
   const [checkInExtraPay, setCheckInExtraPay] = useState(0);
-  const [checkInPayMethod, setCheckInPayMethod] = useState<'POS' | 'Cash' | 'Bank Transfer'>('POS');
+  const [checkInPayMethod, setCheckInPayMethod] = useState<
+    'POS' | 'Cash' | 'Bank Transfer' | 'Corporate Account' | 'Complimentary'
+  >('POS');
 
   // Folio Inspection & Checkout Drawer
   const [activeFolioId, setActiveFolioId] = useState<string | null>(null);
@@ -124,9 +127,13 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
   const [folioEntryDept, setFolioEntryDept] = useState('Other Services');
   const [folioEntryDesc, setFolioEntryDesc] = useState('');
   const [folioEntryAmt, setFolioEntryAmt] = useState(0);
-  const [folioEntryMethod, setFolioEntryMethod] = useState<'POS' | 'Cash' | 'Bank Transfer'>('POS');
+  const [folioEntryMethod, setFolioEntryMethod] = useState<
+    'POS' | 'Cash' | 'Bank Transfer' | 'Corporate Account' | 'Complimentary'
+  >('POS');
 
-  const [checkoutPayMethod, setCheckoutPayMethod] = useState<'POS' | 'Cash' | 'Bank Transfer'>('POS');
+  const [checkoutPayMethod, setCheckoutPayMethod] = useState<
+    'POS' | 'Cash' | 'Bank Transfer' | 'Corporate Account' | 'Complimentary'
+  >('POS');
   const [checkoutPayAmt, setCheckoutPayAmt] = useState<number | null>(null);
   const [transferToCityLedger, setTransferToCityLedger] = useState(false);
 
@@ -300,7 +307,9 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
       setCheckInTerminalSel(createDefaultTerminalSelection(state, 'Front Desk'));
       notify(
         'ok',
-        `Checked in ${checkInTarget.guestName} to Room ${checkInTarget.roomNumber}. RFID ${res.rfidCard?.cardUid} activated.`
+        isReceptionist
+          ? `Checked in ${checkInTarget.guestName} to Room ${checkInTarget.roomNumber}. Guest folio opened.`
+          : `Checked in ${checkInTarget.guestName} to Room ${checkInTarget.roomNumber}. RFID ${res.rfidCard?.cardUid} activated.`
       );
       if (res.folio?.id) {
         setActiveFolioId(res.folio.id);
@@ -449,9 +458,13 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
       setCheckoutTerminalSel(createDefaultTerminalSelection(state, 'Front Desk'));
       notify(
         'ok',
-        `Checkout complete for Room ${activeFolio.roomNumber}. Folio closed${
-          transferToCityLedger ? ' & transferred to City Ledger' : ''
-        }, RFID revoked (${(res.revokedCards || []).join(', ') || 'None'}), room set to Awaiting Cleaning.`
+        isReceptionist
+          ? `Checkout complete for Room ${activeFolio.roomNumber}. Folio closed${
+              transferToCityLedger ? ' & transferred to City Ledger' : ''
+            }, room set to Awaiting Cleaning.`
+          : `Checkout complete for Room ${activeFolio.roomNumber}. Folio closed${
+              transferToCityLedger ? ' & transferred to City Ledger' : ''
+            }, RFID revoked (${(res.revokedCards || []).join(', ') || 'None'}), room set to Awaiting Cleaning.`
       );
     } catch (err) {
       notify('err', err instanceof Error ? err.message : 'Checkout failed.');
@@ -495,7 +508,9 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
       notify(
         'ok',
         res.processedCount > 0
-          ? `2:00 PM WAT Automated Checkout executed: ${res.processedCount} stay(s) checked out, RFID cards expired, rooms routed to Housekeeping.`
+          ? isReceptionist
+            ? `2:00 PM WAT Automated Checkout executed: ${res.processedCount} stay(s) checked out, rooms routed to Housekeeping.`
+            : `2:00 PM WAT Automated Checkout executed: ${res.processedCount} stay(s) checked out, RFID cards expired, rooms routed to Housekeeping.`
           : '2:00 PM WAT Automated Checkout verified: no overdue stays eligible for auto-checkout.'
       );
     } catch (err) {
@@ -521,8 +536,10 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
       notify(
         'ok',
         result.pendingApproval
-          ? `Extension ${result.extension.extensionRef} (+${extendDays}d) queued for GM/Admin approval. Keycard remains governed by branch cutoff policy.`
-          : `Extended ${res.bookingRef} by +${extendDays} day(s). New checkout: ${result.reservation.checkOutDate} 2:00 PM WAT. RFID keycard & folio updated.`
+          ? `Extension ${result.extension.extensionRef} (+${extendDays}d) queued for GM/Admin approval. Cutoff remains governed by branch policy.`
+          : isReceptionist
+            ? `Extended ${res.bookingRef} by +${extendDays} day(s). New checkout: ${result.reservation.checkOutDate} 2:00 PM WAT. Guest folio updated.`
+            : `Extended ${res.bookingRef} by +${extendDays} day(s). New checkout: ${result.reservation.checkOutDate} 2:00 PM WAT. RFID keycard & folio updated.`
       );
     } catch (err) {
       notify('err', err instanceof Error ? err.message : 'Unable to extend guest stay.');
@@ -755,7 +772,8 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
           <Clock className="w-4 h-4 text-[#C59B43] shrink-0" />
           <span>
             <strong>Standard 2:00 PM WAT Checkout Rule:</strong> Departures automatically close at{' '}
-            <span className="font-mono font-semibold">14:00 WAT</span>, expire un-extended RFID keycards, and mark rooms{' '}
+            <span className="font-mono font-semibold">14:00 WAT</span>
+            {!isReceptionist ? ', expire un-extended RFID keycards,' : ''} and mark rooms{' '}
             <span className="font-semibold">Awaiting Cleaning</span>. Due today:{' '}
             <span className="font-mono font-bold">
               {state.reservations.filter((r) => r.status === 'Checked In' && r.checkOutDate <= today).length}
@@ -885,7 +903,7 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                             {roomPendingCount} incoming room charge(s) awaiting Front Desk receipt
                           </p>
                         )}
-                        {rfid && (
+                        {!isReceptionist && rfid && (
                           <p className="text-slate-600 flex items-center gap-1 font-mono">
                             <KeyRound className="w-3 h-3 text-[#A8802B]" />
                             RFID: {rfid.cardUid}
@@ -1395,7 +1413,9 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                                 </p>
                               </div>
                               <div>
-                                <p className="font-semibold text-[#0B192C] mb-1">2:00 PM Checkout &amp; RFID Control</p>
+                                <p className="font-semibold text-[#0B192C] mb-1">
+                                  {isReceptionist ? '2:00 PM Scheduled Checkout' : '2:00 PM Checkout & RFID Control'}
+                                </p>
                                 <p className="text-slate-600 font-mono">
                                   Scheduled Cutoff: {res.scheduledCheckOutAt ? formatLagosDateTime(res.scheduledCheckOutAt) : `${res.checkOutDate} 14:00 WAT`}
                                 </p>
@@ -1917,6 +1937,8 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                     <option value="POS">POS Card</option>
                     <option value="Bank Transfer">Bank Transfer</option>
                     <option value="Cash">Cash</option>
+                    <option value="Corporate Account">Corporate / Company Account</option>
+                    <option value="Complimentary">Complimentary</option>
                   </select>
                 </div>
                 <div>
@@ -1957,7 +1979,9 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                   checked={resForm.immediateCheckIn}
                   onChange={(e) => setResForm({ ...resForm, immediateCheckIn: e.target.checked })}
                 />
-                Immediate Check-In (Opens Guest Folio &amp; Issues RFID Keycard right away)
+                {isReceptionist
+                  ? 'Immediate Check-In (Opens Guest Folio right away)'
+                  : 'Immediate Check-In (Opens Guest Folio & Issues RFID Keycard right away)'}
               </label>
 
               <div className="pt-4 border-t border-slate-200 flex justify-end gap-3">
@@ -2050,6 +2074,8 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                     <option value="POS">POS Card</option>
                     <option value="Bank Transfer">Bank Transfer</option>
                     <option value="Cash">Cash</option>
+                    <option value="Corporate Account">Corporate / Company Account</option>
+                    <option value="Complimentary">Complimentary</option>
                   </select>
                 </div>
               </div>
@@ -2073,7 +2099,11 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                   disabled={busy}
                   className="px-5 py-2 bg-[#0B192C] text-white font-semibold rounded cursor-pointer"
                 >
-                  {busy ? 'Checking In...' : 'Confirm Check-In & Issue RFID'}
+                  {busy
+                    ? 'Checking In...'
+                    : isReceptionist
+                      ? 'Confirm Check-In'
+                      : 'Confirm Check-In & Issue RFID'}
                 </button>
               </div>
             </form>
@@ -2549,6 +2579,8 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                       <option value="POS">POS Card</option>
                       <option value="Bank Transfer">Bank Transfer</option>
                       <option value="Cash">Cash</option>
+                      <option value="Corporate Account">Corporate / Company Account</option>
+                      <option value="Complimentary">Complimentary</option>
                     </select>
                   </div>
                   {folioEntryType === 'Payment' && folioEntryMethod === 'POS' && (
@@ -2600,6 +2632,8 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                       <option value="POS">POS Card</option>
                       <option value="Bank Transfer">Bank Transfer</option>
                       <option value="Cash">Cash</option>
+                      <option value="Corporate Account">Corporate / Company Account</option>
+                      <option value="Complimentary">Complimentary</option>
                     </select>
                     <input
                       type="number"
@@ -2655,7 +2689,9 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                         ? 'Resolve Pending Room Charges First'
                         : transferToCityLedger
                           ? 'Check Out & Post Balance to City Ledger'
-                          : 'Settle, Close Folio & Revoke RFID'}
+                          : isReceptionist
+                            ? 'Settle & Close Folio'
+                            : 'Settle, Close Folio & Revoke RFID'}
                   </button>
                 </div>
               </div>
@@ -2663,7 +2699,7 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
               <div className="p-4 bg-emerald-50 border border-emerald-200 rounded flex items-center gap-2 text-xs text-emerald-900">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
                 <span>
-                  This folio was closed at {formatLagosDateTime(activeFolio.closedAt)}. RFID access revoked.
+                  This folio was closed at {formatLagosDateTime(activeFolio.closedAt)}.{!isReceptionist ? ' RFID access revoked.' : ''}
                 </span>
               </div>
             )}

@@ -72,7 +72,9 @@ export const PosView: React.FC<PosViewProps> = ({
   );
   const [categoryFilter, setCategoryFilter] = useState<string>('All');
   const [cart, setCart] = useState<Array<{ item: MenuItem; qty: number }>>([]);
-  const [paymentMethod, setPaymentMethod] = useState<'POS' | 'Cash' | 'Bank Transfer' | 'Room Charge'>('POS');
+  const [paymentMethod, setPaymentMethod] = useState<
+    'POS' | 'Cash' | 'Bank Transfer' | 'Room Charge' | 'Corporate Account' | 'Complimentary'
+  >('POS');
   const [roomNumber, setRoomNumber] = useState<string>('');
   const [tableOrRoom, setTableOrRoom] = useState<string>('Table 01');
   const [discountNgn, setDiscountNgn] = useState<number>(0);
@@ -703,6 +705,8 @@ export const PosView: React.FC<PosViewProps> = ({
                       <option value="Cash">Cash</option>
                       <option value="Bank Transfer">Bank Transfer</option>
                       <option value="Room Charge">Charge to Room Folio</option>
+                      <option value="Corporate Account">Corporate / Company Account</option>
+                      <option value="Complimentary">Complimentary</option>
                     </select>
                   </div>
 

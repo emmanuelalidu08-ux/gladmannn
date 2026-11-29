@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { FileSpreadsheet, Printer } from 'lucide-react';
+import { ChevronDown, ChevronRight, FileSpreadsheet, Printer } from 'lucide-react';
 import {
   Bar,
   BarChart,
@@ -65,6 +65,7 @@ export const PerformanceDashboardView: React.FC<PerformanceDashboardViewProps> =
   const [lookbackDays, setLookbackDays] = useState<7 | 14 | 30>(7);
   const [departmentFilter, setDepartmentFilter] = useState<string>(() => singleLockedDept || 'All');
   const [revenueBreakdown, setRevenueBreakdown] = useState<'department' | 'channel'>('department');
+  const [expandedShiftDate, setExpandedShiftDate] = useState<string | null>(null);
 
   const windowStart = useMemo(
     () => addDaysToLagosDate(shiftToday, -(lookbackDays - 1)),
@@ -370,7 +371,12 @@ export const PerformanceDashboardView: React.FC<PerformanceDashboardViewProps> =
           totalRevenue: rev?.totalRevenue ?? 0,
           accommodation: rev?.accommodation ?? 0,
           fbRev: (rev?.restaurant ?? 0) + (rev?.bar ?? 0),
+          restaurant: rev?.restaurant ?? 0,
+          bar: rev?.bar ?? 0,
           laundry: rev?.laundry ?? 0,
+          posSales: rev?.posSales ?? 0,
+          transferSales: rev?.transferSales ?? 0,
+          cashSales: rev?.cashSales ?? 0,
           expenses: rev?.expenses ?? 0,
           netSurplus: rev?.netSurplus ?? 0,
           invConsumed: inv?.consumed ?? 0,
@@ -380,6 +386,84 @@ export const PerformanceDashboardView: React.FC<PerformanceDashboardViewProps> =
       })
       .reverse();
   }, [shiftDays, occupancyData.dailySeries, revenueData.dailySeries, inventoryTrendData.dailyMovementSeries]);
+
+  const expandedShiftDetail = useMemo(() => {
+    if (!expandedShiftDate) return null;
+    const dateStr = expandedShiftDate;
+    const matchesScopedDept = (dept: string) => {
+      if (departmentFilter !== 'All') {
+        if (departmentFilter === 'Accommodation') {
+          return dept === 'Accommodation' || dept === 'Front Desk';
+        }
+        return dept === departmentFilter;
+      }
+      if (supScope && !supScope.canViewAllFinance) {
+        return supScope.departments.includes(dept as any);
+      }
+      return true;
+    };
+
+    const dayRevenueTxs = state.ledgerTransactions.filter(
+      (t) =>
+        t.txType === 'Revenue' &&
+        !t.voided &&
+        matchesScopedDept(t.department) &&
+        getLagosShiftDateFromIso(t.createdAt, t.dateLagos) === dateStr
+    );
+
+    const channelTotals = {
+      Cash: dayRevenueTxs.filter((t) => t.paymentMethod === 'Cash').reduce((s, t) => s + t.amountNgn, 0),
+      POS: dayRevenueTxs.filter((t) => t.paymentMethod === 'POS').reduce((s, t) => s + t.amountNgn, 0),
+      'Bank Transfer': dayRevenueTxs.filter((t) => t.paymentMethod === 'Bank Transfer').reduce((s, t) => s + t.amountNgn, 0),
+      'Corporate Account': dayRevenueTxs.filter((t) => t.paymentMethod === 'Corporate Account').reduce((s, t) => s + t.amountNgn, 0),
+      Complimentary: dayRevenueTxs.filter((t) => t.paymentMethod === 'Complimentary').reduce((s, t) => s + t.amountNgn, 0),
+    };
+
+    const dayExpenses = state.expenses.filter(
+      (e) =>
+        matchesScopedDept(e.department) &&
+        getLagosShiftDateFromIso(e.createdAt, e.dateLagos) === dateStr
+    );
+
+    const dayShifts = state.shiftReports.filter(
+      (sh) =>
+        sh.shiftDate === dateStr &&
+        (departmentFilter === 'All' || matchesScopedDept(sh.department))
+    );
+
+    const activeStays = state.reservations.filter(
+      (r) =>
+        (r.status === 'Checked In' || r.status === 'Checked Out' || r.status === 'Confirmed') &&
+        r.checkInDate <= dateStr &&
+        r.checkOutDate > dateStr
+    );
+
+    const dayMovements = state.inventoryMovements.filter((mv) => {
+      if (departmentFilter !== 'All' && mv.department !== departmentFilter) return false;
+      if (departmentFilter === 'All' && !scopedInvDepartments.includes(mv.department as any)) return false;
+      return (mv.shiftDate || getLagosShiftDateFromIso(mv.createdAt)) === dateStr;
+    });
+
+    return {
+      dateStr,
+      dayRevenueTxs,
+      channelTotals,
+      dayExpenses,
+      dayShifts,
+      activeStays,
+      dayMovements,
+    };
+  }, [
+    expandedShiftDate,
+    departmentFilter,
+    supScope,
+    state.ledgerTransactions,
+    state.expenses,
+    state.shiftReports,
+    state.reservations,
+    state.inventoryMovements,
+    scopedInvDepartments,
+  ]);
 
   const handlePrintPerformanceReport = () => {
     printDocument({
@@ -843,9 +927,14 @@ export const PerformanceDashboardView: React.FC<PerformanceDashboardViewProps> =
       {/* Daily 24h Shift Performance Ledger Table */}
       <div className="bg-white border border-slate-200 rounded-lg p-5">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-          <h3 className="text-sm font-semibold text-[#0B192C]">
-            24-Hour Shift Performance Breakdown (07:30 AM – 07:30 AM WAT)
-          </h3>
+          <div>
+            <h3 className="text-sm font-semibold text-[#0B192C]">
+              24-Hour Shift Performance Breakdown (07:30 AM – 07:30 AM WAT)
+            </h3>
+            <p className="text-xs text-slate-500">
+              Click any 24h shift date row to inspect room stays, payment channels, recorded staff shifts, expenses, and stock movements.
+            </p>
+          </div>
           <span className="text-xs font-mono text-slate-500">
             {windowStart} to {shiftToday}
           </span>
@@ -854,6 +943,7 @@ export const PerformanceDashboardView: React.FC<PerformanceDashboardViewProps> =
           <table className="w-full text-xs">
             <thead>
               <tr className="border-b border-slate-200 text-left text-slate-500">
+                <th className="py-2 pr-2 w-7" aria-label="Expand shift row" />
                 <th className="py-2 pr-3 font-medium">24h Shift Date</th>
                 {showOccupancy && <th className="py-2 px-2 font-medium text-right">Occupancy</th>}
                 {showRevenue && (!supScope || supScope.canViewAllFinance || supScope.departments.includes('Accommodation')) && (
@@ -871,38 +961,198 @@ export const PerformanceDashboardView: React.FC<PerformanceDashboardViewProps> =
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
-              {combinedShiftRows.map((row) => (
-                <tr key={row.shiftDate} className="h-10 hover:bg-slate-50">
-                  <td className="py-2 pr-3 font-semibold text-[#0B192C]">{row.shiftDate}</td>
-                  {showOccupancy && (
-                    <td className="py-2 px-2 text-right">
-                      {row.occupancyPct}% ({row.occupiedNights}/{occupancyData.totalRooms})
-                    </td>
-                  )}
-                  {showRevenue && (!supScope || supScope.canViewAllFinance || supScope.departments.includes('Accommodation')) && (
-                    <td className="py-2 px-2 text-right">{formatNgn(row.accommodation)}</td>
-                  )}
-                  {showRevenue && (!supScope || supScope.canViewAllFinance || supScope.departments.includes('Restaurant') || supScope.departments.includes('Bar')) && (
-                    <td className="py-2 px-2 text-right">{formatNgn(row.fbRev)}</td>
-                  )}
-                  {showRevenue && (!supScope || supScope.canViewAllFinance || supScope.departments.includes('Laundry')) && (
-                    <td className="py-2 px-2 text-right">{formatNgn(row.laundry)}</td>
-                  )}
-                  {showRevenue && (
-                    <td className="py-2 px-2 text-right font-semibold text-[#0B192C]">
-                      {formatNgn(row.totalRevenue)}
-                    </td>
-                  )}
-                  {showRevenue && (
-                    <td className="py-2 px-2 text-right text-rose-700">{formatNgn(row.expenses)}</td>
-                  )}
-                  {showInventory && (
-                    <td className="py-2 pl-2 text-right text-slate-600">
-                      +{row.invRestocked} / {row.invReleased} / -{row.invConsumed}
-                    </td>
-                  )}
-                </tr>
-              ))}
+              {combinedShiftRows.map((row) => {
+                const isExpanded = expandedShiftDate === row.shiftDate;
+                return (
+                  <React.Fragment key={row.shiftDate}>
+                    <tr
+                      onClick={() => setExpandedShiftDate(isExpanded ? null : row.shiftDate)}
+                      className={`h-10 cursor-pointer transition-colors ${
+                        isExpanded ? 'bg-slate-50' : 'hover:bg-slate-50/80'
+                      }`}
+                    >
+                      <td className="py-2 pr-2">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setExpandedShiftDate(isExpanded ? null : row.shiftDate);
+                          }}
+                          className="p-0.5 text-slate-500 hover:text-[#0B192C] cursor-pointer"
+                          aria-label={isExpanded ? `Collapse ${row.shiftDate}` : `Expand ${row.shiftDate}`}
+                        >
+                          {isExpanded ? (
+                            <ChevronDown className="w-4 h-4 text-[#0B192C]" />
+                          ) : (
+                            <ChevronRight className="w-4 h-4" />
+                          )}
+                        </button>
+                      </td>
+                      <td className="py-2 pr-3 font-semibold text-[#0B192C]">{row.shiftDate}</td>
+                      {showOccupancy && (
+                        <td className="py-2 px-2 text-right">
+                          {row.occupancyPct}% ({row.occupiedNights}/{occupancyData.totalRooms})
+                        </td>
+                      )}
+                      {showRevenue && (!supScope || supScope.canViewAllFinance || supScope.departments.includes('Accommodation')) && (
+                        <td className="py-2 px-2 text-right">{formatNgn(row.accommodation)}</td>
+                      )}
+                      {showRevenue && (!supScope || supScope.canViewAllFinance || supScope.departments.includes('Restaurant') || supScope.departments.includes('Bar')) && (
+                        <td className="py-2 px-2 text-right">{formatNgn(row.fbRev)}</td>
+                      )}
+                      {showRevenue && (!supScope || supScope.canViewAllFinance || supScope.departments.includes('Laundry')) && (
+                        <td className="py-2 px-2 text-right">{formatNgn(row.laundry)}</td>
+                      )}
+                      {showRevenue && (
+                        <td className="py-2 px-2 text-right font-semibold text-[#0B192C]">
+                          {formatNgn(row.totalRevenue)}
+                        </td>
+                      )}
+                      {showRevenue && (
+                        <td className="py-2 px-2 text-right text-rose-700">{formatNgn(row.expenses)}</td>
+                      )}
+                      {showInventory && (
+                        <td className="py-2 pl-2 text-right text-slate-600">
+                          +{row.invRestocked} / {row.invReleased} / -{row.invConsumed}
+                        </td>
+                      )}
+                    </tr>
+
+                    {isExpanded && expandedShiftDetail && expandedShiftDetail.dateStr === row.shiftDate && (
+                      <tr className="bg-[#F8F9FA] font-sans">
+                        <td colSpan={9} className="px-4 py-4 border-t border-slate-200">
+                          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+                            {showRevenue && (
+                              <div className="space-y-3">
+                                <div>
+                                  <p className="font-semibold text-[#0B192C] mb-1.5">
+                                    Revenue &amp; Channel Breakdown ({row.shiftDate})
+                                  </p>
+                                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-1.5 py-2 border-y border-slate-200 font-mono tabular-nums">
+                                    <span>Cash: <strong className="text-[#0B192C]">{formatNgn(expandedShiftDetail.channelTotals.Cash)}</strong></span>
+                                    <span>POS: <strong className="text-[#0B192C]">{formatNgn(expandedShiftDetail.channelTotals.POS)}</strong></span>
+                                    <span>Transfer: <strong className="text-[#0B192C]">{formatNgn(expandedShiftDetail.channelTotals['Bank Transfer'])}</strong></span>
+                                    <span>Corporate: <strong className="text-[#0B192C]">{formatNgn(expandedShiftDetail.channelTotals['Corporate Account'])}</strong></span>
+                                    <span>Comp: <strong className="text-[#0B192C]">{formatNgn(expandedShiftDetail.channelTotals.Complimentary)}</strong></span>
+                                    <span>Net Surplus: <strong className={row.netSurplus >= 0 ? 'text-emerald-700' : 'text-rose-700'}>{formatNgn(row.netSurplus)}</strong></span>
+                                  </div>
+                                </div>
+
+                                <div>
+                                  <p className="font-semibold text-[#0B192C] mb-1">
+                                    Recorded Staff Shifts ({expandedShiftDetail.dayShifts.length})
+                                  </p>
+                                  {expandedShiftDetail.dayShifts.length === 0 ? (
+                                    <p className="text-slate-500">No individual shift reports logged for this date.</p>
+                                  ) : (
+                                    <div className="space-y-1">
+                                      {expandedShiftDetail.dayShifts.map((sh) => (
+                                        <div key={sh.id} className="flex flex-wrap items-center justify-between gap-2 py-1 border-b border-slate-200/70">
+                                          <span>
+                                            <span className="font-mono font-semibold text-[#0B192C]">{sh.shiftRef}</span>{' '}
+                                            · {sh.staffName} · <span className="text-slate-500">{sh.salesPoint}</span>
+                                          </span>
+                                          <span className="font-mono tabular-nums">
+                                            Declared {formatNgn(sh.declaredCashNgn + sh.declaredPosNgn + sh.declaredTransferNgn)}{' '}
+                                            · <span className={sh.varianceNgn === 0 ? 'text-emerald-700' : 'text-rose-700'}>Var {formatNgn(sh.varianceNgn)}</span>{' '}
+                                            · <span className="text-slate-500">{sh.status}</span>
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+
+                                <div>
+                                  <p className="font-semibold text-[#0B192C] mb-1">
+                                    Transactions ({expandedShiftDetail.dayRevenueTxs.length} rev · {expandedShiftDetail.dayExpenses.length} exp)
+                                  </p>
+                                  {expandedShiftDetail.dayRevenueTxs.length === 0 && expandedShiftDetail.dayExpenses.length === 0 ? (
+                                    <p className="text-slate-500">No ledger revenue or expense postings recorded.</p>
+                                  ) : (
+                                    <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
+                                      {expandedShiftDetail.dayRevenueTxs.slice(0, 8).map((tx) => (
+                                        <div key={tx.id} className="flex items-center justify-between gap-2 text-[11px]">
+                                          <span className="truncate text-slate-700">
+                                            <span className="font-mono text-slate-500">{tx.txRef}</span> · {tx.department} · {tx.description} ({tx.paymentMethod})
+                                          </span>
+                                          <span className="font-mono font-semibold text-emerald-700 shrink-0">
+                                            +{formatNgn(tx.amountNgn)}
+                                          </span>
+                                        </div>
+                                      ))}
+                                      {expandedShiftDetail.dayExpenses.map((ex) => (
+                                        <div key={ex.id} className="flex items-center justify-between gap-2 text-[11px]">
+                                          <span className="truncate text-slate-700">
+                                            <span className="font-mono text-slate-500">{ex.expenseRef}</span> · {ex.department} · {ex.description} ({ex.paymentMethod})
+                                          </span>
+                                          <span className="font-mono font-semibold text-rose-700 shrink-0">
+                                            -{formatNgn(ex.amountNgn)}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+
+                            <div className="space-y-3">
+                              {showOccupancy && (
+                                <div>
+                                  <p className="font-semibold text-[#0B192C] mb-1">
+                                    Active Room Stays on {row.shiftDate} ({expandedShiftDetail.activeStays.length} / {occupancyData.totalRooms} rooms)
+                                  </p>
+                                  {expandedShiftDetail.activeStays.length === 0 ? (
+                                    <p className="text-slate-500">No occupied rooms logged for this shift date.</p>
+                                  ) : (
+                                    <div className="max-h-32 overflow-y-auto space-y-1 pr-1">
+                                      {expandedShiftDetail.activeStays.map((st) => (
+                                        <div key={st.id} className="flex items-center justify-between gap-2 py-0.5 border-b border-slate-200/70 text-[11px]">
+                                          <span>
+                                            <span className="font-mono font-semibold text-[#0B192C]">Rm {st.roomNumber}</span> · {st.guestName} ({st.bookingRef})
+                                          </span>
+                                          <span className="font-mono text-slate-600">
+                                            {formatNgn(st.nightlyRateNgn)}/nt · {st.status}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+
+                              {showInventory && (
+                                <div>
+                                  <p className="font-semibold text-[#0B192C] mb-1">
+                                    Inventory Movements on {row.shiftDate} ({expandedShiftDetail.dayMovements.length})
+                                  </p>
+                                  {expandedShiftDetail.dayMovements.length === 0 ? (
+                                    <p className="text-slate-500">No inventory movements recorded on this shift date.</p>
+                                  ) : (
+                                    <div className="max-h-40 overflow-y-auto space-y-1 pr-1">
+                                      {expandedShiftDetail.dayMovements.map((mv) => (
+                                        <div key={mv.id} className="flex items-center justify-between gap-2 py-0.5 border-b border-slate-200/70 text-[11px]">
+                                          <span className="truncate text-slate-700">
+                                            <span className="font-mono text-slate-500">{mv.reference}</span> · {mv.itemName} ({mv.movementType} · {mv.staffName})
+                                          </span>
+                                          <span className={`font-mono font-semibold shrink-0 ${mv.quantityDelta < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                                            {mv.quantityDelta > 0 ? `+${mv.quantityDelta}` : mv.quantityDelta} → {mv.newStock}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
+                );
+              })}
             </tbody>
           </table>
         </div>

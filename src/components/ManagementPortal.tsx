@@ -183,7 +183,7 @@ const NAV_ITEMS: NavItem[] = [
     id: 'rfid',
     label: 'RFID Keycard Control',
     icon: KeyRound,
-    roles: ['Super Administrator', 'Administrator', 'Supervisor', 'Receptionist'],
+    roles: ['Super Administrator', 'Administrator', 'Supervisor'],
     supervisorUnits: ['Front Desk & Rooms'],
   },
   {

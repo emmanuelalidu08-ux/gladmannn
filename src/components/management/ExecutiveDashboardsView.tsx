@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { exportToExcel, printDocument } from '../../lib/exportPrint';
-import { formatLagosDateTime, formatNgn } from '../../lib/format';
+import { formatLagosDateTime, formatNgn, getLagosShiftDate, getLagosShiftDateFromIso } from '../../lib/format';
 import type { DepartmentName, ManagementStateSnapshot, StaffUser } from '../../types/hotel';
 
 interface ExecutiveDashboardsViewProps {
@@ -37,10 +37,23 @@ export const ExecutiveDashboardsView: React.FC<ExecutiveDashboardsViewProps> = (
   user,
   onRefresh,
 }) => {
+  const todayShift = getLagosShiftDate();
+  const [execTab, setExecTab] = useState<'overview' | 'shift_report' | 'inventory_report'>('overview');
   const [selectedBranchId, setSelectedBranchId] = useState<string>('ALL');
   const [timeframe, setTimeframe] = useState<'Daily' | 'Weekly' | 'Monthly'>('Weekly');
   const [expandedDept, setExpandedDept] = useState<string | null>(null);
   const [expandedReviewId, setExpandedReviewId] = useState<string | null>(null);
+
+  // Shift Summary Report filters
+  const [shiftReportDate, setShiftReportDate] = useState<string>('');
+  const [shiftReportDept, setShiftReportDept] = useState<string>('All');
+  const [shiftReportStatus, setShiftReportStatus] = useState<string>('All');
+  const [expandedExecShiftId, setExpandedExecShiftId] = useState<string | null>(null);
+
+  // Inventory Summary Report filters
+  const [invReportDept, setInvReportDept] = useState<string>('All');
+  const [invReportHealth, setInvReportHealth] = useState<'All' | 'Low' | 'Healthy'>('All');
+  const [invReportSearch, setInvReportSearch] = useState<string>('');
 
   const [reportScope, setReportScope] = useState(
     mode === 'md'
@@ -52,17 +65,31 @@ export const ExecutiveDashboardsView: React.FC<ExecutiveDashboardsViewProps> = (
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  const branches = state.branches || [];
+  // Exclude deactivated branches everywhere on MD & GM dashboards
+  const branches = useMemo(
+    () => (state.branches || []).filter((b) => b.active !== false),
+    [state.branches]
+  );
+  const activeBranchIds = useMemo(
+    () => new Set(branches.map((b) => b.id)),
+    [branches]
+  );
+  const effectiveBranchId =
+    selectedBranchId === 'ALL' || activeBranchIds.has(selectedBranchId) ? selectedBranchId : 'ALL';
+
   const inScope = <T extends { branchId?: string }>(arr: T[]) =>
-    selectedBranchId === 'ALL'
-      ? arr
-      : arr.filter((x) => (x.branchId || 'br_vi') === selectedBranchId);
+    effectiveBranchId === 'ALL'
+      ? arr.filter((x) => activeBranchIds.has(x.branchId || 'br_vi'))
+      : arr.filter((x) => (x.branchId || 'br_vi') === effectiveBranchId);
 
   const scopedRooms = inScope(state.rooms);
   const scopedFolios = inScope(state.folios);
   const scopedLedger = inScope(state.ledgerTransactions);
   const scopedExpenses = inScope(state.expenses);
   const scopedInventory = inScope(state.inventoryItems);
+  const scopedMovements = inScope(state.inventoryMovements || []);
+  const scopedPurchaseRequests = inScope(state.purchaseRequests || []);
+  const scopedDamagedStock = inScope(state.damagedStockReports || []);
   const scopedFindings = inScope(state.auditFindings);
   const scopedShifts = inScope(state.shiftReports);
   const scopedOrders = inScope(state.posOrders);
@@ -72,9 +99,11 @@ export const ExecutiveDashboardsView: React.FC<ExecutiveDashboardsViewProps> = (
   const scopedStaff = inScope(state.staffUsers);
   const scopedReviews = useMemo(() => {
     const all = state.executiveReviews || [];
-    if (selectedBranchId === 'ALL') return all;
-    return all.filter((r) => r.branchId === selectedBranchId || r.branchId === 'ALL');
-  }, [state.executiveReviews, selectedBranchId]);
+    if (effectiveBranchId === 'ALL') {
+      return all.filter((r) => r.branchId === 'ALL' || activeBranchIds.has(r.branchId));
+    }
+    return all.filter((r) => r.branchId === effectiveBranchId || r.branchId === 'ALL');
+  }, [state.executiveReviews, effectiveBranchId, activeBranchIds]);
 
   const metrics = useMemo(() => {
     const revTxs = scopedLedger.filter((t) => t.txType === 'Revenue' && !t.voided);
@@ -234,6 +263,169 @@ export const ExecutiveDashboardsView: React.FC<ExecutiveDashboardsViewProps> = (
       .slice(0, 12);
   }, [scopedStaff, scopedShifts, scopedLedger, branches]);
 
+  // Shift Summary Report analytics (scoped to active branches)
+  const shiftSummaryReport = useMemo(() => {
+    const filtered = scopedShifts.filter((sh) => {
+      if (shiftReportDate && sh.shiftDate !== shiftReportDate) return false;
+      if (shiftReportDept !== 'All' && sh.department !== shiftReportDept) return false;
+      if (shiftReportStatus !== 'All' && sh.status !== shiftReportStatus) return false;
+      return true;
+    });
+
+    const deptOrder: DepartmentName[] = [
+      'Front Desk',
+      'Accommodation',
+      'Restaurant',
+      'Bar',
+      'Laundry',
+      'Events/Hall',
+      'Housekeeping',
+      'Inventory',
+      'Finance',
+    ];
+    const byDepartment = deptOrder
+      .map((dept) => {
+        const list = filtered.filter((s) => s.department === dept);
+        const revTxs = scopedLedger.filter((t) => {
+          if (t.txType !== 'Revenue' || t.voided || t.department !== dept) return false;
+          if (shiftReportDate && getLagosShiftDateFromIso(t.createdAt, t.dateLagos) !== shiftReportDate) {
+            return false;
+          }
+          return true;
+        });
+        const expectedCash = list.reduce((s, sh) => s + sh.expectedCashNgn, 0);
+        const expectedPos = list.reduce((s, sh) => s + sh.expectedPosNgn, 0);
+        const expectedTrf = list.reduce((s, sh) => s + sh.expectedTransferNgn, 0);
+        const declaredTotal = list.reduce(
+          (s, sh) => s + sh.declaredCashNgn + sh.declaredPosNgn + sh.declaredTransferNgn,
+          0
+        );
+        const varianceNgn = list.reduce((s, sh) => s + sh.varianceNgn, 0);
+        const corpCompNgn = revTxs
+          .filter((t) => t.paymentMethod === 'Corporate Account' || t.paymentMethod === 'Complimentary')
+          .reduce((s, t) => s + t.amountNgn, 0);
+        return {
+          department: dept,
+          shiftsCount: list.length,
+          expectedCash,
+          expectedPos,
+          expectedTrf,
+          expectedDrawerTotal: expectedCash + expectedPos + expectedTrf,
+          declaredTotal,
+          varianceNgn,
+          corpCompNgn,
+          reconciledCount: list.filter((s) => s.status === 'Reconciled' || s.status === 'Reviewed').length,
+        };
+      })
+      .filter((d) => d.shiftsCount > 0 || d.corpCompNgn > 0);
+
+    const expectedDrawerTotal = filtered.reduce(
+      (s, sh) => s + sh.expectedCashNgn + sh.expectedPosNgn + sh.expectedTransferNgn,
+      0
+    );
+    const declaredDrawerTotal = filtered.reduce(
+      (s, sh) => s + sh.declaredCashNgn + sh.declaredPosNgn + sh.declaredTransferNgn,
+      0
+    );
+    const netVarianceNgn = filtered.reduce((s, sh) => s + sh.varianceNgn, 0);
+    const corporateAndCompTotal = scopedLedger
+      .filter((t) => {
+        if (t.txType !== 'Revenue' || t.voided) return false;
+        if (t.paymentMethod !== 'Corporate Account' && t.paymentMethod !== 'Complimentary') return false;
+        if (shiftReportDate && getLagosShiftDateFromIso(t.createdAt, t.dateLagos) !== shiftReportDate) return false;
+        if (shiftReportDept !== 'All' && t.department !== shiftReportDept) return false;
+        return true;
+      })
+      .reduce((s, t) => s + t.amountNgn, 0);
+
+    return {
+      shifts: filtered,
+      byDepartment,
+      expectedDrawerTotal,
+      declaredDrawerTotal,
+      netVarianceNgn,
+      corporateAndCompTotal,
+      reconciledCount: filtered.filter((s) => s.status === 'Reconciled' || s.status === 'Reviewed').length,
+      pendingCount: filtered.filter((s) => s.status === 'Submitted' || s.status === 'Open').length,
+    };
+  }, [scopedShifts, scopedLedger, shiftReportDate, shiftReportDept, shiftReportStatus]);
+
+  // Inventory Summary Report analytics (scoped to active branches)
+  const inventorySummaryReport = useMemo(() => {
+    const q = invReportSearch.trim().toLowerCase();
+    const enriched = scopedInventory.map((item) => {
+      const storeQty = item.storeStock ?? item.currentStock ?? 0;
+      const floorQty = item.departmentStock ?? 0;
+      const storeValNgn = storeQty * item.unitCostNgn;
+      const floorValNgn = floorQty * item.unitCostNgn;
+      const isStoreLow = storeQty <= item.reorderLevel;
+      const isFloorLow = floorQty <= (item.departmentReorderLevel ?? 5);
+      const isLow = isStoreLow || isFloorLow;
+      return {
+        ...item,
+        storeQty,
+        floorQty,
+        totalQty: storeQty + floorQty,
+        storeValNgn,
+        floorValNgn,
+        totalValNgn: storeValNgn + floorValNgn,
+        isStoreLow,
+        isFloorLow,
+        isLow,
+        branchCode: branches.find((b) => b.id === (item.branchId || 'br_vi'))?.code || 'VI',
+      };
+    });
+
+    const filteredItems = enriched.filter((it) => {
+      if (invReportDept !== 'All' && it.department !== invReportDept) return false;
+      if (invReportHealth === 'Low' && !it.isLow) return false;
+      if (invReportHealth === 'Healthy' && it.isLow) return false;
+      if (q && !`${it.sku} ${it.name} ${it.department} ${it.category}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    const deptSet = Array.from(new Set(enriched.map((i) => i.department))).sort();
+    const byDepartment = deptSet.map((dept) => {
+      const dItems = enriched.filter((i) => i.department === dept);
+      const dMoves = scopedMovements.filter((m) => m.department === dept);
+      return {
+        department: dept,
+        skuCount: dItems.length,
+        storeUnits: dItems.reduce((s, i) => s + i.storeQty, 0),
+        floorUnits: dItems.reduce((s, i) => s + i.floorQty, 0),
+        storeValNgn: dItems.reduce((s, i) => s + i.storeValNgn, 0),
+        floorValNgn: dItems.reduce((s, i) => s + i.floorValNgn, 0),
+        totalValNgn: dItems.reduce((s, i) => s + i.totalValNgn, 0),
+        lowCount: dItems.filter((i) => i.isLow).length,
+        restockedUnits: dMoves.filter((m) => m.movementType === 'Restock').reduce((s, m) => s + Math.abs(m.quantityDelta), 0),
+        consumedUnits: dMoves.filter((m) => m.movementType === 'Deduction').reduce((s, m) => s + Math.abs(m.quantityDelta), 0),
+      };
+    });
+
+    const totalStoreVal = filteredItems.reduce((s, i) => s + i.storeValNgn, 0);
+    const totalFloorVal = filteredItems.reduce((s, i) => s + i.floorValNgn, 0);
+    const lowStockCount = filteredItems.filter((i) => i.isLow).length;
+    const pendingPrVal = scopedPurchaseRequests
+      .filter((pr) => pr.status === 'Pending' || pr.status === 'Partially Approved')
+      .reduce((s, pr) => s + pr.estimatedTotalNgn, 0);
+
+    const recentMovements = scopedMovements
+      .filter((mv) => invReportDept === 'All' || mv.department === invReportDept)
+      .slice(0, 25);
+
+    return {
+      items: filteredItems,
+      byDepartment,
+      totalStoreVal,
+      totalFloorVal,
+      combinedVal: totalStoreVal + totalFloorVal,
+      lowStockCount,
+      pendingPrVal,
+      recentMovements,
+      deptOptions: deptSet,
+    };
+  }, [scopedInventory, scopedMovements, scopedPurchaseRequests, branches, invReportDept, invReportHealth, invReportSearch]);
+
   const canReview = user.role === 'Super Administrator' || user.canReviewReports !== false;
 
   const handleSubmitReview = async (e: React.FormEvent) => {
@@ -243,7 +435,7 @@ export const ExecutiveDashboardsView: React.FC<ExecutiveDashboardsViewProps> = (
     setFeedback(null);
     try {
       await api.submitExecutiveReview({
-        branchId: selectedBranchId,
+        branchId: effectiveBranchId,
         reportScope,
         decision,
         comment,
@@ -263,7 +455,7 @@ export const ExecutiveDashboardsView: React.FC<ExecutiveDashboardsViewProps> = (
 
   const handleExportStatement = () => {
     exportToExcel(
-      `gladmann_${mode}_executive_statement_${selectedBranchId}`,
+      `gladmann_${mode}_executive_statement_${effectiveBranchId}`,
       mode === 'md' ? 'MD Financial Statement' : 'GM Operations Summary',
       [
         { header: 'Department', value: (d) => d.department },
@@ -279,9 +471,9 @@ export const ExecutiveDashboardsView: React.FC<ExecutiveDashboardsViewProps> = (
 
   const handlePrintExecutive = () => {
     const scopeBranchName =
-      selectedBranchId === 'ALL'
-        ? 'Consolidated Group (All Assigned Branches)'
-        : branches.find((b) => b.id === selectedBranchId)?.name || selectedBranchId;
+      effectiveBranchId === 'ALL'
+        ? 'Consolidated Group (All Assigned Active Branches)'
+        : branches.find((b) => b.id === effectiveBranchId)?.name || effectiveBranchId;
 
     printDocument({
       format: 'invoice',
@@ -320,77 +512,704 @@ export const ExecutiveDashboardsView: React.FC<ExecutiveDashboardsViewProps> = (
   return (
     <div className="space-y-6">
       {/* Executive Header & Branch Scope Selector */}
-      <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <p className="text-[11px] font-semibold uppercase tracking-wider text-[#A8802B]">
-            {mode === 'md' ? 'Executive Finance & Group Governance' : 'Executive Hotel Operations & Service Quality'}
-          </p>
-          <h2
-            style={{ fontFamily: 'var(--font-display)' }}
-            className="text-2xl font-semibold text-[#0B192C]"
-          >
-            {mode === 'md' ? 'Managing Director Dashboard' : 'General Manager Dashboard'}
-          </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            {branches.length} assigned branch(es) · Permission mode:{' '}
-            <span className="font-semibold text-[#0B192C]">
-              {canReview ? 'View + Report Review & Comment' : 'Read-Only Executive Access'}
-            </span>
-          </p>
+      <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#A8802B]">
+              {mode === 'md' ? 'Executive Finance & Group Governance' : 'Executive Hotel Operations & Service Quality'}
+            </p>
+            <h2
+              style={{ fontFamily: 'var(--font-display)' }}
+              className="text-2xl font-semibold text-[#0B192C]"
+            >
+              {mode === 'md' ? 'Managing Director Dashboard' : 'General Manager Dashboard'}
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {branches.length} active assigned branch(es) · Permission mode:{' '}
+              <span className="font-semibold text-[#0B192C]">
+                {canReview ? 'View + Report Review & Comment' : 'Read-Only Executive Access'}
+              </span>
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <div className="flex items-center gap-1.5 border border-slate-300 rounded px-2.5 h-9 bg-[#F8F9FA]">
+              <Building2 className="w-3.5 h-3.5 text-slate-500" />
+              <select
+                value={effectiveBranchId}
+                onChange={(e) => setSelectedBranchId(e.target.value)}
+                className="bg-transparent text-xs font-medium text-[#0B192C] focus:outline-none"
+              >
+                <option value="ALL">Consolidated Group ({branches.length} Active Branches)</option>
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.code} — {b.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="inline-flex border border-slate-300 rounded overflow-hidden">
+              {(['Daily', 'Weekly', 'Monthly'] as const).map((tf) => (
+                <button
+                  key={tf}
+                  type="button"
+                  onClick={() => setTimeframe(tf)}
+                  className={`px-3 h-9 text-xs font-medium cursor-pointer ${
+                    timeframe === tf ? 'bg-[#0B192C] text-white' : 'bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  {tf}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={handlePrintExecutive}
+              className="inline-flex items-center gap-1.5 px-3 h-9 border border-slate-300 rounded font-semibold text-[#0B192C] hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              Print Brief
+            </button>
+            <button
+              type="button"
+              onClick={handleExportStatement}
+              className="inline-flex items-center gap-1.5 px-3 h-9 bg-[#0B192C] text-white rounded font-semibold hover:bg-[#132844] cursor-pointer whitespace-nowrap"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-[#D6B265]" />
+              Download Statement
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <div className="flex items-center gap-1.5 border border-slate-300 rounded px-2.5 h-9 bg-[#F8F9FA]">
-            <Building2 className="w-3.5 h-3.5 text-slate-500" />
-            <select
-              value={selectedBranchId}
-              onChange={(e) => setSelectedBranchId(e.target.value)}
-              className="bg-transparent text-xs font-medium text-[#0B192C] focus:outline-none"
-            >
-              <option value="ALL">Consolidated Group ({branches.length} Branches)</option>
-              {branches.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.code} — {b.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="inline-flex border border-slate-300 rounded overflow-hidden">
-            {(['Daily', 'Weekly', 'Monthly'] as const).map((tf) => (
-              <button
-                key={tf}
-                type="button"
-                onClick={() => setTimeframe(tf)}
-                className={`px-3 h-9 text-xs font-medium cursor-pointer ${
-                  timeframe === tf ? 'bg-[#0B192C] text-white' : 'bg-white text-slate-600 hover:bg-slate-50'
-                }`}
-              >
-                {tf}
-              </button>
-            ))}
-          </div>
-
+        {/* Executive Section Navigation */}
+        <div className="flex flex-wrap items-center gap-6 border-t border-slate-100 pt-3 text-xs">
           <button
             type="button"
-            onClick={handlePrintExecutive}
-            className="inline-flex items-center gap-1.5 px-3 h-9 border border-slate-300 rounded font-semibold text-[#0B192C] hover:bg-slate-50 cursor-pointer"
+            onClick={() => setExecTab('overview')}
+            className={`pb-1.5 border-b-2 font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              execTab === 'overview'
+                ? 'border-[#0B192C] text-[#0B192C]'
+                : 'border-transparent text-slate-500 hover:text-[#0B192C]'
+            }`}
           >
-            <Printer className="w-3.5 h-3.5" />
-            Print Brief
+            Executive Overview
           </button>
           <button
             type="button"
-            onClick={handleExportStatement}
-            className="inline-flex items-center gap-1.5 px-3 h-9 bg-[#0B192C] text-white rounded font-semibold hover:bg-[#132844] cursor-pointer"
+            onClick={() => setExecTab('shift_report')}
+            className={`pb-1.5 border-b-2 font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              execTab === 'shift_report'
+                ? 'border-[#0B192C] text-[#0B192C]'
+                : 'border-transparent text-slate-500 hover:text-[#0B192C]'
+            }`}
           >
-            <FileSpreadsheet className="w-3.5 h-3.5 text-[#D6B265]" />
-            Download Statement
+            Shift Summary Report ({scopedShifts.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setExecTab('inventory_report')}
+            className={`pb-1.5 border-b-2 font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              execTab === 'inventory_report'
+                ? 'border-[#0B192C] text-[#0B192C]'
+                : 'border-transparent text-slate-500 hover:text-[#0B192C]'
+            }`}
+          >
+            Inventory Summary Report ({scopedInventory.length})
           </button>
         </div>
       </div>
 
-      {/* KPI Row — Tailored by Executive Role */}
+      {execTab === 'shift_report' && (
+        <div className="space-y-6">
+          {/* Shift Summary Report Toolbar */}
+          <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-[#0B192C]">
+                  Executive 24-Hour Shift Summary Report (07:30 AM – 07:30 AM WAT)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Cash, POS, Bank Transfer, Corporate &amp; Complimentary collections vs declared shift totals across active branches.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() =>
+                    printDocument({
+                      format: 'invoice',
+                      title: `${mode === 'md' ? 'Managing Director' : 'General Manager'} Shift Summary Report`,
+                      docRef: `SHF-SUM-${shiftReportDate || todayShift}`,
+                      subtitle: `Active Branch Scope: ${effectiveBranchId === 'ALL' ? 'Consolidated Active Branches' : effectiveBranchId}`,
+                      issuedBy: `${user.name} (${user.role})`,
+                      meta: [
+                        { label: 'Shifts Count', value: String(shiftSummaryReport.shifts.length) },
+                        { label: 'Expected Drawer', value: formatNgn(shiftSummaryReport.expectedDrawerTotal) },
+                        { label: 'Declared Drawer', value: formatNgn(shiftSummaryReport.declaredDrawerTotal) },
+                        { label: 'Net Variance', value: formatNgn(shiftSummaryReport.netVarianceNgn) },
+                      ],
+                      columns: [
+                        { header: 'Shift Ref' },
+                        { header: '24h Date' },
+                        { header: 'Department' },
+                        { header: 'Staff' },
+                        { header: 'Expected (₦)', align: 'right' },
+                        { header: 'Declared (₦)', align: 'right' },
+                        { header: 'Variance (₦)', align: 'right' },
+                        { header: 'Status' },
+                      ],
+                      rows: shiftSummaryReport.shifts.map((sh) => [
+                        sh.shiftRef,
+                        sh.shiftDate,
+                        sh.department,
+                        sh.staffName,
+                        formatNgn(sh.expectedCashNgn + sh.expectedPosNgn + sh.expectedTransferNgn),
+                        formatNgn(sh.declaredCashNgn + sh.declaredPosNgn + sh.declaredTransferNgn),
+                        formatNgn(sh.varianceNgn),
+                        sh.status,
+                      ]),
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 h-9 border border-slate-300 rounded font-semibold text-[#0B192C] hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Print Shift Report
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportToExcel(
+                      `gladmann_${mode}_shift_summary_${shiftReportDate || todayShift}`,
+                      'Shift Summary Report',
+                      [
+                        { header: 'Shift Ref', value: (s) => s.shiftRef },
+                        { header: '24h Shift Date', value: (s) => s.shiftDate },
+                        { header: 'Branch', value: (s) => branches.find((b) => b.id === (s.branchId || 'br_vi'))?.code || 'VI' },
+                        { header: 'Department', value: (s) => s.department },
+                        { header: 'Sales Point', value: (s) => s.salesPoint },
+                        { header: 'Staff', value: (s) => s.staffName },
+                        { header: 'Expected Cash (NGN)', value: (s) => s.expectedCashNgn },
+                        { header: 'Expected POS (NGN)', value: (s) => s.expectedPosNgn },
+                        { header: 'Expected Transfer (NGN)', value: (s) => s.expectedTransferNgn },
+                        { header: 'Corporate Account (NGN)', value: (s) => s.expectedCorporateNgn || 0 },
+                        { header: 'Declared Total (NGN)', value: (s) => s.declaredCashNgn + s.declaredPosNgn + s.declaredTransferNgn },
+                        { header: 'Variance (NGN)', value: (s) => s.varianceNgn },
+                        { header: 'Status', value: (s) => s.status },
+                      ],
+                      shiftSummaryReport.shifts
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 h-9 bg-[#0B192C] text-white rounded font-semibold hover:bg-[#132844] cursor-pointer whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-[#D6B265]" />
+                  Export Excel
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs pt-3 border-t border-slate-100">
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="date"
+                  value={shiftReportDate}
+                  onChange={(e) => setShiftReportDate(e.target.value)}
+                  aria-label="Filter shift summary by date"
+                  className="flex-1 h-9 px-2.5 border border-slate-300 rounded font-mono bg-white"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShiftReportDate(shiftReportDate === todayShift ? '' : todayShift)}
+                  className="h-9 px-2.5 border border-slate-300 rounded font-medium text-[#0B192C] hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                >
+                  {shiftReportDate === todayShift ? 'All' : 'Today'}
+                </button>
+              </div>
+              <select
+                value={shiftReportDept}
+                onChange={(e) => setShiftReportDept(e.target.value)}
+                aria-label="Filter shift summary by department"
+                className="h-9 px-2.5 border border-slate-300 rounded bg-white"
+              >
+                <option value="All">All Departments</option>
+                <option value="Front Desk">Front Desk</option>
+                <option value="Accommodation">Accommodation</option>
+                <option value="Restaurant">Restaurant</option>
+                <option value="Bar">Bar</option>
+                <option value="Laundry">Laundry</option>
+                <option value="Events/Hall">Events/Hall</option>
+                <option value="Housekeeping">Housekeeping</option>
+                <option value="Inventory">Inventory</option>
+                <option value="Finance">Finance</option>
+              </select>
+              <select
+                value={shiftReportStatus}
+                onChange={(e) => setShiftReportStatus(e.target.value)}
+                aria-label="Filter shift summary by status"
+                className="h-9 px-2.5 border border-slate-300 rounded bg-white"
+              >
+                <option value="All">All Shift Statuses</option>
+                <option value="Open">Open</option>
+                <option value="Submitted">Submitted</option>
+                <option value="Reconciled">Reconciled</option>
+                <option value="Reviewed">Reviewed</option>
+                <option value="Clarification Requested">Clarification Requested</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => {
+                  setShiftReportDate('');
+                  setShiftReportDept('All');
+                  setShiftReportStatus('All');
+                }}
+                className="h-9 px-3 border border-slate-300 rounded text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Reset Filters
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs pt-2">
+              <div className="p-3 border border-slate-200 rounded">
+                <p className="text-[11px] uppercase tracking-wider text-slate-500">Tracked Shifts</p>
+                <p className="text-lg font-bold font-mono tabular-nums text-[#0B192C] mt-0.5">
+                  {shiftSummaryReport.shifts.length}
+                </p>
+                <p className="text-[11px] text-slate-500 font-mono">
+                  {shiftSummaryReport.reconciledCount} verified · {shiftSummaryReport.pendingCount} pending
+                </p>
+              </div>
+              <div className="p-3 border border-slate-200 rounded">
+                <p className="text-[11px] uppercase tracking-wider text-slate-500">Expected Drawer</p>
+                <p className="text-lg font-bold font-mono tabular-nums text-[#0B192C] mt-0.5">
+                  {formatNgn(shiftSummaryReport.expectedDrawerTotal)}
+                </p>
+                <p className="text-[11px] text-slate-500 font-mono">
+                  Declared: {formatNgn(shiftSummaryReport.declaredDrawerTotal)}
+                </p>
+              </div>
+              <div className="p-3 border border-slate-200 rounded">
+                <p className="text-[11px] uppercase tracking-wider text-slate-500">Net Shift Variance</p>
+                <p className={`text-lg font-bold font-mono tabular-nums mt-0.5 ${shiftSummaryReport.netVarianceNgn === 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                  {formatNgn(shiftSummaryReport.netVarianceNgn)}
+                </p>
+                <p className="text-[11px] text-slate-500">Drawer Cash/POS/Transfer delta</p>
+              </div>
+              <div className="p-3 border border-slate-200 rounded">
+                <p className="text-[11px] uppercase tracking-wider text-slate-500">Corporate &amp; Complimentary</p>
+                <p className="text-lg font-bold font-mono tabular-nums text-[#0B192C] mt-0.5">
+                  {formatNgn(shiftSummaryReport.corporateAndCompTotal)}
+                </p>
+                <p className="text-[11px] text-slate-500">Non-drawer ledger settlements</p>
+              </div>
+            </div>
+          </div>
+
+          {/* Departmental Shift Rollup */}
+          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200">
+              <h3 className="text-sm font-semibold text-[#0B192C]">Departmental Shift Summary Rollup</h3>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-left text-slate-500">
+                    <th className="py-2.5 px-4 font-semibold">Department</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Shifts</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Cash</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">POS</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Transfer</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Declared Total</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Variance</th>
+                    <th className="py-2.5 px-4 font-semibold text-right">Corp / Comp</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
+                  {shiftSummaryReport.byDepartment.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="py-6 text-center text-slate-400 font-sans">
+                        No shift summary records match the current filters.
+                      </td>
+                    </tr>
+                  ) : (
+                    shiftSummaryReport.byDepartment.map((d) => (
+                      <tr key={d.department} className="hover:bg-slate-50">
+                        <td className="py-2.5 px-4 font-sans font-semibold text-[#0B192C]">{d.department}</td>
+                        <td className="py-2.5 px-3 text-right">{d.shiftsCount} ({d.reconciledCount} ok)</td>
+                        <td className="py-2.5 px-3 text-right">{formatNgn(d.expectedCash)}</td>
+                        <td className="py-2.5 px-3 text-right">{formatNgn(d.expectedPos)}</td>
+                        <td className="py-2.5 px-3 text-right">{formatNgn(d.expectedTrf)}</td>
+                        <td className="py-2.5 px-3 text-right font-semibold text-[#0B192C]">{formatNgn(d.declaredTotal)}</td>
+                        <td className={`py-2.5 px-3 text-right font-semibold ${d.varianceNgn === 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                          {formatNgn(d.varianceNgn)}
+                        </td>
+                        <td className="py-2.5 px-4 text-right text-slate-600">{formatNgn(d.corpCompNgn)}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Individual Shift Records */}
+          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200">
+              <h3 className="text-sm font-semibold text-[#0B192C]">24-Hour Shift Reconciliation Register</h3>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-left text-slate-500">
+                    <th className="py-2.5 px-3 w-7" aria-label="Expand shift" />
+                    <th className="py-2.5 px-3 font-semibold">Shift Ref &amp; Date</th>
+                    <th className="py-2.5 px-3 font-semibold">Branch / Dept / Point</th>
+                    <th className="py-2.5 px-3 font-semibold">Staff</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Expected</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Declared</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Variance</th>
+                    <th className="py-2.5 px-4 font-semibold text-right">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {shiftSummaryReport.shifts.map((sh) => {
+                    const exp = sh.expectedCashNgn + sh.expectedPosNgn + sh.expectedTransferNgn;
+                    const dec = sh.declaredCashNgn + sh.declaredPosNgn + sh.declaredTransferNgn;
+                    const isOpen = expandedExecShiftId === sh.id;
+                    const branchCode = branches.find((b) => b.id === (sh.branchId || 'br_vi'))?.code || 'VI';
+                    return (
+                      <React.Fragment key={sh.id}>
+                        <tr
+                          onClick={() => setExpandedExecShiftId(isOpen ? null : sh.id)}
+                          className="hover:bg-slate-50 cursor-pointer"
+                        >
+                          <td className="py-2.5 px-3 text-slate-400">
+                            {isOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                          </td>
+                          <td className="py-2.5 px-3 font-mono">
+                            <span className="font-bold text-[#0B192C]">{sh.shiftRef}</span>
+                            <span className="block text-[11px] text-slate-500">{sh.shiftDate}</span>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <span className="font-semibold text-[#0B192C]">{branchCode} · {sh.department}</span>
+                            <span className="block text-[11px] text-slate-500">{sh.salesPoint}</span>
+                          </td>
+                          <td className="py-2.5 px-3 text-slate-700">{sh.staffName}</td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums">{formatNgn(exp)}</td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums">{sh.status === 'Open' ? '—' : formatNgn(dec)}</td>
+                          <td className={`py-2.5 px-3 text-right font-mono tabular-nums font-semibold ${sh.varianceNgn === 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                            {sh.status === 'Open' ? '—' : formatNgn(sh.varianceNgn)}
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-semibold text-[#0B192C]">{sh.status}</td>
+                        </tr>
+                        {isOpen && (
+                          <tr className="bg-[#F8F9FA]">
+                            <td colSpan={8} className="px-6 py-3 text-[11px] text-slate-600 space-y-1">
+                              <div className="flex flex-wrap gap-x-6 gap-y-1 font-mono tabular-nums">
+                                <span>Cash: Exp {formatNgn(sh.expectedCashNgn)} / Dec {formatNgn(sh.declaredCashNgn)}</span>
+                                <span>POS: Exp {formatNgn(sh.expectedPosNgn)} / Dec {formatNgn(sh.declaredPosNgn)}</span>
+                                <span>Transfer: Exp {formatNgn(sh.expectedTransferNgn)} / Dec {formatNgn(sh.declaredTransferNgn)}</span>
+                                {(sh.expectedCorporateNgn || 0) > 0 && (
+                                  <span>Corporate Account: {formatNgn(sh.expectedCorporateNgn || 0)}</span>
+                                )}
+                              </div>
+                              {sh.notes && <p>Notes: {sh.notes}</p>}
+                              {sh.reviewComment && <p className="text-[#0B192C]">Audit/Supervisor Comment: {sh.reviewComment}</p>}
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {execTab === 'inventory_report' && (
+        <div className="space-y-6">
+          <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-[#0B192C]">
+                  Executive Inventory Valuation &amp; Stock Control Report
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Central Store vs departmental floor balances, valuation, reorder alerts, and tracked movements across active branches.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() =>
+                    printDocument({
+                      format: 'invoice',
+                      title: `${mode === 'md' ? 'Managing Director' : 'General Manager'} Inventory Summary Report`,
+                      docRef: `INV-SUM-${todayShift}`,
+                      subtitle: `Active Branch Scope: ${effectiveBranchId === 'ALL' ? 'Consolidated Active Branches' : effectiveBranchId}`,
+                      issuedBy: `${user.name} (${user.role})`,
+                      meta: [
+                        { label: 'Tracked SKUs', value: String(inventorySummaryReport.items.length) },
+                        { label: 'Central Store Value', value: formatNgn(inventorySummaryReport.totalStoreVal) },
+                        { label: 'Dept Floor Value', value: formatNgn(inventorySummaryReport.totalFloorVal) },
+                        { label: 'Combined Valuation', value: formatNgn(inventorySummaryReport.combinedVal) },
+                      ],
+                      columns: [
+                        { header: 'SKU' },
+                        { header: 'Item' },
+                        { header: 'Dept' },
+                        { header: 'Store Qty', align: 'right' },
+                        { header: 'Dept Qty', align: 'right' },
+                        { header: 'Unit Cost', align: 'right' },
+                        { header: 'Total Valuation', align: 'right' },
+                        { header: 'Health' },
+                      ],
+                      rows: inventorySummaryReport.items.map((it) => [
+                        it.sku,
+                        it.name,
+                        it.department,
+                        `${it.storeQty} ${it.unit}`,
+                        `${it.floorQty} ${it.unit}`,
+                        formatNgn(it.unitCostNgn),
+                        formatNgn(it.totalValNgn),
+                        it.isLow ? 'Low Stock Alert' : 'Healthy',
+                      ]),
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 h-9 border border-slate-300 rounded font-semibold text-[#0B192C] hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Print Inventory Report
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportToExcel(
+                      `gladmann_${mode}_inventory_summary_${todayShift}`,
+                      'Inventory Summary Report',
+                      [
+                        { header: 'Branch', value: (i) => i.branchCode },
+                        { header: 'SKU', value: (i) => i.sku },
+                        { header: 'Item Name', value: (i) => i.name },
+                        { header: 'Department', value: (i) => i.department },
+                        { header: 'Central Store Qty', value: (i) => i.storeQty },
+                        { header: 'Dept Floor Qty', value: (i) => i.floorQty },
+                        { header: 'Total Units', value: (i) => i.totalQty },
+                        { header: 'Unit Cost (NGN)', value: (i) => i.unitCostNgn },
+                        { header: 'Store Valuation (NGN)', value: (i) => i.storeValNgn },
+                        { header: 'Dept Valuation (NGN)', value: (i) => i.floorValNgn },
+                        { header: 'Total Valuation (NGN)', value: (i) => i.totalValNgn },
+                        { header: 'Stock Status', value: (i) => (i.isLow ? 'Low Stock Alert' : 'Healthy') },
+                      ],
+                      inventorySummaryReport.items
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 h-9 bg-[#0B192C] text-white rounded font-semibold hover:bg-[#132844] cursor-pointer whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-[#D6B265]" />
+                  Export Excel
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs pt-3 border-t border-slate-100">
+              <input
+                type="text"
+                value={invReportSearch}
+                onChange={(e) => setInvReportSearch(e.target.value)}
+                placeholder="Search SKU, item name, category..."
+                className="h-9 px-2.5 border border-slate-300 rounded bg-white"
+              />
+              <select
+                value={invReportDept}
+                onChange={(e) => setInvReportDept(e.target.value)}
+                aria-label="Filter inventory report by department"
+                className="h-9 px-2.5 border border-slate-300 rounded bg-white"
+              >
+                <option value="All">All Departments</option>
+                {inventorySummaryReport.deptOptions.map((d) => (
+                  <option key={d} value={d}>
+                    {d}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={invReportHealth}
+                onChange={(e) => setInvReportHealth(e.target.value as 'All' | 'Low' | 'Healthy')}
+                aria-label="Filter inventory report by health"
+                className="h-9 px-2.5 border border-slate-300 rounded bg-white"
+              >
+                <option value="All">All Stock Levels</option>
+                <option value="Low">Low / Reorder Alert Only</option>
+                <option value="Healthy">Healthy Stock Only</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => {
+                  setInvReportSearch('');
+                  setInvReportDept('All');
+                  setInvReportHealth('All');
+                }}
+                className="h-9 px-3 border border-slate-300 rounded text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Reset Filters
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs pt-2">
+              <div className="p-3 border border-slate-200 rounded">
+                <p className="text-[11px] uppercase tracking-wider text-slate-500">Combined Stock Value</p>
+                <p className="text-lg font-bold font-mono tabular-nums text-[#0B192C] mt-0.5">
+                  {formatNgn(inventorySummaryReport.combinedVal)}
+                </p>
+                <p className="text-[11px] text-slate-500">{inventorySummaryReport.items.length} filtered SKUs</p>
+              </div>
+              <div className="p-3 border border-slate-200 rounded">
+                <p className="text-[11px] uppercase tracking-wider text-slate-500">Central Store Valuation</p>
+                <p className="text-lg font-bold font-mono tabular-nums text-[#0B192C] mt-0.5">
+                  {formatNgn(inventorySummaryReport.totalStoreVal)}
+                </p>
+                <p className="text-[11px] text-slate-500">Main Store custody</p>
+              </div>
+              <div className="p-3 border border-slate-200 rounded">
+                <p className="text-[11px] uppercase tracking-wider text-slate-500">Dept Floor Valuation</p>
+                <p className="text-lg font-bold font-mono tabular-nums text-[#0B192C] mt-0.5">
+                  {formatNgn(inventorySummaryReport.totalFloorVal)}
+                </p>
+                <p className="text-[11px] text-slate-500">Active POS/Ops floor stock</p>
+              </div>
+              <div className="p-3 border border-slate-200 rounded">
+                <p className="text-[11px] uppercase tracking-wider text-slate-500">Low Alerts &amp; Pending PRs</p>
+                <p className="text-lg font-bold font-mono tabular-nums text-rose-700 mt-0.5">
+                  {inventorySummaryReport.lowStockCount} Low SKUs
+                </p>
+                <p className="text-[11px] text-slate-500 font-mono">
+                  Pending PR Value: {formatNgn(inventorySummaryReport.pendingPrVal)}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Departmental Valuation Matrix */}
+          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200">
+              <h3 className="text-sm font-semibold text-[#0B192C]">Departmental Stock Valuation &amp; Turnover Summary</h3>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-left text-slate-500">
+                    <th className="py-2.5 px-4 font-semibold">Department</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">SKUs</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Store Qty</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Floor Qty</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Store Value</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Floor Value</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Total Valuation</th>
+                    <th className="py-2.5 px-4 font-semibold text-right">Low Alerts</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
+                  {inventorySummaryReport.byDepartment.map((d) => (
+                    <tr key={d.department} className="hover:bg-slate-50">
+                      <td className="py-2.5 px-4 font-sans font-semibold text-[#0B192C]">{d.department}</td>
+                      <td className="py-2.5 px-3 text-right">{d.skuCount}</td>
+                      <td className="py-2.5 px-3 text-right">{d.storeUnits}</td>
+                      <td className="py-2.5 px-3 text-right">{d.floorUnits}</td>
+                      <td className="py-2.5 px-3 text-right">{formatNgn(d.storeValNgn)}</td>
+                      <td className="py-2.5 px-3 text-right">{formatNgn(d.floorValNgn)}</td>
+                      <td className="py-2.5 px-3 text-right font-semibold text-[#0B192C]">{formatNgn(d.totalValNgn)}</td>
+                      <td className={`py-2.5 px-4 text-right font-semibold ${d.lowCount > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                        {d.lowCount}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* SKU Register & Recent Movements */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-7 bg-white border border-slate-200 rounded-lg overflow-hidden">
+              <div className="px-5 py-4 border-b border-slate-200">
+                <h3 className="text-sm font-semibold text-[#0B192C]">SKU Valuation &amp; Stock Register ({inventorySummaryReport.items.length})</h3>
+              </div>
+              <div className="overflow-x-auto max-h-96 overflow-y-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-left text-slate-500">
+                      <th className="py-2 px-4 font-semibold">Item / SKU</th>
+                      <th className="py-2 px-3 font-semibold text-right">Store</th>
+                      <th className="py-2 px-3 font-semibold text-right">Floor</th>
+                      <th className="py-2 px-3 font-semibold text-right">Value</th>
+                      <th className="py-2 px-4 font-semibold text-right">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {inventorySummaryReport.items.map((it) => (
+                      <tr key={it.id} className="hover:bg-slate-50">
+                        <td className="py-2 px-4">
+                          <span className="font-semibold text-[#0B192C]">{it.name}</span>
+                          <span className="block font-mono text-[11px] text-slate-500">
+                            {it.branchCode} · {it.sku} · {it.department}
+                          </span>
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums">
+                          {it.storeQty} <span className="text-slate-400">/{it.reorderLevel}</span>
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums">
+                          {it.floorQty} <span className="text-slate-400">/{it.departmentReorderLevel ?? 5}</span>
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-[#0B192C]">
+                          {formatNgn(it.totalValNgn)}
+                        </td>
+                        <td className={`py-2 px-4 text-right font-semibold ${it.isLow ? 'text-rose-700' : 'text-emerald-700'}`}>
+                          {it.isLow ? 'Reorder' : 'Healthy'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="lg:col-span-5 bg-white border border-slate-200 rounded-lg overflow-hidden">
+              <div className="px-5 py-4 border-b border-slate-200">
+                <h3 className="text-sm font-semibold text-[#0B192C]">Recent Tracked Stock Movements</h3>
+              </div>
+              <div className="divide-y divide-slate-100 max-h-96 overflow-y-auto">
+                {inventorySummaryReport.recentMovements.length === 0 ? (
+                  <p className="p-5 text-xs text-slate-500">No inventory movements recorded in scope.</p>
+                ) : (
+                  inventorySummaryReport.recentMovements.map((mv) => (
+                    <div key={mv.id} className="p-3.5 text-xs space-y-0.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-[#0B192C]">{mv.itemName}</span>
+                        <span className={`font-mono font-semibold ${mv.quantityDelta >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                          {mv.quantityDelta > 0 ? `+${mv.quantityDelta}` : mv.quantityDelta} → {mv.newStock}
+                        </span>
+                      </div>
+                      <p className="text-slate-600">
+                        {mv.movementType} · {mv.department} · <span className="font-mono">{mv.reference}</span>
+                      </p>
+                      <p className="text-[11px] text-slate-400 font-mono">
+                        {mv.shiftDate || getLagosShiftDateFromIso(mv.createdAt, todayShift)} · {mv.staffName} · {mv.shiftRef || '24H'}
+                      </p>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {execTab === 'overview' && (
+        <>
+          {/* KPI Row — Tailored by Executive Role */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-lg p-4">
           <p className="text-xs text-slate-500">Total Revenue ({timeframe})</p>
@@ -458,14 +1277,29 @@ export const ExecutiveDashboardsView: React.FC<ExecutiveDashboardsViewProps> = (
       </div>
 
       {/* MD Secondary Controls Strip OR GM Operations Strip */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-        <div className="bg-white border border-slate-200 rounded-lg p-4">
-          <p className="text-slate-500 font-medium">Inventory Valuation &amp; Stock Alerts</p>
+      <div className="grid grid-cols-1 md:grid-cols-4 gap-4 text-xs">
+        <div
+          onClick={() => setExecTab('inventory_report')}
+          className="bg-white border border-slate-200 rounded-lg p-4 cursor-pointer hover:border-slate-300 transition-colors"
+        >
+          <p className="text-slate-500 font-medium">Inventory Summary Report →</p>
           <p className="text-lg font-bold font-mono tabular-nums text-[#0B192C] mt-1">
             {formatNgn(metrics.storeValuation)}
           </p>
           <p className="text-[11px] text-slate-500 mt-1">
-            {scopedInventory.length} tracked SKUs · {metrics.lowStockCount} at/below reorder point
+            {scopedInventory.length} SKUs · {metrics.lowStockCount} low-stock alerts
+          </p>
+        </div>
+        <div
+          onClick={() => setExecTab('shift_report')}
+          className="bg-white border border-slate-200 rounded-lg p-4 cursor-pointer hover:border-slate-300 transition-colors"
+        >
+          <p className="text-slate-500 font-medium">Shift Summary Report →</p>
+          <p className="text-lg font-bold font-mono tabular-nums text-[#0B192C] mt-1">
+            {scopedShifts.length} Shifts Logged
+          </p>
+          <p className="text-[11px] text-slate-500 mt-1">
+            Variance Exposure: <span className="font-mono">{formatNgn(metrics.openShiftVariance)}</span>
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-lg p-4">
@@ -481,7 +1315,7 @@ export const ExecutiveDashboardsView: React.FC<ExecutiveDashboardsViewProps> = (
           <p className="text-slate-500 font-medium">Unresolved Audit &amp; Control Items</p>
           <p className="text-lg font-bold font-mono tabular-nums text-rose-700 mt-1">
             {metrics.openAuditFindings} Findings ·{' '}
-            {(state.damagedStockReports || []).filter((d) => d.status === 'Pending Audit Approval').length} Stock Pending
+            {scopedDamagedStock.filter((d) => d.status === 'Pending Audit Approval').length} Stock Pending
           </p>
           <p className="text-[11px] text-slate-500 mt-1">
             Damaged/Expired write-offs await Auditor sign-off
@@ -837,6 +1671,8 @@ export const ExecutiveDashboardsView: React.FC<ExecutiveDashboardsViewProps> = (
           </div>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 };
