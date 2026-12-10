@@ -6,11 +6,14 @@ import type {
   DamagedStockReport,
   EventBooking,
   ExecutiveReportReview,
+  GoodsReceivedNote,
+  GuestSearchResult,
   HotelBranch,
   ManagementStateSnapshot,
   MarketListRecord,
   PublicHotelCatalog,
   PurchaseRequest,
+  RoomChangeRecord,
   ShiftReport,
   StaffNotification,
   StaffRole,
@@ -332,6 +335,17 @@ export const api = {
       { method: 'POST', body: JSON.stringify(payload) }
     ),
 
+  changeGuestRoom: (reservationId: string, payload: { newRoomId: string; reason: string }) =>
+    request<{ reservation: any; roomChange: RoomChangeRecord }>(
+      `/api/staff/reservations/${reservationId}/change-room`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  searchGuests: (q: string) =>
+    request<{ results: GuestSearchResult[]; query: string }>(
+      `/api/staff/front-desk/guest-search?q=${encodeURIComponent(q)}`
+    ),
+
   postFolioEntry: (folioId: string, payload: Record<string, unknown>) =>
     request(`/api/staff/folios/${folioId}/entries`, { method: 'POST', body: JSON.stringify(payload) }),
 
@@ -427,14 +441,20 @@ export const api = {
   createPosOrder: (payload: Record<string, unknown>) =>
     request('/api/staff/pos/orders', { method: 'POST', body: JSON.stringify(payload) }),
 
-  updatePosOrderStatus: (id: string, status: string) =>
-    request(`/api/staff/pos/orders/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }),
+  updatePosOrderStatus: (id: string, status: string, note?: string) =>
+    request(`/api/staff/pos/orders/${id}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status, ...(note ? { note } : {}) }),
+    }),
 
   createLaundryOrder: (payload: Record<string, unknown>) =>
     request('/api/staff/laundry/orders', { method: 'POST', body: JSON.stringify(payload) }),
 
-  updateLaundryStatus: (id: string, status: string) =>
-    request(`/api/staff/laundry/orders/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }),
+  updateLaundryStatus: (id: string, status: string, note?: string) =>
+    request(`/api/staff/laundry/orders/${id}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status, ...(note ? { note } : {}) }),
+    }),
 
   // Inventory, Requisitions, Damaged Stock & Market Lists
   createRequisition: (payload: Record<string, unknown>) =>
@@ -581,10 +601,26 @@ export const api = {
     request<{
       reference?: string;
       supplierName?: string | null;
+      grn?: GoodsReceivedNote;
       item: any;
       items?: any[];
       movements?: any[];
     }>('/api/staff/inventory/restock', { method: 'POST', body: JSON.stringify(payload) }),
+
+  requestGrnVoid: (grnId: string, reason: string) =>
+    request<{ grn: GoodsReceivedNote }>(`/api/staff/inventory/grn/${grnId}/request-void`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+
+  resolveGrnVoid: (grnId: string, payload: { decision: 'Approve' | 'Reject'; comment?: string }) =>
+    request<{ grn: GoodsReceivedNote; reversalMovementIds: string[] }>(
+      `/api/staff/inventory/grn/${grnId}/resolve-void`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
 
   receiveFolioCharge: (id: string) =>
     request(`/api/staff/folio-charges/${id}/receive`, { method: 'POST' }),

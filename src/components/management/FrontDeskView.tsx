@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowRightLeft,
   Ban,
   CalendarPlus,
   CheckCircle2,
@@ -28,6 +29,7 @@ import {
 import type {
   Folio,
   FolioEntry,
+  GuestSearchResult,
   ManagementStateSnapshot,
   PendingFolioCharge,
   Reservation,
@@ -64,13 +66,16 @@ const ALL_STATUSES: RoomStatus[] = [
 ];
 
 export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRefresh }) => {
-  const isReceptionist = user.role === 'Receptionist';
+  const hideRfidUi =
+    user.role === 'Receptionist' ||
+    (user.role === 'Supervisor' && user.supervisorUnit === 'Front Desk & Rooms');
   const today = getLagosToday();
   const [subTab, setSubTab] = useState<
     | 'rack'
     | 'pending_charges'
     | 'reservations'
     | 'folios'
+    | 'room_changes'
     | 'corporate'
     | 'events'
     | 'shifts'
@@ -78,6 +83,18 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
   >('rack');
   const [statusFilter, setStatusFilter] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState('');
+  const [resSearchQuery, setResSearchQuery] = useState('');
+  const [folioSearchQuery, setFolioSearchQuery] = useState('');
+  const [roomChangeSearch, setRoomChangeSearch] = useState('');
+  const [globalGuestQuery, setGlobalGuestQuery] = useState('');
+  const [globalGuestResults, setGlobalGuestResults] = useState<GuestSearchResult[]>([]);
+  const [globalSearching, setGlobalSearching] = useState(false);
+
+  // Room Change Modal state
+  const [roomChangeTarget, setRoomChangeTarget] = useState<Reservation | null>(null);
+  const [roomChangeNewRoomId, setRoomChangeNewRoomId] = useState('');
+  const [roomChangeReason, setRoomChangeReason] = useState('');
+
   const [chargeFilter, setChargeFilter] = useState<'pending' | 'all'>('pending');
   const [rejectReasons, setRejectReasons] = useState<Record<string, string>>({});
   const [rejectingId, setRejectingId] = useState<string | null>(null);
@@ -239,19 +256,112 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
     [pendingFolioCharges, activeFolioId]
   );
 
+  const activeFolioRoomChanges = useMemo(
+    () =>
+      activeFolio
+        ? (state.roomChanges || []).filter(
+            (rc) => rc.folioId === activeFolio.id || rc.reservationId === activeFolio.reservationId
+          )
+        : [],
+    [state.roomChanges, activeFolio]
+  );
+
+  const activeFolioReservation = useMemo(
+    () =>
+      activeFolio ? state.reservations.find((r) => r.id === activeFolio.reservationId) || null : null,
+    [state.reservations, activeFolio]
+  );
+
+  // Debounced server-backed guest search (supports decrypted Guest ID, Folio #, Name, Phone, Booking Ref)
+  useEffect(() => {
+    const q = globalGuestQuery.trim();
+    if (!q) {
+      setGlobalGuestResults([]);
+      setGlobalSearching(false);
+      return;
+    }
+    let cancelled = false;
+    setGlobalSearching(true);
+    const timer = window.setTimeout(() => {
+      api
+        .searchGuests(q)
+        .then((res) => {
+          if (!cancelled) setGlobalGuestResults(res.results || []);
+        })
+        .catch(() => {
+          if (!cancelled) setGlobalGuestResults([]);
+        })
+        .finally(() => {
+          if (!cancelled) setGlobalSearching(false);
+        });
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [globalGuestQuery, state.reservations, state.folios]);
+
+  const filteredReservations = useMemo(() => {
+    const q = resSearchQuery.trim().toLowerCase();
+    if (!q) return state.reservations;
+    return state.reservations.filter((r) => {
+      const folio = state.folios.find((f) => f.id === r.folioId || f.reservationId === r.id);
+      const hay = `${r.bookingRef} ${r.guestName} ${r.guestPhone} ${r.roomNumber} ${r.idNumber} ${folio?.folioNumber || ''} ${r.corporateOrganizationName || ''}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [state.reservations, state.folios, resSearchQuery]);
+
+  const filteredFolios = useMemo(() => {
+    const q = folioSearchQuery.trim().toLowerCase();
+    return state.folios.filter((f) => {
+      if (folioViewFilter !== 'All' && f.status !== folioViewFilter) return false;
+      if (q) {
+        const res = state.reservations.find((r) => r.id === f.reservationId);
+        const hay = `${f.folioNumber} ${f.guestName} ${f.guestPhone} ${f.roomNumber} ${res?.bookingRef || ''} ${res?.idNumber || ''} ${f.corporateOrganizationName || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [state.folios, state.reservations, folioViewFilter, folioSearchQuery]);
+
+  const filteredRoomChanges = useMemo(() => {
+    const q = roomChangeSearch.trim().toLowerCase();
+    const list = state.roomChanges || [];
+    if (!q) return list;
+    return list.filter((rc) =>
+      `${rc.changeRef} ${rc.guestName} ${rc.folioNumber || ''} ${rc.bookingRef} ${rc.previousRoomNumber} ${rc.newRoomNumber} ${rc.reason} ${rc.staffName}`
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [state.roomChanges, roomChangeSearch]);
+
+  const eligibleTransferRooms = useMemo(() => {
+    if (!roomChangeTarget) return [];
+    return state.rooms.filter(
+      (r) =>
+        r.id !== roomChangeTarget.roomId &&
+        (r.status === 'Available' || r.status === 'Inspected')
+    );
+  }, [state.rooms, roomChangeTarget]);
+
   const filteredRooms = useMemo(() => {
     return state.rooms.filter((r) => {
       if (statusFilter !== 'All' && r.status !== statusFilter) return false;
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         const res = state.reservations.find((x) => x.id === r.activeReservationId);
+        const folio = state.folios.find((f) => f.id === r.activeFolioId);
         const matchRoom = r.roomNumber.toLowerCase().includes(q) || r.roomType.toLowerCase().includes(q);
-        const matchGuest = res?.guestName.toLowerCase().includes(q);
+        const matchGuest =
+          res?.guestName.toLowerCase().includes(q) ||
+          res?.guestPhone.toLowerCase().includes(q) ||
+          res?.bookingRef.toLowerCase().includes(q) ||
+          folio?.folioNumber.toLowerCase().includes(q);
         if (!matchRoom && !matchGuest) return false;
       }
       return true;
     });
-  }, [state.rooms, state.reservations, statusFilter, searchQuery]);
+  }, [state.rooms, state.reservations, state.folios, statusFilter, searchQuery]);
 
   const notify = (type: 'ok' | 'err', text: string) => {
     setFeedback({ type, text });
@@ -307,7 +417,7 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
       setCheckInTerminalSel(createDefaultTerminalSelection(state, 'Front Desk'));
       notify(
         'ok',
-        isReceptionist
+        hideRfidUi
           ? `Checked in ${checkInTarget.guestName} to Room ${checkInTarget.roomNumber}. Guest folio opened.`
           : `Checked in ${checkInTarget.guestName} to Room ${checkInTarget.roomNumber}. RFID ${res.rfidCard?.cardUid} activated.`
       );
@@ -458,7 +568,7 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
       setCheckoutTerminalSel(createDefaultTerminalSelection(state, 'Front Desk'));
       notify(
         'ok',
-        isReceptionist
+        hideRfidUi
           ? `Checkout complete for Room ${activeFolio.roomNumber}. Folio closed${
               transferToCityLedger ? ' & transferred to City Ledger' : ''
             }, room set to Awaiting Cleaning.`
@@ -508,7 +618,7 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
       notify(
         'ok',
         res.processedCount > 0
-          ? isReceptionist
+          ? hideRfidUi
             ? `2:00 PM WAT Automated Checkout executed: ${res.processedCount} stay(s) checked out, rooms routed to Housekeeping.`
             : `2:00 PM WAT Automated Checkout executed: ${res.processedCount} stay(s) checked out, RFID cards expired, rooms routed to Housekeeping.`
           : '2:00 PM WAT Automated Checkout verified: no overdue stays eligible for auto-checkout.'
@@ -537,12 +647,50 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
         'ok',
         result.pendingApproval
           ? `Extension ${result.extension.extensionRef} (+${extendDays}d) queued for GM/Admin approval. Cutoff remains governed by branch policy.`
-          : isReceptionist
+          : hideRfidUi
             ? `Extended ${res.bookingRef} by +${extendDays} day(s). New checkout: ${result.reservation.checkOutDate} 2:00 PM WAT. Guest folio updated.`
             : `Extended ${res.bookingRef} by +${extendDays} day(s). New checkout: ${result.reservation.checkOutDate} 2:00 PM WAT. RFID keycard & folio updated.`
       );
     } catch (err) {
       notify('err', err instanceof Error ? err.message : 'Unable to extend guest stay.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openRoomChangeModal = (res: Reservation) => {
+    const firstEligible = state.rooms.find(
+      (r) => r.id !== res.roomId && (r.status === 'Available' || r.status === 'Inspected')
+    );
+    setRoomChangeTarget(res);
+    setRoomChangeNewRoomId(firstEligible?.id || '');
+    setRoomChangeReason('');
+  };
+
+  const handleConfirmRoomChange = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!roomChangeTarget || !roomChangeNewRoomId) return;
+    if (roomChangeReason.trim().length < 4) {
+      notify('err', 'Please provide a clear reason (at least 4 characters) for the room change.');
+      return;
+    }
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const result = await api.changeGuestRoom(roomChangeTarget.id, {
+        newRoomId: roomChangeNewRoomId,
+        reason: roomChangeReason.trim(),
+      });
+      await onRefresh();
+      setRoomChangeTarget(null);
+      setRoomChangeNewRoomId('');
+      setRoomChangeReason('');
+      notify(
+        'ok',
+        `Room change ${result.roomChange.changeRef} recorded: ${result.roomChange.guestName} moved from Room ${result.roomChange.previousRoomNumber} to Room ${result.roomChange.newRoomNumber}.`
+      );
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Unable to complete room change.');
     } finally {
       setBusy(false);
     }
@@ -621,6 +769,19 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
         { label: 'Phone', value: activeFolio.guestPhone || '—' },
         { label: 'Email', value: activeFolio.guestEmail || '—' },
         { label: 'Opened At', value: formatLagosDateTime(activeFolio.openedAt) },
+        ...(activeFolioRoomChanges.length > 0
+          ? [
+              {
+                label: 'Room Transfer History',
+                value: activeFolioRoomChanges
+                  .map(
+                    (rc) =>
+                      `Rm ${rc.previousRoomNumber} → Rm ${rc.newRoomNumber} (${formatLagosDateTime(rc.createdAt)} by ${rc.staffName})`
+                  )
+                  .join('; '),
+              },
+            ]
+          : []),
         ...(activeFolio.corporateOrganizationName
           ? [
               {
@@ -711,6 +872,10 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
             },
             { id: 'reservations', label: 'Reservations & Extensions' },
             { id: 'folios', label: 'Guest Folios' },
+            {
+              id: 'room_changes',
+              label: `Room Changes (${(state.roomChanges || []).length})`,
+            },
             { id: 'corporate', label: 'Corporate Accounts' },
             ...(user.role === 'Super Administrator' ||
             user.role === 'Administrator' ||
@@ -766,14 +931,122 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
         </div>
       </div>
 
-      {/* 2:00 PM Automated Checkout & RFID Expiration Rule Banner */}
+      {/* Enhanced Global Guest & Folio Search Bar (Current + Historical Stays) */}
+      <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="relative flex-1 min-w-[260px]">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={globalGuestQuery}
+              onChange={(e) => setGlobalGuestQuery(e.target.value)}
+              placeholder="Enhanced Guest Lookup (current & historical): Folio #, Guest Name, Guest ID, Phone #, or Booking Ref..."
+              className="w-full h-9 pl-9 pr-8 border border-slate-300 rounded-md text-xs focus:outline-none focus:border-[#0B192C]"
+            />
+            {globalGuestQuery && (
+              <button
+                type="button"
+                onClick={() => {
+                  setGlobalGuestQuery('');
+                  setGlobalGuestResults([]);
+                }}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                aria-label="Clear guest search"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+          <span className="text-[11px] font-mono text-slate-500">
+            {globalGuestQuery.trim()
+              ? globalSearching
+                ? 'Searching current & historical stays...'
+                : `${globalGuestResults.length} guest stay match(es)`
+              : 'Matches partial & exact Folio #, Name, ID #, Phone & Ref'}
+          </span>
+        </div>
+
+        {globalGuestQuery.trim() && (
+          <div className="border border-slate-200 rounded-md overflow-hidden">
+            {globalGuestResults.length === 0 && !globalSearching ? (
+              <p className="text-xs text-slate-500 py-4 text-center">
+                No current or historical guest stays match "{globalGuestQuery.trim()}".
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
+                {globalGuestResults.map((g) => {
+                  const resObj = state.reservations.find((r) => r.id === g.reservationId);
+                  return (
+                    <div
+                      key={g.reservationId}
+                      className="px-4 py-2.5 flex flex-col lg:flex-row lg:items-center justify-between gap-2 text-xs hover:bg-slate-50"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-[#0B192C]">{g.guestName}</span>
+                          <span className="font-mono font-bold text-[#0B192C]">
+                            {g.folioNumber || 'No Folio'}
+                          </span>
+                          <span className="font-mono text-slate-600">Rm {g.roomNumber}</span>
+                          <span className="font-mono text-slate-500">{g.bookingRef}</span>
+                          <span
+                            className={`font-semibold ${
+                              g.status === 'Checked In'
+                                ? 'text-emerald-700'
+                                : g.status === 'Confirmed'
+                                  ? 'text-sky-700'
+                                  : g.status === 'Cancelled'
+                                    ? 'text-rose-700'
+                                    : 'text-slate-600'
+                            }`}
+                          >
+                            {g.status}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 font-mono">
+                          Phone: {g.guestPhone || '—'} · ID ({g.guestIdType}): {g.guestIdMasked} · Stay:{' '}
+                          {g.checkInDate} → {g.checkOutDate} · Bal: {formatNgn(g.balanceNgn)}
+                          {g.roomChangeCount > 0 ? ` · ${g.roomChangeCount} room change(s)` : ''}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {g.folioId && (
+                          <button
+                            type="button"
+                            onClick={() => setActiveFolioId(g.folioId)}
+                            className="px-2.5 py-1 bg-[#0B192C] text-white rounded text-[11px] font-semibold cursor-pointer"
+                          >
+                            Open Folio
+                          </button>
+                        )}
+                        {resObj && (resObj.status === 'Checked In' || resObj.status === 'Confirmed') && (
+                          <button
+                            type="button"
+                            onClick={() => openRoomChangeModal(resObj)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 border border-slate-300 text-[#0B192C] rounded text-[11px] font-semibold hover:bg-slate-100 cursor-pointer"
+                          >
+                            <ArrowRightLeft className="w-3 h-3" />
+                            Change Room
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* 2:00 PM Automated Checkout Policy Banner */}
       <div className="bg-white border border-slate-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-2 text-[#0B192C]">
           <Clock className="w-4 h-4 text-[#C59B43] shrink-0" />
           <span>
             <strong>Standard 2:00 PM WAT Checkout Rule:</strong> Departures automatically close at{' '}
             <span className="font-mono font-semibold">14:00 WAT</span>
-            {!isReceptionist ? ', expire un-extended RFID keycards,' : ''} and mark rooms{' '}
+            {!hideRfidUi ? ', expire un-extended RFID keycards,' : ''} and mark rooms{' '}
             <span className="font-semibold">Awaiting Cleaning</span>. Due today:{' '}
             <span className="font-mono font-bold">
               {state.reservations.filter((r) => r.status === 'Checked In' && r.checkOutDate <= today).length}
@@ -903,7 +1176,7 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                             {roomPendingCount} incoming room charge(s) awaiting Front Desk receipt
                           </p>
                         )}
-                        {!isReceptionist && rfid && (
+                        {!hideRfidUi && rfid && (
                           <p className="text-slate-600 flex items-center gap-1 font-mono">
                             <KeyRound className="w-3 h-3 text-[#A8802B]" />
                             RFID: {rfid.cardUid}
@@ -916,28 +1189,40 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                   </div>
 
                   <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                    {room.activeFolioId ? (
-                      <button
-                        type="button"
-                        onClick={() => setActiveFolioId(room.activeFolioId)}
-                        className="px-3 py-1.5 bg-[#0B192C] text-white text-xs font-semibold rounded hover:bg-[#132844] cursor-pointer"
-                      >
-                        Folio &amp; Check-Out
-                      </button>
-                    ) : room.status === 'Reserved' && res ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCheckInTarget(res);
-                          setCheckInIdNumber(res.idNumber || '');
-                        }}
-                        className="px-3 py-1.5 bg-[#C59B43] text-[#0B192C] text-xs font-semibold rounded hover:bg-[#A8802B] cursor-pointer"
-                      >
-                        Check In Guest
-                      </button>
-                    ) : (
-                      <span className="text-xs text-slate-400">Ready for assignment</span>
-                    )}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {room.activeFolioId ? (
+                        <button
+                          type="button"
+                          onClick={() => setActiveFolioId(room.activeFolioId)}
+                          className="px-3 py-1.5 bg-[#0B192C] text-white text-xs font-semibold rounded hover:bg-[#132844] cursor-pointer"
+                        >
+                          Folio &amp; Check-Out
+                        </button>
+                      ) : room.status === 'Reserved' && res ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCheckInTarget(res);
+                            setCheckInIdNumber(res.idNumber || '');
+                          }}
+                          className="px-3 py-1.5 bg-[#C59B43] text-[#0B192C] text-xs font-semibold rounded hover:bg-[#A8802B] cursor-pointer"
+                        >
+                          Check In Guest
+                        </button>
+                      ) : (
+                        <span className="text-xs text-slate-400">Ready for assignment</span>
+                      )}
+                      {res && (res.status === 'Checked In' || res.status === 'Confirmed') && (
+                        <button
+                          type="button"
+                          onClick={() => openRoomChangeModal(res)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-slate-300 text-[#0B192C] text-xs font-medium rounded hover:bg-slate-50 cursor-pointer"
+                        >
+                          <ArrowRightLeft className="w-3 h-3" />
+                          Change Room
+                        </button>
+                      )}
+                    </div>
 
                     {room.status !== 'Occupied' && user.role !== 'Receptionist' && (
                       <select
@@ -1167,9 +1452,19 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
         <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-semibold text-[#0B192C]">
-              Reservations &amp; Arrivals ({state.reservations.length})
+              Reservations &amp; Arrivals ({filteredReservations.length})
             </h3>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={resSearchQuery}
+                  onChange={(e) => setResSearchQuery(e.target.value)}
+                  placeholder="Filter guest, folio #, ref, phone, ID..."
+                  className="h-8 pl-8 pr-2.5 border border-slate-300 rounded text-xs w-56"
+                />
+              </div>
               <button
                 type="button"
                 onClick={() =>
@@ -1178,7 +1473,7 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                     title: 'Reservations & Arrivals Register',
                     docRef: `RES-${today}`,
                     issuedBy: user.name,
-                    meta: [{ label: 'Total Records', value: String(state.reservations.length) }],
+                    meta: [{ label: 'Total Records', value: String(filteredReservations.length) }],
                     columns: [
                       { header: 'Booking Ref' },
                       { header: 'Guest' },
@@ -1188,7 +1483,7 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                       { header: 'Deposit (₦)', align: 'right' },
                       { header: 'Status' },
                     ],
-                    rows: state.reservations.map((r) => [
+                    rows: filteredReservations.map((r) => [
                       r.bookingRef,
                       r.guestName,
                       `Rm ${r.roomNumber}`,
@@ -1223,7 +1518,7 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                       { header: 'Deposit (NGN)', value: (r) => r.depositNgn },
                       { header: 'Status', value: (r) => r.status },
                     ],
-                    state.reservations
+                    filteredReservations
                   )
                 }
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 rounded text-xs font-semibold text-[#0B192C] hover:bg-slate-50 cursor-pointer"
@@ -1249,7 +1544,7 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {state.reservations.map((res) => {
+                {filteredReservations.map((res) => {
                   const open = expandedResId === res.id;
                   const isExtending = extendTargetId === res.id;
                   const canExtend = res.status === 'Checked In' || res.status === 'Confirmed';
@@ -1327,18 +1622,28 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                             </>
                           )}
                           {canExtend && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setExtendTargetId(isExtending ? null : res.id);
-                                setExtendDays(1);
-                                setExtendReason('');
-                              }}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#C59B43] text-[#0B192C] bg-[#F6EEDB]/60 rounded text-xs font-medium cursor-pointer"
-                            >
-                              <CalendarPlus className="w-3 h-3" />
-                              Extend Stay
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openRoomChangeModal(res)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 border border-slate-300 text-[#0B192C] bg-white rounded text-xs font-medium hover:bg-slate-50 cursor-pointer"
+                              >
+                                <ArrowRightLeft className="w-3 h-3" />
+                                Change Room
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setExtendTargetId(isExtending ? null : res.id);
+                                  setExtendDays(1);
+                                  setExtendReason('');
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#C59B43] text-[#0B192C] bg-[#F6EEDB]/60 rounded text-xs font-medium cursor-pointer"
+                              >
+                                <CalendarPlus className="w-3 h-3" />
+                                Extend Stay
+                              </button>
+                            </>
                           )}
                           {res.folioId && (
                             <button
@@ -1414,7 +1719,7 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                               </div>
                               <div>
                                 <p className="font-semibold text-[#0B192C] mb-1">
-                                  {isReceptionist ? '2:00 PM Scheduled Checkout' : '2:00 PM Checkout & RFID Control'}
+                                  {hideRfidUi ? '2:00 PM Scheduled Checkout' : '2:00 PM Checkout & RFID Control'}
                                 </p>
                                 <p className="text-slate-600 font-mono">
                                   Scheduled Cutoff: {res.scheduledCheckOutAt ? formatLagosDateTime(res.scheduledCheckOutAt) : `${res.checkOutDate} 14:00 WAT`}
@@ -1430,17 +1735,25 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                               </div>
                               <div>
                                 <p className="font-semibold text-[#0B192C] mb-1">
-                                  Stay Extension History ({res.extensions?.length || 0})
+                                  Stay Extension &amp; Room Change History
                                 </p>
-                                {!res.extensions || res.extensions.length === 0 ? (
-                                  <p className="text-slate-500">No extensions logged.</p>
+                                {(!res.extensions || res.extensions.length === 0) &&
+                                !(state.roomChanges || []).some((rc) => rc.reservationId === res.id) ? (
+                                  <p className="text-slate-500">No extensions or room transfers logged.</p>
                                 ) : (
                                   <div className="space-y-1">
-                                    {res.extensions.map((ext) => (
+                                    {(res.extensions || []).map((ext) => (
                                       <p key={ext.id} className="font-mono text-[11px] text-slate-700">
                                         {ext.extensionRef}: +{ext.additionalDays}d → {ext.newCheckOutDate} · {ext.status} ({ext.requestedByName})
                                       </p>
                                     ))}
+                                    {(state.roomChanges || [])
+                                      .filter((rc) => rc.reservationId === res.id)
+                                      .map((rc) => (
+                                        <p key={rc.id} className="font-mono text-[11px] text-[#0B192C]">
+                                          {rc.changeRef}: Rm {rc.previousRoomNumber} → Rm {rc.newRoomNumber} · {formatLagosDateTime(rc.createdAt)} ({rc.staffName}) — {rc.reason}
+                                        </p>
+                                      ))}
                                   </div>
                                 )}
                               </div>
@@ -1463,13 +1776,23 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
           <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-semibold text-[#0B192C]">
-                Guest Folios ({state.folios.filter((f) => folioViewFilter === 'All' || f.status === folioViewFilter).length})
+                Guest Folios ({filteredFolios.length})
               </h3>
               <p className="text-[11px] text-slate-500">
                 Expand any folio row to inspect itemized charges and receipts. Closed folios remain strictly read-only.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={folioSearchQuery}
+                  onChange={(e) => setFolioSearchQuery(e.target.value)}
+                  placeholder="Search folio #, guest, phone, ID..."
+                  className="h-8 pl-8 pr-2.5 border border-slate-300 rounded text-xs w-52"
+                />
+              </div>
               <div className="flex items-center gap-1 bg-slate-100 p-1 rounded text-xs">
                 {(['All', 'Open', 'Closed'] as const).map((st) => (
                   <button
@@ -1501,7 +1824,7 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                       { header: 'Balance (NGN)', value: (f) => f.balanceNgn },
                       { header: 'Status', value: (f) => f.status },
                     ],
-                    state.folios
+                    filteredFolios
                   )
                 }
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 rounded text-xs font-semibold text-[#0B192C] hover:bg-slate-50 cursor-pointer"
@@ -1527,9 +1850,7 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {state.folios
-                  .filter((f) => folioViewFilter === 'All' || f.status === folioViewFilter)
-                  .map((f) => {
+                {filteredFolios.map((f) => {
                     const isOpenRow = expandedFolioId === f.id;
                     const rowEntries = state.folioEntries.filter((e) => e.folioId === f.id);
                     return (
@@ -1630,6 +1951,151 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                       </React.Fragment>
                     );
                   })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* ROOM CHANGE RECORDS (FRONT DESK AUDITABLE HISTORY) */}
+      {subTab === 'room_changes' && (
+        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-[#0B192C]">
+                Front Desk Room Change &amp; Transfer Records ({filteredRoomChanges.length})
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                Immutable audit history of all guest room transfers. Previous room assignments are never overwritten.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={roomChangeSearch}
+                  onChange={(e) => setRoomChangeSearch(e.target.value)}
+                  placeholder="Search guest, folio #, room, staff..."
+                  className="h-8 pl-8 pr-2.5 border border-slate-300 rounded text-xs w-56"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  printDocument({
+                    format: 'invoice',
+                    title: 'Front Desk Room Change Records',
+                    docRef: `RMC-${today}`,
+                    issuedBy: user.name,
+                    meta: [{ label: 'Total Room Transfers', value: String(filteredRoomChanges.length) }],
+                    columns: [
+                      { header: 'Record Ref' },
+                      { header: 'Guest Name' },
+                      { header: 'Folio #' },
+                      { header: 'Previous Room' },
+                      { header: 'New Room' },
+                      { header: 'Transfer Date/Time (WAT)' },
+                      { header: 'Reason' },
+                      { header: 'Processed By' },
+                    ],
+                    rows: filteredRoomChanges.map((rc) => [
+                      rc.changeRef,
+                      rc.guestName,
+                      rc.folioNumber || '—',
+                      `Rm ${rc.previousRoomNumber}`,
+                      `Rm ${rc.newRoomNumber}`,
+                      formatLagosDateTime(rc.createdAt),
+                      rc.reason,
+                      rc.staffName,
+                    ]),
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 rounded text-xs font-semibold text-[#0B192C] hover:bg-slate-50 cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                Print / PDF
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  exportToExcel(
+                    `gladmann_room_changes_${today}`,
+                    'Room Changes',
+                    [
+                      { header: 'Record Ref', value: (rc) => rc.changeRef },
+                      { header: 'Guest Name', value: (rc) => rc.guestName },
+                      { header: 'Folio Number', value: (rc) => rc.folioNumber || '—' },
+                      { header: 'Booking Ref', value: (rc) => rc.bookingRef },
+                      { header: 'Previous Room', value: (rc) => rc.previousRoomNumber },
+                      { header: 'New Room', value: (rc) => rc.newRoomNumber },
+                      { header: 'Transfer Timestamp (WAT)', value: (rc) => formatLagosDateTime(rc.createdAt) },
+                      { header: 'Reason', value: (rc) => rc.reason },
+                      { header: 'Staff Member', value: (rc) => `${rc.staffName} (${rc.staffRole})` },
+                    ],
+                    filteredRoomChanges
+                  )
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 rounded text-xs font-semibold text-[#0B192C] hover:bg-slate-50 cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+                Export Excel
+              </button>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="bg-[#F8F9FA] border-b border-slate-200 text-left text-slate-600">
+                  <th className="py-3 px-4 font-semibold">Record Ref</th>
+                  <th className="py-3 px-4 font-semibold">Guest &amp; Folio</th>
+                  <th className="py-3 px-4 font-semibold">Previous Room</th>
+                  <th className="py-3 px-4 font-semibold">New Room</th>
+                  <th className="py-3 px-4 font-semibold">Transfer Date/Time (WAT)</th>
+                  <th className="py-3 px-4 font-semibold">Reason</th>
+                  <th className="py-3 px-4 font-semibold">Processed By</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filteredRoomChanges.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-8 text-center text-slate-500">
+                      No room transfer records match your filter.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredRoomChanges.map((rc) => {
+                    const prevRoomType = state.rooms.find((r) => r.id === rc.previousRoomId)?.roomType;
+                    const nextRoomType = state.rooms.find((r) => r.id === rc.newRoomId)?.roomType;
+                    return (
+                      <tr key={rc.id} className="hover:bg-slate-50">
+                        <td className="py-3 px-4 font-mono font-semibold text-[#0B192C]">
+                          {rc.changeRef}
+                        </td>
+                        <td className="py-3 px-4">
+                          <span className="font-semibold text-[#0B192C] block">{rc.guestName}</span>
+                          <span className="font-mono text-[11px] text-slate-500">
+                            {rc.folioNumber || 'No Folio'} · {rc.bookingRef}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 font-mono text-slate-600">
+                          Rm {rc.previousRoomNumber}{prevRoomType ? ` (${prevRoomType})` : ''}
+                        </td>
+                        <td className="py-3 px-4 font-mono font-semibold text-emerald-800">
+                          Rm {rc.newRoomNumber}{nextRoomType ? ` (${nextRoomType})` : ''}
+                        </td>
+                        <td className="py-3 px-4 font-mono text-slate-600">
+                          {formatLagosDateTime(rc.createdAt)}
+                        </td>
+                        <td className="py-3 px-4 text-slate-700">{rc.reason}</td>
+                        <td className="py-3 px-4 text-slate-700">
+                          <span className="font-medium block">{rc.staffName}</span>
+                          <span className="text-[11px] text-slate-500">{rc.staffRole}</span>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
             </table>
           </div>
@@ -1979,7 +2445,7 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                   checked={resForm.immediateCheckIn}
                   onChange={(e) => setResForm({ ...resForm, immediateCheckIn: e.target.checked })}
                 />
-                {isReceptionist
+                {hideRfidUi
                   ? 'Immediate Check-In (Opens Guest Folio right away)'
                   : 'Immediate Check-In (Opens Guest Folio & Issues RFID Keycard right away)'}
               </label>
@@ -2101,9 +2567,101 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                 >
                   {busy
                     ? 'Checking In...'
-                    : isReceptionist
+                    : hideRfidUi
                       ? 'Confirm Check-In'
                       : 'Confirm Check-In & Issue RFID'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ROOM CHANGE / TRANSFER MODAL */}
+      {roomChangeTarget && (
+        <div className="fixed inset-0 z-50 bg-[#07111E]/70 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-lg max-w-md w-full p-6 shadow-xl">
+            <div className="flex items-center justify-between pb-3 mb-4 border-b border-slate-200">
+              <div>
+                <p className="text-xs font-mono text-slate-500">{roomChangeTarget.bookingRef}</p>
+                <h3 className="text-lg font-bold text-[#0B192C]">
+                  Room Transfer — {roomChangeTarget.guestName}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRoomChangeTarget(null)}
+                className="p-1 text-slate-500 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmRoomChange} className="space-y-4 text-xs">
+              <div className="p-3 bg-[#F8F9FA] border border-slate-200 rounded">
+                <p className="text-slate-600">
+                  Current Room:{' '}
+                  <strong className="font-mono text-[#0B192C]">
+                    Room {roomChangeTarget.roomNumber} (
+                    {state.rooms.find((r) => r.id === roomChangeTarget.roomId)?.roomType ||
+                      state.categories.find((c) => c.id === roomChangeTarget.categoryId)?.name ||
+                      'Room'}
+                    )
+                  </strong>
+                </p>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Previous assignment will remain permanently recorded in Room Change Records and Guest Folio history.
+                </p>
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Select New Room</label>
+                {eligibleTransferRooms.length === 0 ? (
+                  <p className="text-rose-700 font-medium py-2">
+                    No Available or Inspected rooms are currently ready for transfer.
+                  </p>
+                ) : (
+                  <select
+                    required
+                    value={roomChangeNewRoomId}
+                    onChange={(e) => setRoomChangeNewRoomId(e.target.value)}
+                    className="w-full h-10 px-2.5 border border-slate-300 rounded bg-white"
+                  >
+                    {eligibleTransferRooms.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        Room {r.roomNumber} · Floor {r.floor} · {r.roomType} ({formatNgn(r.rateNgn)}/n) [{r.status}]
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Reason for Room Change (Mandatory)</label>
+                <textarea
+                  required
+                  rows={3}
+                  value={roomChangeReason}
+                  onChange={(e) => setRoomChangeReason(e.target.value)}
+                  placeholder="e.g., Guest requested quieter upper-floor room / AC maintenance check"
+                  className="w-full p-2.5 border border-slate-300 rounded resize-y"
+                />
+              </div>
+
+              <div className="pt-3 border-t border-slate-200 flex justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => setRoomChangeTarget(null)}
+                  className="px-4 py-2 text-slate-600 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy || eligibleTransferRooms.length === 0}
+                  className="px-5 py-2 bg-[#0B192C] text-white font-semibold rounded hover:bg-[#132844] disabled:opacity-50 cursor-pointer"
+                >
+                  {busy ? 'Transferring...' : 'Confirm Room Change'}
                 </button>
               </div>
             </form>
@@ -2126,6 +2684,19 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                {activeFolio.status === 'Open' &&
+                  activeFolioReservation &&
+                  (activeFolioReservation.status === 'Checked In' ||
+                    activeFolioReservation.status === 'Confirmed') && (
+                    <button
+                      type="button"
+                      onClick={() => openRoomChangeModal(activeFolioReservation)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 border border-slate-300 rounded text-xs font-semibold text-[#0B192C] hover:bg-slate-50 cursor-pointer"
+                    >
+                      <ArrowRightLeft className="w-3.5 h-3.5 text-[#A8802B]" />
+                      Change Room
+                    </button>
+                  )}
                 <button
                   type="button"
                   onClick={() => handlePrintFolio('docket')}
@@ -2236,6 +2807,31 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                 </p>
               </div>
             </div>
+
+            {/* Historical Room Assignments / Transfers on this Folio (Preserved Audit Trail) */}
+            {activeFolioRoomChanges.length > 0 && (
+              <div className="mb-4 p-3.5 bg-[#F8F9FA] border border-slate-200 rounded-md text-xs space-y-1.5">
+                <p className="font-semibold text-[#0B192C] flex items-center gap-1.5">
+                  <ArrowRightLeft className="w-3.5 h-3.5 text-[#A8802B]" />
+                  Room Transfer History ({activeFolioRoomChanges.length}) — Previous Assignments Preserved
+                </p>
+                <div className="divide-y divide-slate-200">
+                  {activeFolioRoomChanges.map((rc) => (
+                    <div key={rc.id} className="py-1.5 flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        <strong className="font-mono">{rc.changeRef}</strong>: Room{' '}
+                        <span className="font-mono">Rm {rc.previousRoomNumber}</span> →{' '}
+                        <strong className="font-mono text-emerald-800">Rm {rc.newRoomNumber}</strong>{' '}
+                        <span className="text-slate-600">— {rc.reason}</span>
+                      </span>
+                      <span className="font-mono text-[11px] text-slate-500">
+                        {formatLagosDateTime(rc.createdAt)} · {rc.staffName}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Corporate Surcharge Policy, Editor & Audit Trail */}
             {(activeFolio.corporateAccountId ||
@@ -2689,7 +3285,7 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                         ? 'Resolve Pending Room Charges First'
                         : transferToCityLedger
                           ? 'Check Out & Post Balance to City Ledger'
-                          : isReceptionist
+                          : hideRfidUi
                             ? 'Settle & Close Folio'
                             : 'Settle, Close Folio & Revoke RFID'}
                   </button>
@@ -2699,7 +3295,7 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
               <div className="p-4 bg-emerald-50 border border-emerald-200 rounded flex items-center gap-2 text-xs text-emerald-900">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
                 <span>
-                  This folio was closed at {formatLagosDateTime(activeFolio.closedAt)}.{!isReceptionist ? ' RFID access revoked.' : ''}
+                  This folio was closed at {formatLagosDateTime(activeFolio.closedAt)}.{!hideRfidUi ? ' RFID access revoked.' : ''}
                 </span>
               </div>
             )}

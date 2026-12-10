@@ -4,6 +4,8 @@ import path from 'node:path';
 import type {
   BackupSnapshotRecord,
   Folio,
+  GoodsReceivedNote,
+  GoodsReceivedNoteLine,
   ManagementStateSnapshot,
   PublicHotelCatalog,
   RfidAccessLog,
@@ -29,6 +31,22 @@ const DB_FILE = path.join(DATA_DIR, 'gladmann-db.json');
 
 let memoryDb: HotelDatabase | null = null;
 let writeQueue: Promise<void> = Promise.resolve();
+
+export function generateNextGrnNumber(db: HotelDatabase): string {
+  if (!db.counters) (db as any).counters = {};
+  let maxSeq = Number(db.counters.grn || 1) - 1;
+  for (const grn of db.goodsReceivedNotes || []) {
+    const m = /^GRN-2611-(\d+)$/i.exec(grn.grnNumber || '');
+    if (m) maxSeq = Math.max(maxSeq, Number(m[1]));
+  }
+  for (const mv of db.inventoryMovements || []) {
+    const m = /^GRN-2611-(\d+)$/i.exec(mv.reference || '');
+    if (m) maxSeq = Math.max(maxSeq, Number(m[1]));
+  }
+  const nextSeq = maxSeq + 1;
+  db.counters.grn = nextSeq + 1;
+  return `GRN-2611-${String(nextSeq).padStart(2, '0')}`;
+}
 
 export function recordSecurityAudit(
   db: HotelDatabase,
@@ -365,6 +383,80 @@ function loadDb(): HotelDatabase {
           }
         }
 
+        if (!Array.isArray(parsed.roomChanges)) {
+          parsed.roomChanges = [];
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.goodsReceivedNotes)) {
+          parsed.goodsReceivedNotes = [];
+          mutated = true;
+        }
+        // Backfill legacy Restock movements into first-class immutable GRN records once
+        if (parsed.goodsReceivedNotes.length === 0 && Array.isArray(parsed.inventoryMovements)) {
+          const restockGroups = new Map<string, typeof parsed.inventoryMovements>();
+          for (const mv of parsed.inventoryMovements) {
+            if (mv.movementType === 'Restock' && mv.reference) {
+              const list = restockGroups.get(mv.reference) || [];
+              list.push(mv);
+              restockGroups.set(mv.reference, list);
+            }
+          }
+          if (restockGroups.size > 0) {
+            for (const [ref, mvs] of restockGroups.entries()) {
+              const first = mvs[0];
+              const items: GoodsReceivedNoteLine[] = mvs.map((mv) => {
+                const inv = parsed.inventoryItems?.find((i) => i.id === mv.itemId);
+                const qty = Math.abs(mv.quantityDelta);
+                const unitCost = mv.unitCostNgn ?? inv?.unitCostNgn ?? 0;
+                return {
+                  itemId: mv.itemId,
+                  sku: inv?.sku || mv.itemId,
+                  itemName: mv.itemName,
+                  department: mv.department,
+                  unit: inv?.unit || 'units',
+                  quantity: qty,
+                  unitCostNgn: unitCost,
+                  lineTotalNgn: qty * unitCost,
+                  previousStoreStock: mv.previousStock,
+                  newStoreStock: mv.newStock,
+                };
+              });
+              const totalUnits = items.reduce((s, l) => s + l.quantity, 0);
+              const totalValueNgn = items.reduce((s, l) => s + l.lineTotalNgn, 0);
+              parsed.goodsReceivedNotes.push({
+                id: `grn_legacy_${ref.replace(/[^a-zA-Z0-9]/g, '_')}`,
+                grnNumber: ref,
+                branchId: first.branchId || 'br_vi',
+                source: 'Direct Receipt',
+                supplierName: first.supplierName || 'Approved Vendor',
+                receivedDate: (first.createdAt || '').slice(0, 10),
+                notes: first.notes || '',
+                items,
+                totalUnits,
+                totalValueNgn,
+                status: 'Issued',
+                createdByStaffId: first.staffId || 'staff_inv',
+                createdByName: first.staffName,
+                createdAt: first.createdAt,
+                voidRequest: null,
+                voidResolution: null,
+                auditTrail: [
+                  {
+                    id: `grna_${ref}`,
+                    action: 'Issued',
+                    actorStaffId: first.staffId || 'staff_inv',
+                    actorName: first.staffName,
+                    actorRole: 'Inventory',
+                    note: `GRN ${ref} issued for ${totalUnits} unit(s).`,
+                    createdAt: first.createdAt,
+                  },
+                ],
+              });
+            }
+            parsed.goodsReceivedNotes.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+            mutated = true;
+          }
+        }
         if (!Array.isArray(parsed.pendingFolioCharges)) {
           parsed.pendingFolioCharges = fresh.pendingFolioCharges;
           mutated = true;
@@ -405,6 +497,20 @@ function loadDb(): HotelDatabase {
               (parsed.counters as Record<string, number>)[key] = Number(fresh.counters[key] ?? 1);
               mutated = true;
             }
+          }
+          // Guarantee sequential GRN counter stays strictly above any existing GRN number
+          let maxGrn = Number(parsed.counters.grn || 1) - 1;
+          for (const grn of parsed.goodsReceivedNotes || []) {
+            const m = /^GRN-2611-(\d+)$/i.exec(grn.grnNumber || '');
+            if (m) maxGrn = Math.max(maxGrn, Number(m[1]));
+          }
+          for (const mv of parsed.inventoryMovements || []) {
+            const m = /^GRN-2611-(\d+)$/i.exec(mv.reference || '');
+            if (m) maxGrn = Math.max(maxGrn, Number(m[1]));
+          }
+          if ((parsed.counters.grn || 1) <= maxGrn) {
+            parsed.counters.grn = maxGrn + 1;
+            mutated = true;
           }
         }
 
@@ -826,6 +932,7 @@ export function getManagementSnapshot(viewer?: StaffUser): ManagementStateSnapsh
     categories: db.categories,
     rooms: inBranch(db.rooms),
     reservations: inBranch(db.reservations).map(canSeeMaskedReservation),
+    roomChanges: inBranch(db.roomChanges || []),
     folios: inBranch(db.folios),
     folioEntries: inBranch(db.folioEntries),
     pendingFolioCharges: inBranch(db.pendingFolioCharges || []),
@@ -843,6 +950,7 @@ export function getManagementSnapshot(viewer?: StaffUser): ManagementStateSnapsh
     marketLists: inBranch(db.marketLists || []),
     purchaseCommitments: inBranch(db.purchaseCommitments),
     purchaseRequests: inBranch(db.purchaseRequests || []),
+    goodsReceivedNotes: inBranch(db.goodsReceivedNotes || []),
     inventoryMovements: inBranch(db.inventoryMovements),
     ledgerTransactions: inBranch(db.ledgerTransactions),
     expenses: inBranch(db.expenses),
@@ -899,6 +1007,7 @@ export function getManagementSnapshot(viewer?: StaffUser): ManagementStateSnapsh
       marketLists: [],
       purchaseCommitments: [],
       purchaseRequests: [],
+      goodsReceivedNotes: [],
       inventoryMovements: [],
       recipeCostings: [],
       rfidCards: [],
@@ -940,6 +1049,7 @@ export function getManagementSnapshot(viewer?: StaffUser): ManagementStateSnapsh
           ? branchFiltered.rooms.filter((r) => r.status === 'Occupied' && Boolean(r.activeFolioId))
           : [],
     reservations: isFrontDeskSup || isFinanceSup ? branchFiltered.reservations : [],
+    roomChanges: isFrontDeskSup || isFinanceSup ? branchFiltered.roomChanges : [],
     folios:
       isFrontDeskSup || isFinanceSup
         ? branchFiltered.folios
@@ -973,6 +1083,8 @@ export function getManagementSnapshot(viewer?: StaffUser): ManagementStateSnapsh
       scope.canAccessCentralStoreAll || isFinanceSup
         ? branchFiltered.purchaseRequests
         : branchFiltered.purchaseRequests.filter((pr) => hasInvDept(pr.department)),
+    goodsReceivedNotes:
+      scope.canAccessCentralStoreAll || isFinanceSup ? branchFiltered.goodsReceivedNotes : [],
     inventoryMovements: isFinanceSup
       ? branchFiltered.inventoryMovements
       : branchFiltered.inventoryMovements.filter((mv) => hasInvDept(mv.department)),
@@ -1005,8 +1117,9 @@ export function getManagementSnapshot(viewer?: StaffUser): ManagementStateSnapsh
       ? branchFiltered.voidRequests
       : branchFiltered.voidRequests.filter((vr) => hasDept(vr.department)),
     recipeCostings: isPosSup ? branchFiltered.recipeCostings : [],
-    rfidCards: isFrontDeskSup ? branchFiltered.rfidCards : [],
-    rfidAccessLogs: isFrontDeskSup ? branchFiltered.rfidAccessLogs : [],
+    // RFID Keycard Control is strictly removed from Front Desk Supervisor dashboard
+    rfidCards: [],
+    rfidAccessLogs: [],
     activityLogs: isFinanceSup
       ? branchFiltered.activityLogs
       : branchFiltered.activityLogs.filter((al) => hasDept(al.department)),

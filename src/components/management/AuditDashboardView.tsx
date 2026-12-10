@@ -20,6 +20,7 @@ import {
 import type {
   AuditFinding,
   DepartmentName,
+  GoodsReceivedNote,
   ManagementStateSnapshot,
   ShiftReport,
   StaffUser,
@@ -84,10 +85,14 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
   onRefresh,
 }) => {
   const shiftToday = getLagosShiftDate();
-  const [auditSection, setAuditSection] = useState<'overview' | 'shift_summaries' | 'damaged_stock'>('overview');
+  const [auditSection, setAuditSection] = useState<
+    'overview' | 'shift_summaries' | 'damaged_stock' | 'grn_voids'
+  >('overview');
   const [expandedFindingId, setExpandedFindingId] = useState<string | null>(null);
   const [expandedLedgerId, setExpandedLedgerId] = useState<string | null>(null);
   const [expandedShiftId, setExpandedShiftId] = useState<string | null>(null);
+  const [expandedGrnId, setExpandedGrnId] = useState<string | null>(null);
+  const [grnVoidComments, setGrnVoidComments] = useState<Record<string, string>>({});
   const [shiftDateFilter, setShiftDateFilter] = useState<string>('');
   const [departmentFilter, setDepartmentFilter] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -116,6 +121,20 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
   const pendingDamagedCount = (state.damagedStockReports || []).filter(
     (r) => r.status === 'Pending Audit Approval'
   ).length;
+
+  const allGrns = useMemo(
+    () =>
+      [...(state.goodsReceivedNotes || [])].sort((a, b) =>
+        b.createdAt.localeCompare(a.createdAt)
+      ),
+    [state.goodsReceivedNotes]
+  );
+
+  const pendingGrnVoids = useMemo(
+    () => allGrns.filter((g) => g.status === 'Void Requested'),
+    [allGrns]
+  );
+  const pendingGrnVoidCount = pendingGrnVoids.length;
 
   const canMutateAudit =
     user.role === 'Auditor' || user.role === 'Super Administrator' || user.role === 'Administrator';
@@ -444,6 +463,21 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
       }
     }
 
+    for (const grn of state.goodsReceivedNotes || []) {
+      if (grn.status === 'Void Requested') {
+        items.push({
+          id: `exc_grn_${grn.id}`,
+          category: 'Inventory Control',
+          severity: 'High',
+          department: 'Inventory',
+          targetRef: grn.grnNumber,
+          title: `GRN Void Authorization Required: ${grn.grnNumber} (${formatNgn(grn.totalValueNgn)})`,
+          detail: `Requested by ${grn.voidRequest?.requestedByName || grn.createdByName}: ${grn.voidRequest?.reason || 'Store void request'}`,
+          shiftDate: getLagosShiftDateFromIso(grn.voidRequest?.requestedAt || grn.createdAt),
+        });
+      }
+    }
+
     return items.filter((it) => {
       if (shiftDateFilter && it.shiftDate !== shiftDateFilter) return false;
       if (departmentFilter !== 'All' && it.department !== departmentFilter) return false;
@@ -460,6 +494,7 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
     state.inventoryItems,
     state.voidRequests,
     state.recipeCostings,
+    state.goodsReceivedNotes,
     shiftToday,
     shiftDateFilter,
     departmentFilter,
@@ -584,6 +619,41 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
       setFeedback({
         type: 'err',
         text: err instanceof Error ? err.message : 'Unable to reconcile shift.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResolveGrnVoid = async (
+    grn: GoodsReceivedNote,
+    decision: 'Approve' | 'Reject'
+  ) => {
+    const comment = (grnVoidComments[grn.id] || '').trim();
+    if (decision === 'Reject' && comment.length < 4) {
+      setFeedback({
+        type: 'err',
+        text: 'A mandatory comment (at least 4 characters) is required when rejecting a GRN void request.',
+      });
+      return;
+    }
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await api.resolveGrnVoid(grn.id, { decision, comment: comment || undefined });
+      setGrnVoidComments((prev) => ({ ...prev, [grn.id]: '' }));
+      await onRefresh();
+      setFeedback({
+        type: 'ok',
+        text:
+          decision === 'Approve'
+            ? `${grn.grnNumber} permanently marked Voided and Central Store stock reversed (VOID-${grn.grnNumber}).`
+            : `GRN void request for ${grn.grnNumber} rejected. Document remains active in Central Store.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to process GRN void decision.',
       });
     } finally {
       setBusy(false);
@@ -736,10 +806,313 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
           >
             Damaged &amp; Expired Write-Offs ({pendingDamagedCount})
           </button>
+          <button
+            type="button"
+            onClick={() => setAuditSection('grn_voids')}
+            className={`pb-1.5 border-b-2 font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              auditSection === 'grn_voids'
+                ? 'border-[#0B192C] text-[#0B192C]'
+                : pendingGrnVoidCount > 0
+                  ? 'border-transparent text-rose-700 hover:text-rose-800'
+                  : 'border-transparent text-slate-500 hover:text-[#0B192C]'
+            }`}
+          >
+            GRN Void Authorizations ({pendingGrnVoidCount})
+          </button>
         </div>
       </div>
 
-      {auditSection === 'damaged_stock' ? (
+      {auditSection === 'overview' && pendingGrnVoidCount > 0 && (
+        <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2 text-amber-900">
+            <ShieldAlert className="w-4 h-4 shrink-0 text-amber-700" />
+            <span>
+              <strong>{pendingGrnVoidCount} GRN Void Request{pendingGrnVoidCount === 1 ? '' : 's'}</strong>{' '}
+              awaiting Internal Audit decision before Central Store stock reversal.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAuditSection('grn_voids')}
+            className="px-3 py-1.5 bg-[#0B192C] text-white font-semibold rounded cursor-pointer whitespace-nowrap"
+          >
+            Review GRN Void Queue →
+          </button>
+        </div>
+      )}
+
+      {auditSection === 'grn_voids' ? (
+        <div className="space-y-6">
+          <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-[#0B192C]">
+                  Pending GRN Void Requests ({pendingGrnVoidCount})
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Only the Internal Auditor can authorize voiding an issued Goods Received Note. Approval permanently voids the GRN (sequential number is never reused) and executes a Central Store stock reversal.
+                </p>
+              </div>
+              {user.role !== 'Auditor' && (
+                <span className="text-[11px] font-medium text-amber-800">
+                  Read-only: Only the Auditor role can approve or reject GRN void requests.
+                </span>
+              )}
+            </div>
+
+            {pendingGrnVoids.length === 0 ? (
+              <div className="border border-slate-200 rounded p-6 text-center text-xs text-slate-500">
+                No pending Goods Received Note (GRN) void requests at this time.
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {pendingGrnVoids.map((grn) => (
+                  <div key={grn.id} className="border border-amber-200 bg-amber-50/30 rounded-lg p-4 space-y-3 text-xs">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <p className="font-mono font-bold text-sm text-[#0B192C]">
+                          {grn.grnNumber} · {grn.supplierName}
+                        </p>
+                        <p className="text-slate-600 mt-0.5">
+                          Issued {formatLagosDateTime(grn.createdAt)} by{' '}
+                          <strong>{grn.createdByName}</strong> ({grn.source}
+                          {grn.purchaseRequestRef ? ` · ${grn.purchaseRequestRef}` : ''})
+                        </p>
+                        <p className="text-amber-900 mt-1">
+                          <strong>Void Requested By {grn.voidRequest?.requestedByName || 'Storekeeper'}</strong>
+                          {grn.voidRequest?.requestedAt ? ` (${formatLagosDateTime(grn.voidRequest.requestedAt)})` : ''}:{' '}
+                          {grn.voidRequest?.reason}
+                        </p>
+                      </div>
+                      <div className="text-right font-mono tabular-nums">
+                        <p className="text-[11px] text-slate-500">Receipt Total</p>
+                        <p className="text-base font-bold text-[#0B192C]">{formatNgn(grn.totalValueNgn)}</p>
+                        <p className="text-[11px] text-slate-500">+{grn.totalUnits} units</p>
+                      </div>
+                    </div>
+
+                    <div className="overflow-x-auto border border-slate-200 rounded bg-white">
+                      <table className="w-full text-xs">
+                        <thead>
+                          <tr className="border-b border-slate-200 text-left text-slate-500 bg-slate-50">
+                            <th className="py-2 px-3">SKU</th>
+                            <th className="py-2 px-3">Item &amp; Dept</th>
+                            <th className="py-2 px-3 text-right">Qty Received</th>
+                            <th className="py-2 px-3 text-right">Current Store Bal</th>
+                            <th className="py-2 px-3 text-right">Unit Cost</th>
+                            <th className="py-2 px-3 text-right">Line Value</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {grn.items.map((ln, idx) => {
+                            const invItem = state.inventoryItems.find((i) => i.id === ln.itemId);
+                            const currStore = invItem?.storeStock ?? invItem?.currentStock ?? 0;
+                            const insufficientForReversal = currStore < ln.quantity;
+                            return (
+                              <tr key={`${grn.id}_v_${idx}`}>
+                                <td className="py-2 px-3 font-mono text-slate-500">{ln.sku}</td>
+                                <td className="py-2 px-3 font-medium text-[#0B192C]">
+                                  {ln.itemName} <span className="text-slate-400">({ln.department})</span>
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono tabular-nums">
+                                  +{ln.quantity} {ln.unit}
+                                </td>
+                                <td
+                                  className={`py-2 px-3 text-right font-mono tabular-nums font-semibold ${
+                                    insufficientForReversal ? 'text-rose-700' : 'text-emerald-700'
+                                  }`}
+                                >
+                                  {currStore} {ln.unit}
+                                  {insufficientForReversal ? ' (Insufficient to reverse)' : ''}
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono tabular-nums">
+                                  {formatNgn(ln.unitCostNgn)}
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-[#0B192C]">
+                                  {formatNgn(ln.lineTotalNgn)}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {user.role === 'Auditor' && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <input
+                          type="text"
+                          value={grnVoidComments[grn.id] || ''}
+                          onChange={(e) =>
+                            setGrnVoidComments((prev) => ({ ...prev, [grn.id]: e.target.value }))
+                          }
+                          placeholder="Audit decision comment (mandatory for rejection, optional on approval)"
+                          className="flex-1 min-w-[260px] h-9 px-2.5 border border-slate-300 rounded bg-white"
+                        />
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleResolveGrnVoid(grn, 'Approve')}
+                          className="h-9 px-3.5 bg-rose-700 hover:bg-rose-800 disabled:bg-slate-200 disabled:text-slate-500 text-white font-semibold rounded cursor-pointer whitespace-nowrap"
+                        >
+                          Approve Void &amp; Reverse Store Stock
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleResolveGrnVoid(grn, 'Reject')}
+                          className="h-9 px-3.5 border border-slate-300 bg-white hover:bg-slate-50 text-[#0B192C] font-semibold rounded cursor-pointer whitespace-nowrap"
+                        >
+                          Reject Void Request
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
+            <div>
+              <h3 className="text-sm font-semibold text-[#0B192C]">
+                Complete Sequential GRN Audit Ledger ({allGrns.length})
+              </h3>
+              <p className="text-xs text-slate-500">
+                Full chronological record of Issued, Void Requested, and Voided Goods Received Notes.
+              </p>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 text-left text-slate-500">
+                    <th className="py-2 pr-2 w-7" aria-label="Expand GRN audit trail" />
+                    <th className="py-2 pr-3">GRN #</th>
+                    <th className="py-2 pr-3">Supplier &amp; Source</th>
+                    <th className="py-2 pr-3">Received By</th>
+                    <th className="py-2 pr-3 text-right">Units</th>
+                    <th className="py-2 pr-3 text-right">Value</th>
+                    <th className="py-2">Status &amp; Audit Decision</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {allGrns.map((grn) => {
+                    const open = expandedGrnId === grn.id;
+                    const isVoided = grn.status === 'Voided';
+                    return (
+                      <React.Fragment key={grn.id}>
+                        <tr className={`h-10 ${isVoided ? 'bg-rose-50/30' : ''}`}>
+                          <td className="py-2 pr-2">
+                            <button
+                              type="button"
+                              onClick={() => setExpandedGrnId(open ? null : grn.id)}
+                              className="p-1 text-slate-500 hover:text-[#0B192C] cursor-pointer"
+                            >
+                              {open ? (
+                                <ChevronDown className="w-4 h-4" />
+                              ) : (
+                                <ChevronRight className="w-4 h-4" />
+                              )}
+                            </button>
+                          </td>
+                          <td className="py-2 pr-3 font-mono font-semibold text-[#0B192C] whitespace-nowrap">
+                            <span className={isVoided ? 'line-through text-slate-400' : ''}>
+                              {grn.grnNumber}
+                            </span>
+                            <span className="block text-[10px] font-normal text-slate-400">
+                              {formatLagosDateTime(grn.createdAt)}
+                            </span>
+                          </td>
+                          <td className="py-2 pr-3 text-slate-700">
+                            {grn.supplierName}
+                            <span className="block text-[10px] text-slate-400">
+                              {grn.source}{grn.purchaseRequestRef ? ` · ${grn.purchaseRequestRef}` : ''}
+                            </span>
+                          </td>
+                          <td className="py-2 pr-3 text-slate-600">{grn.createdByName}</td>
+                          <td
+                            className={`py-2 pr-3 text-right font-mono tabular-nums ${
+                              isVoided ? 'line-through text-slate-400' : ''
+                            }`}
+                          >
+                            +{grn.totalUnits}
+                          </td>
+                          <td
+                            className={`py-2 pr-3 text-right font-mono tabular-nums font-semibold ${
+                              isVoided ? 'line-through text-slate-400' : 'text-[#0B192C]'
+                            }`}
+                          >
+                            {formatNgn(grn.totalValueNgn)}
+                          </td>
+                          <td className="py-2">
+                            <span
+                              className={`font-semibold ${
+                                grn.status === 'Issued'
+                                  ? 'text-emerald-700'
+                                  : grn.status === 'Void Requested'
+                                    ? 'text-amber-700'
+                                    : 'text-rose-700'
+                              }`}
+                            >
+                              {grn.status}
+                            </span>
+                            {grn.voidResolution && (
+                              <span className="block text-[10px] text-slate-500">
+                                Audit: {grn.voidResolution.actorName} ({grn.voidResolution.decision})
+                                {grn.voidResolution.comment ? ` — ${grn.voidResolution.comment}` : ''}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                        {open && (
+                          <tr className="bg-slate-50/70">
+                            <td colSpan={7} className="px-6 py-3 space-y-2 text-[11px]">
+                              <div className="divide-y divide-slate-100 border border-slate-200 rounded bg-white">
+                                {grn.items.map((ln, idx) => (
+                                  <div key={`${grn.id}_al_${idx}`} className="px-3 py-1.5 flex justify-between">
+                                    <span>
+                                      <strong>{ln.itemName}</strong> ({ln.sku}) · {ln.department}
+                                    </span>
+                                    <span className="font-mono tabular-nums">
+                                      +{ln.quantity} {ln.unit} ({ln.previousStoreStock} → {ln.newStoreStock}) ·{' '}
+                                      {formatNgn(ln.lineTotalNgn)}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                              {grn.voidResolution?.reversalMovementRefs &&
+                                grn.voidResolution.reversalMovementRefs.length > 0 && (
+                                  <p className="font-mono text-rose-700">
+                                    Reversal Movement IDs: {grn.voidResolution.reversalMovementRefs.join(', ')}
+                                  </p>
+                                )}
+                              {grn.auditTrail && grn.auditTrail.length > 0 && (
+                                <div className="divide-y divide-slate-100 border border-slate-200 rounded bg-white">
+                                  {grn.auditTrail.map((entry, idx) => (
+                                    <div key={`${grn.id}_hist_${idx}`} className="px-3 py-1.5 flex justify-between gap-2">
+                                      <span>
+                                        <strong>{entry.action}</strong> by {entry.actorName} ({entry.actorRole})
+                                        {entry.note ? ` — ${entry.note}` : ''}
+                                      </span>
+                                      <span className="font-mono text-slate-400">
+                                        {formatLagosDateTime(entry.createdAt)}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      ) : auditSection === 'damaged_stock' ? (
         <DamagedStockView state={state} user={user} onRefresh={onRefresh} />
       ) : auditSection === 'shift_summaries' ? (
         <div className="space-y-6">

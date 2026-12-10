@@ -12,6 +12,7 @@ import type {
   ExpenseRecord,
   Folio,
   FolioEntry,
+  GoodsReceivedNote,
   HotelBranch,
   HotelHall,
   InventoryItem,
@@ -35,6 +36,7 @@ import type {
   RfidCard,
   Room,
   RoomCategory,
+  RoomChangeRecord,
   SecurityAuditEntry,
   ShiftHandover,
   ShiftLogEntry,
@@ -78,6 +80,7 @@ export interface HotelDatabase {
   categories: RoomCategory[];
   rooms: Room[];
   reservations: Reservation[];
+  roomChanges: RoomChangeRecord[];
   folios: Folio[];
   folioEntries: FolioEntry[];
   pendingFolioCharges: PendingFolioCharge[];
@@ -95,6 +98,7 @@ export interface HotelDatabase {
   marketLists: MarketListRecord[];
   purchaseCommitments: PurchaseCommitment[];
   purchaseRequests: PurchaseRequest[];
+  goodsReceivedNotes: GoodsReceivedNote[];
   inventoryMovements: InventoryMovement[];
   ledgerTransactions: LedgerTransaction[];
   expenses: ExpenseRecord[];
@@ -113,6 +117,7 @@ export interface HotelDatabase {
   notifications: StaffNotification[];
   counters: {
     booking: number;
+    roomChange?: number;
     folio: number;
     folioCharge: number;
     tx: number;
@@ -3001,6 +3006,7 @@ export function createSeedDatabase(): HotelDatabase {
     categories,
     rooms: [...rooms, ...ext.extraRooms],
     reservations: [...reservations, ...ext.extraReservations],
+    roomChanges: [],
     folios: [...folios, ...ext.extraFolios],
     folioEntries: [...folioEntries, ...ext.extraFolioEntries],
     pendingFolioCharges,
@@ -3018,6 +3024,7 @@ export function createSeedDatabase(): HotelDatabase {
     marketLists: ext.marketLists,
     purchaseCommitments,
     purchaseRequests: ext.purchaseRequests,
+    goodsReceivedNotes: [],
     inventoryMovements,
     ledgerTransactions: [...ledgerTransactions, ...ext.extraLedgerTransactions],
     expenses,
@@ -3036,13 +3043,14 @@ export function createSeedDatabase(): HotelDatabase {
     notifications: ext.notifications,
     counters: {
       booking: 106,
+      roomChange: 1,
       folio: 104,
       folioCharge: 2,
       tx: 1016,
       order: 1006,
       laundry: 403,
       req: 3,
-      grn: 3,
+      grn: 4,
       po: 3,
       purchaseReq: 4,
       expense: 3,

@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRightLeft,
   Ban,
   CheckCircle2,
@@ -33,6 +34,7 @@ import {
 import { getSupervisorScope } from '../../lib/supervisorScope';
 import type {
   DepartmentName,
+  GoodsReceivedNote,
   InventoryItem,
   InventoryMovement,
   LaundryOrder,
@@ -1154,9 +1156,10 @@ export const InventoryView: React.FC<SharedModuleProps> = ({ state, user, onRefr
   const [grnList, setGrnList] = useState<
     Array<{ item: InventoryItem; qty: number; unitCostNgn: number }>
   >([]);
-  const [grnRef, setGrnRef] = useState('');
   const [grnSupplier, setGrnSupplier] = useState('');
   const [grnNotes, setGrnNotes] = useState('');
+  const [voidTargetGrnId, setVoidTargetGrnId] = useState<string | null>(null);
+  const [voidRequestReason, setVoidRequestReason] = useState('');
 
   // Store Bin Cards state
   const [binFilterMode, setBinFilterMode] = useState<'moved' | 'all'>('moved');
@@ -1390,47 +1393,17 @@ export const InventoryView: React.FC<SharedModuleProps> = ({ state, user, onRefr
     return movedFromStoreSummaries[0] || binCardSummaries[0] || null;
   }, [selectedBinItemId, binCardSummaries, movedFromStoreSummaries]);
 
-  // Grouped GRN vouchers from Restock movements
-  const recentGrnBatches = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        reference: string;
-        createdAt: string;
-        supplierName: string;
-        staffName: string;
-        notes: string;
-        totalUnits: number;
-        totalValueNgn: number;
-        lines: InventoryMovement[];
-      }
-    >();
-    for (const mv of scopedMovements) {
-      if (mv.movementType !== 'Restock') continue;
-      const key = mv.reference || mv.id;
-      const existing = map.get(key);
-      const lineVal = Math.abs(mv.quantityDelta) * (mv.unitCostNgn ?? 0);
-      if (existing) {
-        existing.lines.push(mv);
-        existing.totalUnits += Math.abs(mv.quantityDelta);
-        existing.totalValueNgn += lineVal;
-        if (!existing.supplierName && mv.supplierName) existing.supplierName = mv.supplierName;
-        if (!existing.notes && mv.notes) existing.notes = mv.notes;
-      } else {
-        map.set(key, {
-          reference: key,
-          createdAt: mv.createdAt,
-          supplierName: mv.supplierName || 'Direct Store Receipt',
-          staffName: mv.staffName,
-          notes: mv.notes || '',
-          totalUnits: Math.abs(mv.quantityDelta),
-          totalValueNgn: lineVal,
-          lines: [mv],
-        });
-      }
-    }
-    return Array.from(map.values());
-  }, [scopedMovements]);
+  // Authoritative server-issued Goods Received Notes (GRNs)
+  const scopedGoodsReceivedNotes = useMemo(() => {
+    const list = state.goodsReceivedNotes || [];
+    const filtered =
+      !supScope || supScope.canAccessCentralStoreAll
+        ? list
+        : list.filter((g) =>
+            g.items.some((ln) => supScope.inventoryDepartments.includes(ln.department))
+          );
+    return [...filtered].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }, [state.goodsReceivedNotes, supScope]);
 
   const addItemToReqList = () => {
     const item = scopedItems.find((i) => i.id === pickItemId);
@@ -1492,7 +1465,6 @@ export const InventoryView: React.FC<SharedModuleProps> = ({ state, user, onRefr
     setFeedback(null);
     try {
       const res = await api.restockInventory({
-        reference: grnRef.trim() || undefined,
         supplierName: grnSupplier.trim() || undefined,
         notes: grnNotes.trim() || undefined,
         items: grnList.map((g) => ({
@@ -1502,13 +1474,13 @@ export const InventoryView: React.FC<SharedModuleProps> = ({ state, user, onRefr
         })),
       });
       setGrnList([]);
-      setGrnRef('');
       setGrnSupplier('');
       setGrnNotes('');
       await onRefresh();
+      const issuedNumber = res.grn?.grnNumber || res.reference || 'GRN';
       setFeedback({
         type: 'ok',
-        text: `Goods Receipt ${res.reference || 'GRN'} posted into Central Store (${res.items?.length || 1} SKU lines received). Bin cards updated.`,
+        text: `Goods Receipt ${issuedNumber} auto-assigned and posted into Central Store (${res.items?.length || 1} SKU lines received). Bin cards updated.`,
       });
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Goods receipt failed.' });
@@ -1517,31 +1489,56 @@ export const InventoryView: React.FC<SharedModuleProps> = ({ state, user, onRefr
     }
   };
 
-  const handlePrintGrnBatch = (
-    batch: {
-      reference: string;
-      createdAt: string;
-      supplierName: string;
-      staffName: string;
-      notes: string;
-      totalUnits: number;
-      totalValueNgn: number;
-      lines: InventoryMovement[];
-    },
-    format: 'docket' | 'invoice'
-  ) => {
+  const handleRequestGrnVoid = async (e: React.FormEvent, grn: GoodsReceivedNote) => {
+    e.preventDefault();
+    if (voidRequestReason.trim().length < 5) {
+      setFeedback({
+        type: 'err',
+        text: 'Provide a clear reason (at least 5 characters) to request GRN voiding from Internal Audit.',
+      });
+      return;
+    }
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await api.requestGrnVoid(grn.id, voidRequestReason.trim());
+      setVoidTargetGrnId(null);
+      setVoidRequestReason('');
+      await onRefresh();
+      setFeedback({
+        type: 'ok',
+        text: `Void request submitted for ${grn.grnNumber}. Internal Audit has been notified for approval before any stock reversal.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to submit GRN void request.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePrintGrn = (grn: GoodsReceivedNote, format: 'docket' | 'invoice') => {
     printDocument({
       format,
-      title: format === 'docket' ? 'Central Store GRN Docket' : 'Central Store Goods Receipt Note (GRN)',
-      docRef: batch.reference,
-      subtitle: `Supplier: ${batch.supplierName}`,
-      issuedAt: formatLagosDateTime(batch.createdAt),
-      issuedBy: batch.staffName,
+      title:
+        grn.status === 'Voided'
+          ? `VOIDED — ${format === 'docket' ? 'Central Store GRN Docket' : 'Central Store Goods Receipt Note (GRN)'}`
+          : format === 'docket'
+            ? 'Central Store GRN Docket'
+            : 'Central Store Goods Receipt Note (GRN)',
+      docRef: grn.grnNumber,
+      subtitle: `Supplier: ${grn.supplierName} · Status: ${grn.status}`,
+      issuedAt: formatLagosDateTime(grn.createdAt),
+      issuedBy: grn.createdByName,
       meta: [
-        { label: 'GRN Reference', value: batch.reference },
-        { label: 'Supplier / Vendor', value: batch.supplierName },
-        { label: 'Received By', value: batch.staffName },
-        { label: 'Total Units', value: String(batch.totalUnits) },
+        { label: 'GRN Number', value: grn.grnNumber },
+        { label: 'Status', value: grn.status },
+        { label: 'Source', value: grn.purchaseRequestRef ? `${grn.source} (${grn.purchaseRequestRef})` : grn.source },
+        { label: 'Supplier / Vendor', value: grn.supplierName },
+        { label: 'Received By', value: grn.createdByName },
+        { label: 'Total Units', value: String(grn.totalUnits) },
       ],
       columns: [
         { header: 'Item' },
@@ -1550,17 +1547,24 @@ export const InventoryView: React.FC<SharedModuleProps> = ({ state, user, onRefr
         { header: 'Prev → New Bal', align: 'right' },
         { header: 'Line Value (₦)', align: 'right' },
       ],
-      rows: batch.lines.map((l) => [
+      rows: grn.items.map((l) => [
         l.itemName,
         l.department,
-        `+${l.quantityDelta}`,
-        `${l.previousStock} → ${l.newStock}`,
-        formatNgn(Math.abs(l.quantityDelta) * (l.unitCostNgn ?? 0)),
+        `+${l.quantity} ${l.unit}`,
+        `${l.previousStoreStock} → ${l.newStoreStock}`,
+        formatNgn(l.lineTotalNgn),
       ]),
       totals: [
-        { label: 'Total Receipt Value', value: formatNgn(batch.totalValueNgn), emphasis: true },
+        {
+          label: grn.status === 'Voided' ? 'Voided Receipt Value' : 'Total Receipt Value',
+          value: formatNgn(grn.totalValueNgn),
+          emphasis: true,
+        },
       ],
-      footerNote: batch.notes || 'Verified Goods Receipt into Gladmann Hotel Central Store.',
+      footerNote:
+        grn.status === 'Voided'
+          ? `VOIDED BY AUDIT (${grn.voidResolution?.actorName || 'Auditor'}): ${grn.voidResolution?.comment || grn.voidRequest?.reason || 'Reversed in Central Store'}`
+          : grn.notes || 'Verified Goods Receipt into Gladmann Hotel Central Store.',
     });
   };
 
@@ -2024,7 +2028,7 @@ export const InventoryView: React.FC<SharedModuleProps> = ({ state, user, onRefr
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <span className="text-[11px] font-mono text-slate-500 px-1">
-            {scopedItems.length} SKUs · {recentGrnBatches.length} GRNs
+            {scopedItems.length} SKUs · {scopedGoodsReceivedNotes.length} GRNs
           </span>
           {(canReleaseStore || user.role === 'Inventory') && (
             <button
@@ -2425,14 +2429,14 @@ export const InventoryView: React.FC<SharedModuleProps> = ({ state, user, onRefr
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <div>
-                      <label className="block text-slate-600 mb-1">GRN Reference</label>
-                      <input
-                        type="text"
-                        value={grnRef}
-                        onChange={(e) => setGrnRef(e.target.value)}
-                        placeholder="Auto (e.g. GRN-2611-03)"
-                        className="w-full h-9 px-2.5 border border-slate-300 rounded font-mono"
-                      />
+                      <label className="block text-slate-600 mb-1">GRN Numbering</label>
+                      <div className="h-9 px-2.5 border border-slate-200 bg-slate-50 rounded flex items-center justify-between text-[11px] font-mono text-slate-700">
+                        <span>Auto-Sequential (GRN-2611-XX)</span>
+                        <Lock className="w-3 h-3 text-slate-400 shrink-0" />
+                      </div>
+                      <p className="text-[10px] text-slate-400 mt-0.5">
+                        Server-assigned sequential GRN reference.
+                      </p>
                     </div>
                     <div>
                       <label className="block text-slate-600 mb-1">Supplier / Vendor</label>
@@ -2572,43 +2576,49 @@ export const InventoryView: React.FC<SharedModuleProps> = ({ state, user, onRefr
             </div>
           </div>
 
-          {/* Recent Multi-Item Central Store Goods Receipts (GRN Vouchers) */}
-          {canReleaseStore && recentGrnBatches.length > 0 && (
+          {/* Authoritative Central Store Goods Received Notes (GRNs) */}
+          {canReleaseStore && scopedGoodsReceivedNotes.length > 0 && (
             <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-semibold text-[#0B192C]">
-                    Recent Central Store Goods Receipts (GRNs) ({recentGrnBatches.length})
+                    Central Store Goods Received Notes (GRNs) ({scopedGoodsReceivedNotes.length})
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Multi-item supplier deliveries received into Central Store with printable GRN vouchers.
+                    Sequential immutable GRN register. Issued GRNs cannot be edited or deleted; void requests require Internal Audit approval.
                   </p>
                 </div>
+                <span className="text-[11px] font-mono text-slate-500">
+                  Void Pending:{' '}
+                  {scopedGoodsReceivedNotes.filter((g) => g.status === 'Void Requested').length}
+                </span>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead>
                     <tr className="border-b border-slate-200 text-left text-slate-500">
                       <th className="py-2 pr-2 w-7" aria-label="Expand GRN" />
-                      <th className="py-2 pr-3">GRN Ref</th>
-                      <th className="py-2 pr-3">Supplier</th>
+                      <th className="py-2 pr-3">GRN #</th>
+                      <th className="py-2 pr-3">Supplier &amp; Source</th>
                       <th className="py-2 pr-3">Items Received</th>
                       <th className="py-2 pr-3 text-right">Units</th>
-                      <th className="py-2 pr-3 text-right">Est. Value</th>
-                      <th className="py-2 pr-3">Received By</th>
-                      <th className="py-2 text-right">Print GRN</th>
+                      <th className="py-2 pr-3 text-right">Value</th>
+                      <th className="py-2 pr-3">Status</th>
+                      <th className="py-2 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {recentGrnBatches.map((batch) => {
-                      const isExpanded = expandedGrnRef === batch.reference;
+                    {scopedGoodsReceivedNotes.map((grn) => {
+                      const isExpanded = expandedGrnRef === grn.id;
+                      const isVoidTarget = voidTargetGrnId === grn.id;
+                      const isVoided = grn.status === 'Voided';
                       return (
-                        <React.Fragment key={batch.reference}>
-                          <tr className="h-10">
+                        <React.Fragment key={grn.id}>
+                          <tr className={`h-10 ${isVoided ? 'bg-rose-50/30' : ''}`}>
                             <td className="py-2 pr-2">
                               <button
                                 type="button"
-                                onClick={() => setExpandedGrnRef(isExpanded ? null : batch.reference)}
+                                onClick={() => setExpandedGrnRef(isExpanded ? null : grn.id)}
                                 className="p-1 text-slate-500 hover:text-[#0B192C] cursor-pointer"
                                 aria-label={isExpanded ? 'Collapse GRN lines' : 'Expand GRN lines'}
                               >
@@ -2619,64 +2629,200 @@ export const InventoryView: React.FC<SharedModuleProps> = ({ state, user, onRefr
                                 )}
                               </button>
                             </td>
-                            <td className="py-2 pr-3 font-mono font-semibold text-[#0B192C]">
-                              {batch.reference}
+                            <td className="py-2 pr-3 font-mono font-semibold text-[#0B192C] whitespace-nowrap">
+                              <span className={isVoided ? 'line-through text-slate-400' : ''}>
+                                {grn.grnNumber}
+                              </span>
                               <span className="block text-[10px] font-normal text-slate-400">
-                                {formatLagosDateTime(batch.createdAt)}
+                                {formatLagosDateTime(grn.createdAt)}
                               </span>
                             </td>
-                            <td className="py-2 pr-3 text-slate-700">{batch.supplierName}</td>
+                            <td className="py-2 pr-3 text-slate-700">
+                              <span className="font-medium text-[#0B192C]">{grn.supplierName}</span>
+                              <span className="block text-[10px] text-slate-500">
+                                {grn.source}
+                                {grn.purchaseRequestRef ? ` · ${grn.purchaseRequestRef}` : ''} · By{' '}
+                                {grn.createdByName}
+                              </span>
+                            </td>
                             <td className="py-2 pr-3 text-slate-600">
-                              {batch.lines.map((l) => `+${l.quantityDelta} ${l.itemName}`).join(', ')}
-                              {batch.notes && (
-                                <span className="block text-[11px] text-slate-400">{batch.notes}</span>
+                              {grn.items.map((l) => `+${l.quantity} ${l.itemName}`).join(', ')}
+                              {grn.notes && (
+                                <span className="block text-[11px] text-slate-400">{grn.notes}</span>
                               )}
                             </td>
-                            <td className="py-2 pr-3 text-right font-mono tabular-nums font-semibold">
-                              +{batch.totalUnits}
+                            <td
+                              className={`py-2 pr-3 text-right font-mono tabular-nums font-semibold ${
+                                isVoided ? 'line-through text-slate-400' : ''
+                              }`}
+                            >
+                              +{grn.totalUnits}
                             </td>
-                            <td className="py-2 pr-3 text-right font-mono tabular-nums font-semibold text-[#0B192C]">
-                              {formatNgn(batch.totalValueNgn)}
+                            <td
+                              className={`py-2 pr-3 text-right font-mono tabular-nums font-semibold ${
+                                isVoided ? 'line-through text-slate-400' : 'text-[#0B192C]'
+                              }`}
+                            >
+                              {formatNgn(grn.totalValueNgn)}
                             </td>
-                            <td className="py-2 pr-3 text-slate-600">{batch.staffName}</td>
+                            <td className="py-2 pr-3 whitespace-nowrap">
+                              <span
+                                className={`font-semibold ${
+                                  grn.status === 'Issued'
+                                    ? 'text-emerald-700'
+                                    : grn.status === 'Void Requested'
+                                      ? 'text-amber-700'
+                                      : 'text-rose-700'
+                                }`}
+                              >
+                                {grn.status}
+                              </span>
+                            </td>
                             <td className="py-2 text-right whitespace-nowrap space-x-1.5">
                               <button
                                 type="button"
-                                onClick={() => handlePrintGrnBatch(batch, 'docket')}
+                                onClick={() => handlePrintGrn(grn, 'docket')}
                                 className="px-2 py-1 border border-slate-300 rounded text-[11px] font-medium text-[#0B192C] hover:bg-slate-50 cursor-pointer"
                               >
                                 Docket
                               </button>
                               <button
                                 type="button"
-                                onClick={() => handlePrintGrnBatch(batch, 'invoice')}
+                                onClick={() => handlePrintGrn(grn, 'invoice')}
                                 className="px-2 py-1 border border-slate-300 rounded text-[11px] font-medium text-[#0B192C] hover:bg-slate-50 cursor-pointer"
                               >
                                 GRN Sheet
                               </button>
+                              {grn.status === 'Issued' && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    setVoidTargetGrnId(isVoidTarget ? null : grn.id);
+                                    setVoidRequestReason('');
+                                  }}
+                                  className="px-2 py-1 border border-amber-300 bg-amber-50/60 text-amber-800 rounded text-[11px] font-semibold hover:bg-amber-100 cursor-pointer"
+                                >
+                                  Request Void
+                                </button>
+                              )}
                             </td>
                           </tr>
+                          {isVoidTarget && grn.status === 'Issued' && (
+                            <tr className="bg-amber-50/60">
+                              <td colSpan={8} className="px-4 py-3">
+                                <form
+                                  onSubmit={(e) => handleRequestGrnVoid(e, grn)}
+                                  className="flex flex-wrap items-center gap-2 text-xs"
+                                >
+                                  <span className="inline-flex items-center gap-1 font-semibold text-amber-900">
+                                    <AlertTriangle className="w-3.5 h-3.5" />
+                                    Request Audit Void for {grn.grnNumber}:
+                                  </span>
+                                  <input
+                                    type="text"
+                                    value={voidRequestReason}
+                                    onChange={(e) => setVoidRequestReason(e.target.value)}
+                                    placeholder="Mandatory reason (e.g. Duplicate supplier receipt or wrong quantity entered)"
+                                    className="flex-1 min-w-[240px] h-8 px-2.5 border border-amber-300 bg-white rounded"
+                                    required
+                                  />
+                                  <button
+                                    type="submit"
+                                    disabled={busy || voidRequestReason.trim().length < 5}
+                                    className="h-8 px-3 bg-[#0B192C] disabled:bg-slate-200 disabled:text-slate-500 text-white font-semibold rounded cursor-pointer"
+                                  >
+                                    Submit Void Request to Auditor
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setVoidTargetGrnId(null);
+                                      setVoidRequestReason('');
+                                    }}
+                                    className="h-8 px-2.5 border border-slate-300 bg-white text-slate-600 rounded cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </form>
+                              </td>
+                            </tr>
+                          )}
                           {isExpanded && (
                             <tr className="bg-slate-50/80">
-                              <td colSpan={8} className="px-4 py-3">
-                                <p className="font-semibold text-[#0B192C] mb-1.5 text-xs">
-                                  GRN Line Breakdown ({batch.lines.length} item{batch.lines.length === 1 ? '' : 's'})
-                                </p>
-                                <div className="border border-slate-200 rounded bg-white divide-y divide-slate-100 text-xs">
-                                  {batch.lines.map((l) => (
-                                    <div key={l.id} className="px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
-                                      <span>
-                                        <strong>{l.itemName}</strong> · {l.department}
-                                      </span>
-                                      <span className="font-mono tabular-nums text-slate-600">
-                                        +{l.quantityDelta} ({l.previousStock} → {l.newStock}) ·{' '}
-                                        <strong className="text-[#0B192C]">
-                                          {formatNgn(Math.abs(l.quantityDelta) * (l.unitCostNgn ?? 0))}
-                                        </strong>
-                                      </span>
-                                    </div>
-                                  ))}
+                              <td colSpan={8} className="px-4 py-3 space-y-3">
+                                <div>
+                                  <p className="font-semibold text-[#0B192C] mb-1.5 text-xs">
+                                    GRN Line Breakdown ({grn.items.length} item{grn.items.length === 1 ? '' : 's'})
+                                  </p>
+                                  <div className="border border-slate-200 rounded bg-white divide-y divide-slate-100 text-xs">
+                                    {grn.items.map((l, idx) => (
+                                      <div
+                                        key={`${grn.id}_${l.itemId}_${idx}`}
+                                        className="px-3 py-1.5 flex flex-wrap items-center justify-between gap-2"
+                                      >
+                                        <span>
+                                          <strong>{l.itemName}</strong> · {l.department} ({l.sku})
+                                        </span>
+                                        <span className="font-mono tabular-nums text-slate-600">
+                                          +{l.quantity} {l.unit} ({l.previousStoreStock} → {l.newStoreStock}) ·{' '}
+                                          {formatNgn(l.unitCostNgn)}/{l.unit} ={' '}
+                                          <strong className="text-[#0B192C]">
+                                            {formatNgn(l.lineTotalNgn)}
+                                          </strong>
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
                                 </div>
+
+                                {(grn.voidRequest || grn.voidResolution) && (
+                                  <div className="border border-slate-200 rounded bg-white px-3 py-2 text-[11px] space-y-1">
+                                    {grn.voidRequest && (
+                                      <p className="text-slate-700">
+                                        <strong>Void Request ({grn.voidRequest.requestedByName}):</strong>{' '}
+                                        {grn.voidRequest.reason}
+                                      </p>
+                                    )}
+                                    {grn.voidResolution && (
+                                      <p className="text-slate-700">
+                                        <strong>Audit Decision ({grn.voidResolution.actorName} — {grn.voidResolution.decision}):</strong>{' '}
+                                        {grn.voidResolution.comment}
+                                      </p>
+                                    )}
+                                    {grn.voidResolution?.reversalMovementRefs &&
+                                      grn.voidResolution.reversalMovementRefs.length > 0 && (
+                                        <p className="font-mono text-rose-700">
+                                          Stock Reversal Movement IDs: {grn.voidResolution.reversalMovementRefs.join(', ')}
+                                        </p>
+                                      )}
+                                  </div>
+                                )}
+
+                                {grn.auditTrail && grn.auditTrail.length > 0 && (
+                                  <div>
+                                    <p className="font-semibold text-[#0B192C] mb-1 text-[11px]">
+                                      Immutable GRN Audit Trail
+                                    </p>
+                                    <div className="border border-slate-200 rounded bg-white divide-y divide-slate-100 text-[11px]">
+                                      {grn.auditTrail.map((entry, idx) => (
+                                        <div
+                                          key={`${grn.id}_aud_${idx}`}
+                                          className="px-3 py-1.5 flex flex-wrap items-center justify-between gap-2"
+                                        >
+                                          <span className="text-slate-700">
+                                            <strong className="text-[#0B192C]">{entry.action}</strong> by{' '}
+                                            {entry.actorName} ({entry.actorRole})
+                                            {entry.note ? ` — ${entry.note}` : ''}
+                                          </span>
+                                          <span className="font-mono text-slate-400">
+                                            {formatLagosDateTime(entry.createdAt)}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
                               </td>
                             </tr>
                           )}

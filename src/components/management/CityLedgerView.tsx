@@ -3,6 +3,9 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   Building2,
+  Calendar,
+  ChevronDown,
+  ChevronRight,
   CreditCard,
   FileSpreadsheet,
   Filter,
@@ -13,7 +16,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { exportToExcel, printDocument } from '../../lib/exportPrint';
-import { formatLagosDateTime, formatNgn } from '../../lib/format';
+import { addDaysToLagosDate, formatLagosDateTime, formatNgn, getLagosMonthStart, getLagosToday } from '../../lib/format';
 import type { Folio, FolioEntry, ManagementStateSnapshot, StaffUser } from '../../types/hotel';
 
 interface CityLedgerViewProps {
@@ -43,11 +46,15 @@ export const CityLedgerView: React.FC<CityLedgerViewProps> = ({ state, user, onR
   const [includeSettled, setIncludeSettled] = useState(false);
 
   const [selectedFolioId, setSelectedFolioId] = useState<string | null>(null);
+  const [stmtFromDate, setStmtFromDate] = useState('');
+  const [stmtToDate, setStmtToDate] = useState('');
+  const [expandedStmtEntryId, setExpandedStmtEntryId] = useState<string | null>(null);
   const [txAmount, setTxAmount] = useState('');
   const [txMethod, setTxMethod] = useState('Bank Transfer');
   const [txDesc, setTxDesc] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const today = getLagosToday();
 
   const allLedgerRows = useMemo<CityLedgerRow[]>(() => {
     const resMap = new Map(state.reservations.map((r) => [r.id, r]));
@@ -128,27 +135,95 @@ export const CityLedgerView: React.FC<CityLedgerViewProps> = ({ state, user, onR
     [allLedgerRows, selectedFolioId]
   );
 
-  const selectedStatement = useMemo(() => {
-    if (!selectedRow) return [];
-    let running = 0;
-    return selectedRow.entries.map((entry) => {
-      let delta = 0;
-      if (entry.entryType === 'Charge' || entry.entryType === 'Adjustment') {
-        delta = entry.amountNgn;
-      } else if (entry.entryType === 'Discount' || entry.entryType === 'Payment') {
-        delta = -entry.amountNgn;
-      } else if (entry.entryType === 'Refund') {
-        delta = entry.amountNgn;
-      }
-      running += delta;
+  const statementPeriod = useMemo(() => {
+    if (!selectedRow) {
       return {
-        entry,
-        debitNgn: delta > 0 ? delta : 0,
-        creditNgn: delta < 0 ? Math.abs(delta) : 0,
-        runningBalanceNgn: running,
+        openingBalanceNgn: 0,
+        periodDebitsNgn: 0,
+        periodPaymentsNgn: 0,
+        periodAdjustmentsNgn: 0,
+        closingBalanceNgn: 0,
+        lines: [] as Array<{
+          entry: FolioEntry;
+          lagosDate: string;
+          debitNgn: number;
+          creditNgn: number;
+          signedDeltaNgn: number;
+          runningBalanceNgn: number;
+        }>,
       };
-    });
-  }, [selectedRow]);
+    }
+
+    const computeSignedDelta = (entry: FolioEntry) => {
+      if (entry.entryType === 'Charge' || entry.entryType === 'Adjustment' || entry.entryType === 'Refund') {
+        return entry.amountNgn;
+      }
+      if (entry.entryType === 'Discount' || entry.entryType === 'Payment') {
+        return -entry.amountNgn;
+      }
+      return 0;
+    };
+
+    let openingBalanceNgn = 0;
+    let periodDebitsNgn = 0;
+    let periodPaymentsNgn = 0;
+    let periodAdjustmentsNgn = 0;
+    const lines: Array<{
+      entry: FolioEntry;
+      lagosDate: string;
+      debitNgn: number;
+      creditNgn: number;
+      signedDeltaNgn: number;
+      runningBalanceNgn: number;
+    }> = [];
+
+    let running = 0;
+    for (const entry of selectedRow.entries) {
+      const lagosDate = new Date(entry.createdAt).toLocaleDateString('en-CA', {
+        timeZone: 'Africa/Lagos',
+      });
+      const signedDeltaNgn = computeSignedDelta(entry);
+
+      if (stmtFromDate && lagosDate < stmtFromDate) {
+        openingBalanceNgn += signedDeltaNgn;
+        running = openingBalanceNgn;
+        continue;
+      }
+      if (stmtToDate && lagosDate > stmtToDate) {
+        continue;
+      }
+
+      if (entry.entryType === 'Charge') {
+        periodDebitsNgn += entry.amountNgn;
+      } else if (entry.entryType === 'Payment') {
+        periodPaymentsNgn += entry.amountNgn;
+      } else if (entry.entryType === 'Adjustment' || entry.entryType === 'Refund') {
+        periodAdjustmentsNgn += entry.amountNgn;
+      } else if (entry.entryType === 'Discount') {
+        periodAdjustmentsNgn -= entry.amountNgn;
+      }
+
+      running += signedDeltaNgn;
+      lines.push({
+        entry,
+        lagosDate,
+        debitNgn: signedDeltaNgn > 0 ? signedDeltaNgn : 0,
+        creditNgn: signedDeltaNgn < 0 ? Math.abs(signedDeltaNgn) : 0,
+        signedDeltaNgn,
+        runningBalanceNgn: running,
+      });
+    }
+
+    const closingBalanceNgn = lines.length > 0 ? lines[lines.length - 1].runningBalanceNgn : openingBalanceNgn;
+    return {
+      openingBalanceNgn,
+      periodDebitsNgn,
+      periodPaymentsNgn,
+      periodAdjustmentsNgn,
+      closingBalanceNgn,
+      lines,
+    };
+  }, [selectedRow, stmtFromDate, stmtToDate]);
 
   const canTransact =
     user.role === 'Super Administrator' ||
@@ -159,6 +234,9 @@ export const CityLedgerView: React.FC<CityLedgerViewProps> = ({ state, user, onR
 
   const handleOpenDrawer = (row: CityLedgerRow) => {
     setSelectedFolioId(row.folio.id);
+    setStmtFromDate('');
+    setStmtToDate('');
+    setExpandedStmtEntryId(null);
     setTxAmount(String(Math.abs(row.balanceNgn) || ''));
     setTxDesc('');
     setFeedback(null);
@@ -255,44 +333,81 @@ export const CityLedgerView: React.FC<CityLedgerViewProps> = ({ state, user, onR
     });
   };
 
+  const formatBalLabel = (bal: number) =>
+    `${formatNgn(Math.abs(bal))} ${bal > 0 ? '(Dr)' : bal < 0 ? '(Cr)' : '(Settled)'}`;
+
   const handlePrintStatement = () => {
     if (!selectedRow) return;
+    const periodText =
+      stmtFromDate || stmtToDate
+        ? `${stmtFromDate || 'Beginning'} → ${stmtToDate || 'Current'}`
+        : 'All Transactions (Full History)';
+    const closingType =
+      statementPeriod.closingBalanceNgn > 0
+        ? 'Debit'
+        : statementPeriod.closingBalanceNgn < 0
+          ? 'Credit'
+          : 'Settled';
+
+    const statementRows: Array<Array<string | number>> = [];
+    if (stmtFromDate) {
+      statementRows.push([
+        stmtFromDate,
+        'Opening Balance Brought Forward (Prior to Period)',
+        'OPEN-BAL',
+        'System',
+        statementPeriod.openingBalanceNgn > 0 ? formatNgn(statementPeriod.openingBalanceNgn) : '—',
+        statementPeriod.openingBalanceNgn < 0 ? formatNgn(Math.abs(statementPeriod.openingBalanceNgn)) : '—',
+        formatBalLabel(statementPeriod.openingBalanceNgn),
+      ]);
+    }
+    for (const line of statementPeriod.lines) {
+      statementRows.push([
+        formatLagosDateTime(line.entry.createdAt),
+        `${line.entry.entryType}: ${line.entry.description} (${line.entry.department} · ${line.entry.paymentMethod})`,
+        line.entry.transactionRef,
+        line.entry.staffName,
+        line.debitNgn > 0 ? formatNgn(line.debitNgn) : '—',
+        line.creditNgn > 0 ? formatNgn(line.creditNgn) : '—',
+        formatBalLabel(line.runningBalanceNgn),
+      ]);
+    }
+
     printDocument({
       format: 'invoice',
       title: 'City Ledger Account Statement',
       docRef: selectedRow.folio.folioNumber,
-      subtitle: `${selectedRow.accountName} · ${selectedRow.accountType} Account`,
+      subtitle: `${selectedRow.accountName} · ${selectedRow.accountType} Account · Period: ${periodText}`,
       issuedBy: user.name,
       meta: [
         { label: 'Account Name', value: selectedRow.accountName },
         { label: 'Account Type', value: selectedRow.accountType },
         { label: 'Folio Number', value: selectedRow.folio.folioNumber },
+        { label: 'Reporting Period', value: periodText },
         { label: 'Room / Check-Out', value: `Room ${selectedRow.folio.roomNumber} · ${selectedRow.checkOutDate}` },
+        { label: 'Opening Balance', value: formatBalLabel(statementPeriod.openingBalanceNgn) },
       ],
       columns: [
         { header: 'Date (WAT)' },
-        { header: 'Description' },
+        { header: 'Description & Channel' },
         { header: 'Reference' },
         { header: 'User' },
-        { header: 'Amount', align: 'right' },
+        { header: 'Debit (+)', align: 'right' },
+        { header: 'Credit (-)', align: 'right' },
         { header: 'Running Bal.', align: 'right' },
       ],
-      rows: selectedStatement.map((line) => [
-        formatLagosDateTime(line.entry.createdAt),
-        `${line.entry.entryType}: ${line.entry.description}`,
-        line.entry.transactionRef,
-        line.entry.staffName,
-        line.debitNgn > 0 ? `+${formatNgn(line.debitNgn)}` : `-${formatNgn(line.creditNgn)}`,
-        `${formatNgn(Math.abs(line.runningBalanceNgn))} ${
-          line.runningBalanceNgn > 0 ? 'Dr' : line.runningBalanceNgn < 0 ? 'Cr' : ''
-        }`,
-      ]),
+      rows: statementRows,
       totals: [
-        { label: 'Total Charges (incl. adjustments/refunds)', value: formatNgn(selectedRow.totalChargesNgn) },
-        { label: 'Total Payments & Credits', value: formatNgn(selectedRow.totalPaymentsNgn + selectedRow.folio.totalDiscountsNgn) },
+        { label: 'Opening Balance (Before Period)', value: formatBalLabel(statementPeriod.openingBalanceNgn) },
+        { label: 'Period Charges / Debits', value: formatNgn(statementPeriod.periodDebitsNgn) },
+        { label: 'Period Payments / Credits', value: formatNgn(statementPeriod.periodPaymentsNgn) },
         {
-          label: `Closing Balance (${selectedRow.balanceType})`,
-          value: `${formatNgn(Math.abs(selectedRow.balanceNgn))} (${selectedRow.balanceType})`,
+          label: 'Period Net Adjustments (Adj/Refunds/Discounts)',
+          value: formatNgn(statementPeriod.periodAdjustmentsNgn),
+        },
+        {
+          label: `Closing Balance (${closingType})`,
+          value: `${formatNgn(Math.abs(statementPeriod.closingBalanceNgn))} (${closingType})`,
           emphasis: true,
         },
       ],
@@ -301,23 +416,72 @@ export const CityLedgerView: React.FC<CityLedgerViewProps> = ({ state, user, onR
 
   const handleExportStatementExcel = () => {
     if (!selectedRow) return;
+    const rowsForExport = [
+      ...(stmtFromDate
+        ? [
+            {
+              dateWat: `${stmtFromDate} (Opening)`,
+              type: 'Opening Balance',
+              dept: 'Finance',
+              method: '—',
+              description: 'Opening Balance Brought Forward (Prior to Period)',
+              ref: 'OPEN-BAL',
+              staff: 'System',
+              debitNgn: statementPeriod.openingBalanceNgn > 0 ? statementPeriod.openingBalanceNgn : 0,
+              creditNgn:
+                statementPeriod.openingBalanceNgn < 0 ? Math.abs(statementPeriod.openingBalanceNgn) : 0,
+              runningBalanceNgn: statementPeriod.openingBalanceNgn,
+            },
+          ]
+        : []),
+      ...statementPeriod.lines.map((l) => ({
+        dateWat: formatLagosDateTime(l.entry.createdAt),
+        type: l.entry.entryType,
+        dept: `${l.entry.department} (${l.entry.salesPoint})`,
+        method: l.entry.paymentMethod,
+        description: l.entry.description,
+        ref: l.entry.transactionRef,
+        staff: l.entry.staffName,
+        debitNgn: l.debitNgn,
+        creditNgn: l.creditNgn,
+        runningBalanceNgn: l.runningBalanceNgn,
+      })),
+      {
+        dateWat: stmtToDate || today,
+        type: 'Closing Balance',
+        dept: 'Finance',
+        method: '—',
+        description: `Closing Balance (${
+          statementPeriod.closingBalanceNgn > 0
+            ? 'Debit'
+            : statementPeriod.closingBalanceNgn < 0
+              ? 'Credit'
+              : 'Settled'
+        })`,
+        ref: 'CLOSE-BAL',
+        staff: user.name,
+        debitNgn: statementPeriod.periodDebitsNgn,
+        creditNgn: statementPeriod.periodPaymentsNgn,
+        runningBalanceNgn: statementPeriod.closingBalanceNgn,
+      },
+    ];
+
     exportToExcel(
-      `Statement_${selectedRow.folio.folioNumber}`,
+      `Statement_${selectedRow.folio.folioNumber}_${stmtFromDate || 'all'}_${stmtToDate || today}`,
       selectedRow.folio.folioNumber,
       [
-        { header: 'Date (WAT)', value: (l) => formatLagosDateTime(l.entry.createdAt) },
-        { header: 'Type', value: (l) => l.entry.entryType },
-        { header: 'Description', value: (l) => l.entry.description },
-        { header: 'Reference', value: (l) => l.entry.transactionRef },
-        { header: 'User', value: (l) => l.entry.staffName },
-        { header: 'Debit (NGN)', value: (l) => l.debitNgn },
-        { header: 'Credit (NGN)', value: (l) => l.creditNgn },
-        {
-          header: 'Running Balance (NGN)',
-          value: (l) => l.runningBalanceNgn,
-        },
+        { header: 'Date (WAT)', value: (r) => r.dateWat },
+        { header: 'Type', value: (r) => r.type },
+        { header: 'Department / Point', value: (r) => r.dept },
+        { header: 'Payment Method', value: (r) => r.method },
+        { header: 'Description', value: (r) => r.description },
+        { header: 'Reference', value: (r) => r.ref },
+        { header: 'User', value: (r) => r.staff },
+        { header: 'Debit (NGN)', value: (r) => r.debitNgn },
+        { header: 'Credit (NGN)', value: (r) => r.creditNgn },
+        { header: 'Running Balance (NGN)', value: (r) => r.runningBalanceNgn },
       ],
-      selectedStatement
+      rowsForExport
     );
   };
 
@@ -577,66 +741,156 @@ export const CityLedgerView: React.FC<CityLedgerViewProps> = ({ state, user, onR
               </button>
             </div>
 
-            <div className="p-6 space-y-6 flex-1">
-              {/* Statement Header Summary */}
-              <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200">
-                <div className="flex flex-wrap gap-6 text-xs">
-                  <div>
-                    <span className="text-slate-500 block">Total Charges</span>
-                    <span className="font-mono font-bold text-sm text-[#0B192C]">
-                      {formatNgn(selectedRow.totalChargesNgn)}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500 block">Payments & Discounts</span>
-                    <span className="font-mono font-bold text-sm text-[#0B192C]">
-                      {formatNgn(selectedRow.totalPaymentsNgn + selectedRow.folio.totalDiscountsNgn)}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500 block">Current Balance</span>
-                    <span
-                      className={`font-mono font-bold text-base ${
-                        selectedRow.balanceNgn > 0
-                          ? 'text-rose-700'
-                          : selectedRow.balanceNgn < 0
-                            ? 'text-emerald-700'
-                            : 'text-slate-700'
+            <div className="p-6 space-y-5 flex-1">
+              {/* Statement Period Date Range Filter */}
+              <div className="bg-[#F8F9FA] border border-slate-200 rounded-lg p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#0B192C] flex items-center gap-1.5">
+                    <Calendar className="w-3.5 h-3.5 text-[#C59B43]" />
+                    Statement Reporting Period
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStmtFromDate('');
+                        setStmtToDate('');
+                      }}
+                      className={`px-2 py-1 border rounded cursor-pointer ${
+                        !stmtFromDate && !stmtToDate
+                          ? 'bg-[#0B192C] text-white border-[#0B192C]'
+                          : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
                       }`}
                     >
-                      {formatNgn(Math.abs(selectedRow.balanceNgn))} ({selectedRow.balanceType})
-                    </span>
+                      All Time
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStmtFromDate(getLagosMonthStart(today));
+                        setStmtToDate(today);
+                      }}
+                      className="px-2 py-1 border border-slate-300 bg-white rounded text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      This Month
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStmtFromDate(addDaysToLagosDate(today, -30));
+                        setStmtToDate(today);
+                      }}
+                      className="px-2 py-1 border border-slate-300 bg-white rounded text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      Last 30 Days
+                    </button>
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handlePrintStatement}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 rounded text-xs font-medium text-[#0B192C] hover:bg-slate-50 cursor-pointer"
-                  >
-                    <Printer className="w-3.5 h-3.5" />
-                    Print / PDF
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleExportStatementExcel}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 rounded text-xs font-medium text-[#0B192C] hover:bg-slate-50 cursor-pointer"
-                  >
-                    <FileSpreadsheet className="w-3.5 h-3.5" />
-                    Excel
-                  </button>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end text-xs">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">From Date</label>
+                    <input
+                      type="date"
+                      value={stmtFromDate}
+                      onChange={(e) => setStmtFromDate(e.target.value)}
+                      className="w-full h-8 px-2.5 border border-slate-300 rounded bg-white font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">To Date</label>
+                    <input
+                      type="date"
+                      value={stmtToDate}
+                      onChange={(e) => setStmtToDate(e.target.value)}
+                      className="w-full h-8 px-2.5 border border-slate-300 rounded bg-white font-mono"
+                    />
+                  </div>
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={handlePrintStatement}
+                      className="inline-flex items-center gap-1.5 h-8 px-3 border border-slate-300 bg-white rounded text-xs font-medium text-[#0B192C] hover:bg-slate-50 cursor-pointer"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      Print / PDF
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleExportStatementExcel}
+                      className="inline-flex items-center gap-1.5 h-8 px-3 bg-[#0B192C] text-white rounded text-xs font-medium hover:bg-[#132844] cursor-pointer"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-[#D6B265]" />
+                      Excel
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Period Opening / Debits / Credits / Adjustments / Closing Strip */}
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
+                <div className="border border-slate-200 rounded p-2.5 bg-white">
+                  <span className="text-[11px] text-slate-500 block">Opening Balance</span>
+                  <span className="font-mono font-bold text-sm text-[#0B192C]">
+                    {formatNgn(Math.abs(statementPeriod.openingBalanceNgn))}
+                  </span>
+                  <span className="block text-[10px] font-mono text-slate-500">
+                    {statementPeriod.openingBalanceNgn > 0
+                      ? 'Debit'
+                      : statementPeriod.openingBalanceNgn < 0
+                        ? 'Credit'
+                        : 'Zero'}
+                  </span>
+                </div>
+                <div className="border border-slate-200 rounded p-2.5 bg-white">
+                  <span className="text-[11px] text-slate-500 block">Period Debits</span>
+                  <span className="font-mono font-bold text-sm text-rose-700">
+                    +{formatNgn(statementPeriod.periodDebitsNgn)}
+                  </span>
+                  <span className="block text-[10px] text-slate-500">Charges posted</span>
+                </div>
+                <div className="border border-slate-200 rounded p-2.5 bg-white">
+                  <span className="text-[11px] text-slate-500 block">Period Credits</span>
+                  <span className="font-mono font-bold text-sm text-emerald-700">
+                    -{formatNgn(statementPeriod.periodPaymentsNgn)}
+                  </span>
+                  <span className="block text-[10px] text-slate-500">Payments received</span>
+                </div>
+                <div className="border border-slate-200 rounded p-2.5 bg-white">
+                  <span className="text-[11px] text-slate-500 block">Adjustments</span>
+                  <span className="font-mono font-bold text-sm text-amber-700">
+                    {statementPeriod.periodAdjustmentsNgn >= 0 ? '+' : ''}
+                    {formatNgn(statementPeriod.periodAdjustmentsNgn)}
+                  </span>
+                  <span className="block text-[10px] text-slate-500">Discounts / Refunds</span>
+                </div>
+                <div className="border border-[#0B192C] rounded p-2.5 bg-[#0B192C] text-white">
+                  <span className="text-[11px] text-slate-300 block">Closing Balance</span>
+                  <span className="font-mono font-bold text-sm text-[#D6B265]">
+                    {formatNgn(Math.abs(statementPeriod.closingBalanceNgn))}
+                  </span>
+                  <span className="block text-[10px] font-mono text-slate-300">
+                    {statementPeriod.closingBalanceNgn > 0
+                      ? 'Debit (Receivable)'
+                      : statementPeriod.closingBalanceNgn < 0
+                        ? 'Credit (Owed to Guest)'
+                        : 'Settled'}
+                  </span>
                 </div>
               </div>
 
               {/* Chronological Breakdown Table */}
               <div>
-                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">
-                  Chronological Balance Breakdown
-                </h3>
+                <div className="flex items-center justify-between mb-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                    Chronological Transaction Statement ({statementPeriod.lines.length} entries)
+                  </h3>
+                  <span className="text-[11px] text-slate-500">Click any transaction row for full details</span>
+                </div>
                 <div className="border border-slate-200 rounded-md overflow-x-auto">
                   <table className="w-full text-xs text-left">
                     <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 text-[11px]">
                       <tr>
+                        <th className="px-2 py-2 w-6" aria-label="Expand transaction" />
                         <th className="px-3 py-2 font-semibold">Date (WAT)</th>
                         <th className="px-3 py-2 font-semibold">Description</th>
                         <th className="px-3 py-2 font-semibold">Reference</th>
@@ -647,41 +901,149 @@ export const CityLedgerView: React.FC<CityLedgerViewProps> = ({ state, user, onR
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {selectedStatement.map(({ entry, debitNgn, creditNgn, runningBalanceNgn }) => (
-                        <tr
-                          key={entry.id}
-                          className={entry.isCorporateSurcharge ? 'bg-amber-50/60' : undefined}
-                        >
-                          <td className="px-3 py-2 font-mono text-[11px] text-slate-600 whitespace-nowrap">
-                            {formatLagosDateTime(entry.createdAt)}
+                      {stmtFromDate && (
+                        <tr className="bg-slate-50/70 font-mono text-[11px]">
+                          <td className="px-2 py-2" />
+                          <td className="px-3 py-2 text-slate-600">{stmtFromDate}</td>
+                          <td className="px-3 py-2 font-sans font-semibold text-[#0B192C]" colSpan={3}>
+                            Opening Balance Brought Forward (Before {stmtFromDate})
                           </td>
-                          <td className="px-3 py-2">
-                            <span className="font-medium text-[#0B192C]">{entry.description}</span>
-                            <span className="block text-[10px] text-slate-500">
-                              {entry.entryType} · {entry.department}
-                              {entry.isCorporateSurcharge && entry.surchargeMeta
-                                ? ` · Rate: ${entry.surchargeMeta.type} (${entry.surchargeMeta.pct}% / ${formatNgn(entry.surchargeMeta.fixedNgn)})`
-                                : ''}
-                            </span>
+                          <td className="px-3 py-2 text-right text-rose-700">
+                            {statementPeriod.openingBalanceNgn > 0
+                              ? formatNgn(statementPeriod.openingBalanceNgn)
+                              : '—'}
                           </td>
-                          <td className="px-3 py-2 font-mono text-[11px] text-slate-600">
-                            {entry.transactionRef}
+                          <td className="px-3 py-2 text-right text-emerald-700">
+                            {statementPeriod.openingBalanceNgn < 0
+                              ? formatNgn(Math.abs(statementPeriod.openingBalanceNgn))
+                              : '—'}
                           </td>
-                          <td className="px-3 py-2 text-slate-700">{entry.staffName}</td>
-                          <td className="px-3 py-2 text-right font-mono tabular-nums text-rose-700">
-                            {debitNgn > 0 ? formatNgn(debitNgn) : '—'}
-                          </td>
-                          <td className="px-3 py-2 text-right font-mono tabular-nums text-emerald-700">
-                            {creditNgn > 0 ? formatNgn(creditNgn) : '—'}
-                          </td>
-                          <td className="px-3 py-2 text-right font-mono font-semibold tabular-nums whitespace-nowrap">
-                            {formatNgn(Math.abs(runningBalanceNgn))}{' '}
-                            <span className="text-[10px] text-slate-500">
-                              {runningBalanceNgn > 0 ? 'Dr' : runningBalanceNgn < 0 ? 'Cr' : ''}
-                            </span>
+                          <td className="px-3 py-2 text-right font-bold text-[#0B192C] whitespace-nowrap">
+                            {formatBalLabel(statementPeriod.openingBalanceNgn)}
                           </td>
                         </tr>
-                      ))}
+                      )}
+                      {statementPeriod.lines.length === 0 ? (
+                        <tr>
+                          <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
+                            No transactions recorded within the selected date range.
+                          </td>
+                        </tr>
+                      ) : (
+                        statementPeriod.lines.map(({ entry, debitNgn, creditNgn, runningBalanceNgn }) => {
+                          const isExp = expandedStmtEntryId === entry.id;
+                          return (
+                            <React.Fragment key={entry.id}>
+                              <tr
+                                onClick={() => setExpandedStmtEntryId(isExp ? null : entry.id)}
+                                className={`cursor-pointer hover:bg-slate-50 transition-colors ${
+                                  entry.isCorporateSurcharge ? 'bg-amber-50/60' : ''
+                                }`}
+                              >
+                                <td className="px-2 py-2 text-slate-400">
+                                  {isExp ? (
+                                    <ChevronDown className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <ChevronRight className="w-3.5 h-3.5" />
+                                  )}
+                                </td>
+                                <td className="px-3 py-2 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                                  {formatLagosDateTime(entry.createdAt)}
+                                </td>
+                                <td className="px-3 py-2">
+                                  <span className="font-medium text-[#0B192C]">{entry.description}</span>
+                                  <span className="block text-[10px] text-slate-500">
+                                    {entry.entryType} · {entry.department}
+                                    {entry.isCorporateSurcharge && entry.surchargeMeta
+                                      ? ` · Rate: ${entry.surchargeMeta.type} (${entry.surchargeMeta.pct}% / ${formatNgn(entry.surchargeMeta.fixedNgn)})`
+                                      : ''}
+                                  </span>
+                                </td>
+                                <td className="px-3 py-2 font-mono text-[11px] text-slate-600">
+                                  {entry.transactionRef}
+                                </td>
+                                <td className="px-3 py-2 text-slate-700">{entry.staffName}</td>
+                                <td className="px-3 py-2 text-right font-mono tabular-nums text-rose-700">
+                                  {debitNgn > 0 ? formatNgn(debitNgn) : '—'}
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono tabular-nums text-emerald-700">
+                                  {creditNgn > 0 ? formatNgn(creditNgn) : '—'}
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono font-semibold tabular-nums whitespace-nowrap">
+                                  {formatNgn(Math.abs(runningBalanceNgn))}{' '}
+                                  <span className="text-[10px] text-slate-500">
+                                    {runningBalanceNgn > 0 ? 'Dr' : runningBalanceNgn < 0 ? 'Cr' : ''}
+                                  </span>
+                                </td>
+                              </tr>
+                              {isExp && (
+                                <tr className="bg-[#F8F9FA]">
+                                  <td colSpan={8} className="px-6 py-3 text-[11px] text-slate-700">
+                                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                                      <div>
+                                        <span className="text-slate-500 block">Department / Sales Point</span>
+                                        <span className="font-semibold text-[#0B192C]">
+                                          {entry.department} · {entry.salesPoint}
+                                        </span>
+                                      </div>
+                                      <div>
+                                        <span className="text-slate-500 block">Payment Channel</span>
+                                        <span className="font-semibold text-[#0B192C]">
+                                          {entry.paymentMethod}
+                                        </span>
+                                      </div>
+                                      <div>
+                                        <span className="text-slate-500 block">Posted By (Staff)</span>
+                                        <span className="font-semibold text-[#0B192C]">
+                                          {entry.staffName} ({entry.staffId})
+                                        </span>
+                                      </div>
+                                      <div>
+                                        <span className="text-slate-500 block">Transaction Reference</span>
+                                        <span className="font-mono font-semibold text-[#0B192C]">
+                                          {entry.transactionRef}
+                                        </span>
+                                      </div>
+                                    </div>
+                                    {entry.terminalPayment && (
+                                      <p className="mt-2 font-mono text-slate-600">
+                                        POS Terminal: {entry.terminalPayment.terminalId} ·{' '}
+                                        {entry.terminalPayment.provider} · RRN {entry.terminalPayment.rrn}
+                                      </p>
+                                    )}
+                                    {entry.isCorporateSurcharge && entry.surchargeMeta && (
+                                      <p className="mt-2 font-mono text-amber-800">
+                                        Corporate Surcharge Formula: {entry.surchargeMeta.type} ·{' '}
+                                        {entry.surchargeMeta.pct}% on{' '}
+                                        {formatNgn(entry.surchargeMeta.subtotalNgn)} + Fixed{' '}
+                                        {formatNgn(entry.surchargeMeta.fixedNgn)}
+                                      </p>
+                                    )}
+                                  </td>
+                                </tr>
+                              )}
+                            </React.Fragment>
+                          );
+                        })
+                      )}
+                      <tr className="bg-[#0B192C]/5 border-t border-slate-300 font-semibold">
+                        <td className="px-2 py-2.5" />
+                        <td className="px-3 py-2.5 font-mono text-[11px] text-slate-600">
+                          {stmtToDate || today}
+                        </td>
+                        <td className="px-3 py-2.5 text-[#0B192C]" colSpan={3}>
+                          Closing Balance ({stmtFromDate || 'Start'} → {stmtToDate || 'Current'})
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums text-rose-700">
+                          {formatNgn(statementPeriod.periodDebitsNgn)}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums text-emerald-700">
+                          {formatNgn(statementPeriod.periodPaymentsNgn)}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums font-bold text-[#0B192C] whitespace-nowrap">
+                          {formatBalLabel(statementPeriod.closingBalanceNgn)}
+                        </td>
+                      </tr>
                     </tbody>
                   </table>
                 </div>

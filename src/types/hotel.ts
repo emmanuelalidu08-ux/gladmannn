@@ -306,6 +306,50 @@ export interface Reservation {
   createdByName: string;
 }
 
+export interface RoomChangeRecord {
+  id: string;
+  changeRef: string;
+  branchId: string;
+  reservationId: string;
+  bookingRef: string;
+  folioId: string | null;
+  folioNumber: string | null;
+  guestName: string;
+  previousRoomId: string;
+  previousRoomNumber: string;
+  newRoomId: string;
+  newRoomNumber: string;
+  previousRateNgn: number;
+  newRateNgn: number;
+  reason: string;
+  staffId: string;
+  staffName: string;
+  staffRole: string;
+  createdAt: string;
+}
+
+export interface GuestSearchResult {
+  reservationId: string;
+  bookingRef: string;
+  folioId: string | null;
+  folioNumber: string | null;
+  guestName: string;
+  guestPhone: string;
+  guestEmail: string;
+  guestIdType: string;
+  guestIdMasked: string;
+  roomId: string;
+  roomNumber: string;
+  roomType: string;
+  status: ReservationStatus;
+  folioStatus: 'Open' | 'Closed' | null;
+  checkInDate: string;
+  checkOutDate: string;
+  balanceNgn: number;
+  corporateOrganizationName?: string | null;
+  roomChangeCount: number;
+}
+
 export type PosTerminalProvider =
   | 'Paystack Terminal'
   | 'Moniepoint POS'
@@ -558,6 +602,15 @@ export interface OrderLineItem {
 
 export type FolioChargeStatus = 'Pending Front Desk Receipt' | 'Posted to Folio' | 'Rejected';
 
+export interface OrderStatusAuditEntry {
+  status: string;
+  actorStaffId: string;
+  actorName: string;
+  actorRole: string;
+  note?: string;
+  changedAt: string;
+}
+
 export interface PosOrder {
   id: string;
   branchId?: string;
@@ -580,7 +633,8 @@ export interface PosOrder {
   voidAdminNote?: string;
   voidedByName?: string | null;
   voidedAt?: string | null;
-  status: 'Pending' | 'Preparing' | 'Served' | 'Settled';
+  status: 'Pending' | 'Preparing' | 'Served' | 'Settled' | 'Cancelled';
+  statusHistory?: OrderStatusAuditEntry[];
   staffId: string;
   staffName: string;
   createdAt: string;
@@ -617,7 +671,8 @@ export interface LaundryOrder {
   voidAdminNote?: string;
   voidedByName?: string | null;
   voidedAt?: string | null;
-  status: 'Received' | 'Washing' | 'Ironing' | 'Ready' | 'Delivered';
+  status: 'Received' | 'Washing' | 'Ironing' | 'Ready' | 'Delivered' | 'Cancelled';
+  statusHistory?: OrderStatusAuditEntry[];
   staffId: string;
   staffName: string;
   createdAt: string;
@@ -856,6 +911,67 @@ export interface InventoryMovement {
   shiftRef?: string;
   issuedTo?: string;
   createdAt: string;
+}
+
+export type GrnStatus = 'Issued' | 'Void Requested' | 'Voided';
+
+export interface GoodsReceivedNoteLine {
+  itemId: string;
+  sku: string;
+  itemName: string;
+  department: DepartmentName;
+  unit: string;
+  quantity: number;
+  unitCostNgn: number;
+  lineTotalNgn: number;
+  previousStoreStock: number;
+  newStoreStock: number;
+}
+
+export interface GrnAuditEntry {
+  id: string;
+  action: 'Issued' | 'Void Requested' | 'Void Approved' | 'Void Rejected';
+  actorStaffId: string;
+  actorName: string;
+  actorRole: string;
+  note: string;
+  createdAt: string;
+}
+
+export interface GoodsReceivedNote {
+  id: string;
+  grnNumber: string;
+  branchId: string;
+  source: 'Direct Receipt' | 'Purchase Request';
+  purchaseRequestId?: string | null;
+  purchaseRequestRef?: string | null;
+  supplierName: string;
+  receivedDate: string;
+  notes: string;
+  items: GoodsReceivedNoteLine[];
+  totalUnits: number;
+  totalValueNgn: number;
+  status: GrnStatus;
+  createdByStaffId: string;
+  createdByName: string;
+  createdAt: string;
+  voidRequest?: {
+    reason: string;
+    requestedByStaffId: string;
+    requestedByName: string;
+    requestedByRole: string;
+    requestedAt: string;
+  } | null;
+  voidResolution?: {
+    decision: 'Approved' | 'Rejected';
+    actorStaffId: string;
+    actorName: string;
+    actorRole: string;
+    comment: string;
+    resolvedAt: string;
+    reversalMovementRefs?: string[];
+  } | null;
+  auditTrail: GrnAuditEntry[];
 }
 
 export interface LedgerTransaction {
@@ -1207,6 +1323,7 @@ export interface ManagementStateSnapshot {
   categories: RoomCategory[];
   rooms: Room[];
   reservations: Reservation[];
+  roomChanges: RoomChangeRecord[];
   folios: Folio[];
   folioEntries: FolioEntry[];
   pendingFolioCharges: PendingFolioCharge[];
@@ -1224,6 +1341,7 @@ export interface ManagementStateSnapshot {
   marketLists: MarketListRecord[];
   purchaseCommitments: PurchaseCommitment[];
   purchaseRequests: PurchaseRequest[];
+  goodsReceivedNotes: GoodsReceivedNote[];
   inventoryMovements: InventoryMovement[];
   ledgerTransactions: LedgerTransaction[];
   expenses: ExpenseRecord[];

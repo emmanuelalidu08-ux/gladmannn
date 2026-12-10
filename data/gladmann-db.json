@@ -5534,7 +5534,8 @@
     "backup": 3,
     "marketList": 2,
     "purchaseReq": 4,
-    "notification": 5
+    "notification": 5,
+    "roomChange": 1
   },
   "branches": [
     {
@@ -7375,7 +7376,9 @@
       "targetTab": "inventory",
       "resourceType": "PurchaseRequest",
       "resourceId": "pr_2",
-      "readByStaffIds": [],
+      "readByStaffIds": [
+        "stf_fd_sup"
+      ],
       "createdAt": "2026-11-29T01:20:30.885Z"
     },
     {
@@ -7433,6 +7436,105 @@
       "resourceId": "pr_3",
       "readByStaffIds": [],
       "createdAt": "2026-11-23T12:10:00+01:00"
+    }
+  ],
+  "roomChanges": [],
+  "goodsReceivedNotes": [
+    {
+      "id": "grn_legacy_GRN_2611_01",
+      "grnNumber": "GRN-2611-01",
+      "branchId": "br_vi",
+      "source": "Direct Receipt",
+      "supplierName": "Eko Prime Meats & Seafood Ltd",
+      "receivedDate": "2026-11-17",
+      "notes": "Multi-item Central Store delivery verified",
+      "items": [
+        {
+          "itemId": "inv_1",
+          "sku": "FB-PRW-01",
+          "itemName": "Fresh Atlantic King Prawns (Portion)",
+          "department": "Restaurant",
+          "unit": "portions",
+          "quantity": 40,
+          "unitCostNgn": 9500,
+          "lineTotalNgn": 380000,
+          "previousStoreStock": 35,
+          "newStoreStock": 75
+        },
+        {
+          "itemId": "inv_3",
+          "sku": "BAR-GLF-18",
+          "itemName": "Glenfiddich 18YO Single Malt (Shots)",
+          "department": "Bar",
+          "unit": "shots",
+          "quantity": 24,
+          "unitCostNgn": 11000,
+          "lineTotalNgn": 264000,
+          "previousStoreStock": 24,
+          "newStoreStock": 48
+        }
+      ],
+      "totalUnits": 64,
+      "totalValueNgn": 644000,
+      "status": "Issued",
+      "createdByStaffId": "staff_inv",
+      "createdByName": "Ibrahim Danjuma",
+      "createdAt": "2026-11-17T14:20:00+01:00",
+      "voidRequest": null,
+      "voidResolution": null,
+      "auditTrail": [
+        {
+          "id": "grna_GRN-2611-01",
+          "action": "Issued",
+          "actorStaffId": "staff_inv",
+          "actorName": "Ibrahim Danjuma",
+          "actorRole": "Inventory",
+          "note": "GRN GRN-2611-01 issued for 64 unit(s).",
+          "createdAt": "2026-11-17T14:20:00+01:00"
+        }
+      ]
+    },
+    {
+      "id": "grn_legacy_GRN_2611_02",
+      "grnNumber": "GRN-2611-02",
+      "branchId": "br_vi",
+      "source": "Direct Receipt",
+      "supplierName": "Lagos Luxury Textiles Ltd",
+      "receivedDate": "2026-11-16",
+      "notes": "Linen replenishment batch received into Central Store",
+      "items": [
+        {
+          "itemId": "inv_5",
+          "sku": "HK-LIN-01",
+          "itemName": "Egyptian Cotton King Linen Set",
+          "department": "Housekeeping",
+          "unit": "sets",
+          "quantity": 30,
+          "unitCostNgn": 38000,
+          "lineTotalNgn": 1140000,
+          "previousStoreStock": 25,
+          "newStoreStock": 55
+        }
+      ],
+      "totalUnits": 30,
+      "totalValueNgn": 1140000,
+      "status": "Issued",
+      "createdByStaffId": "staff_inv",
+      "createdByName": "Ibrahim Danjuma",
+      "createdAt": "2026-11-16T12:00:00+01:00",
+      "voidRequest": null,
+      "voidResolution": null,
+      "auditTrail": [
+        {
+          "id": "grna_GRN-2611-02",
+          "action": "Issued",
+          "actorStaffId": "staff_inv",
+          "actorName": "Ibrahim Danjuma",
+          "actorRole": "Inventory",
+          "note": "GRN GRN-2611-02 issued for 30 unit(s).",
+          "createdAt": "2026-11-16T12:00:00+01:00"
+        }
+      ]
     }
   ]
 }

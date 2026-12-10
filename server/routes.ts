@@ -1,12 +1,16 @@
 import express from 'express';
 import type {
   DepartmentName,
+  GoodsReceivedNote,
+  GoodsReceivedNoteLine,
+  GuestSearchResult,
   HandoverModuleScope,
   OperationalUnitName,
   PaymentMethod,
   PosRecipeCosting,
   PosTerminalProvider,
   RecipeIngredientLine,
+  RoomChangeRecord,
   RoomStatus,
   SalesPointName,
   ShiftHandover,
@@ -27,6 +31,7 @@ import {
   createAuthMiddleware,
   createMfaChallenge,
   CSRF_COOKIE_NAME,
+  decryptSensitive,
   encryptSensitive,
   extractDeviceMetadata,
   generateCsrfToken,
@@ -45,6 +50,8 @@ import {
 } from './auth.ts';
 import {
   broadcastRfidEvent,
+  generateNextGrnNumber,
+  getAllowedBranchIdsForUser,
   getDbSnapshot,
   getManagementSnapshot,
   getPublicCatalog,
@@ -1691,6 +1698,269 @@ export function createApiRouter() {
     }
   });
 
+  // Room Change / Transfer (Preserves historical room assignments & creates auditable RoomChangeRecord)
+  router.post(
+    '/staff/reservations/:id/change-room',
+    requireStaff(['Super Administrator', 'Administrator', 'Supervisor', 'Receptionist']),
+    async (req: AuthedRequest, res) => {
+      const { newRoomId, reason } = req.body ?? {};
+      const cleanReason = sanitizePlainText(reason, 280);
+      if (!newRoomId || cleanReason.length < 4) {
+        res.status(400).json({ error: 'Select a target room and provide a room-change reason (min 4 characters).' });
+        return;
+      }
+
+      try {
+        const result = await withTransaction((db) => {
+          assertSupervisorUnit(req.staffUser!, ['Front Desk & Rooms']);
+          const resv = db.reservations.find((r) => r.id === req.params.id);
+          if (!resv) throw new Error('Reservation not found.');
+          if (resv.status !== 'Confirmed' && resv.status !== 'Checked In') {
+            throw new Error(`Room change is only allowed for Confirmed or Checked In stays (current: ${resv.status}).`);
+          }
+          if (resv.roomId === newRoomId) {
+            throw new Error(`Guest is already assigned to Room ${resv.roomNumber}.`);
+          }
+
+          const oldRoom = db.rooms.find((r) => r.id === resv.roomId);
+          const newRoom = db.rooms.find((r) => r.id === newRoomId);
+          if (!newRoom) throw new Error('Selected target room was not found.');
+          if ((newRoom.branchId || 'br_vi') !== (resv.branchId || 'br_vi')) {
+            throw new Error('Intra-hotel room change requires a room in the same branch. Use Branch Transfers for inter-branch moves.');
+          }
+          if (
+            newRoom.status === 'Occupied' ||
+            newRoom.status === 'Reserved' ||
+            newRoom.status === 'Under Maintenance' ||
+            newRoom.status === 'Out of Service'
+          ) {
+            throw new Error(`Target Room ${newRoom.roomNumber} is currently ${newRoom.status} and unavailable for transfer.`);
+          }
+
+          const conflict = db.reservations.find(
+            (other) =>
+              other.id !== resv.id &&
+              other.roomId === newRoom.id &&
+              (other.status === 'Confirmed' || other.status === 'Checked In') &&
+              datesOverlap(resv.checkInDate, resv.checkOutDate, other.checkInDate, other.checkOutDate)
+          );
+          if (conflict) {
+            throw new Error(
+              `Room ${newRoom.roomNumber} has an overlapping reservation (${conflict.bookingRef} · ${conflict.guestName}).`
+            );
+          }
+
+          const nowIso = new Date().toISOString();
+          const todayLagos = getLagosDateString();
+          const previousRoomId = resv.roomId;
+          const previousRoomNumber = resv.roomNumber;
+          const previousRateNgn = resv.nightlyRateNgn;
+
+          // Update old room status while clearing active stay pointers
+          if (oldRoom && oldRoom.activeReservationId === resv.id) {
+            oldRoom.status = resv.status === 'Checked In' ? 'Awaiting Cleaning' : 'Available';
+            oldRoom.activeReservationId = null;
+            oldRoom.activeFolioId = null;
+            oldRoom.activeRfidCardId = null;
+            oldRoom.notes = `Guest transferred from Rm ${previousRoomNumber} to Rm ${newRoom.roomNumber} on ${todayLagos}`;
+          }
+
+          // Update reservation current room assignment (prior stays preserved in roomChanges & historical folioEntries)
+          resv.roomId = newRoom.id;
+          resv.roomNumber = newRoom.roomNumber;
+          resv.categoryId = newRoom.categoryId;
+
+          const linkedFolio = resv.folioId ? db.folios.find((f) => f.id === resv.folioId) : null;
+          if (linkedFolio) {
+            linkedFolio.roomId = newRoom.id;
+            linkedFolio.roomNumber = newRoom.roomNumber;
+          }
+
+          // Assign target room
+          newRoom.status = resv.status === 'Checked In' ? 'Occupied' : 'Reserved';
+          newRoom.activeReservationId = resv.id;
+          newRoom.activeFolioId = resv.folioId || null;
+          newRoom.notes = `Room change from Rm ${previousRoomNumber}: ${cleanReason}`;
+
+          // Re-link any active RFID keycard silently on backend for hardware door locks
+          let transferredCardUid: string | null = null;
+          for (const card of db.rfidCards) {
+            if (card.reservationId === resv.id && card.status === 'Active') {
+              card.roomId = newRoom.id;
+              card.roomNumber = newRoom.roomNumber;
+              newRoom.activeRfidCardId = card.id;
+              transferredCardUid = card.cardUid;
+              db.rfidAccessLogs.unshift({
+                id: `rlog_${Date.now()}_rc`,
+                branchId: resv.branchId || 'br_vi',
+                cardUid: card.cardUid,
+                roomNumber: newRoom.roomNumber,
+                guestName: resv.guestName,
+                eventType: 'Keycard Issued',
+                staffId: req.staffUser!.id,
+                staffName: req.staffUser!.name,
+                staffRole: req.staffUser!.role,
+                result: 'Granted',
+                reason: `Room change sync: Rm ${previousRoomNumber} → Rm ${newRoom.roomNumber}`,
+                scannedAt: nowIso,
+              });
+            }
+          }
+
+          if (!Array.isArray(db.roomChanges)) db.roomChanges = [];
+          if (typeof db.counters.roomChange !== 'number') {
+            db.counters.roomChange = db.roomChanges.length + 1;
+          }
+          const seq = db.counters.roomChange++;
+          const changeRef = `RMC-2611-${String(seq).padStart(3, '0')}`;
+
+          const record: RoomChangeRecord = {
+            id: `rmc_${Date.now()}_${seq}`,
+            changeRef,
+            branchId: resv.branchId || req.staffUser!.branchId || 'br_vi',
+            reservationId: resv.id,
+            bookingRef: resv.bookingRef,
+            folioId: linkedFolio?.id || null,
+            folioNumber: linkedFolio?.folioNumber || null,
+            guestName: resv.guestName,
+            previousRoomId,
+            previousRoomNumber,
+            newRoomId: newRoom.id,
+            newRoomNumber: newRoom.roomNumber,
+            previousRateNgn,
+            newRateNgn: newRoom.rateNgn,
+            reason: cleanReason,
+            staffId: req.staffUser!.id,
+            staffName: req.staffUser!.name,
+            staffRole: req.staffUser!.role,
+            createdAt: nowIso,
+          };
+
+          db.roomChanges.unshift(record);
+
+          db.activityLogs.unshift({
+            id: `act_${Date.now()}`,
+            branchId: record.branchId,
+            action: 'Guest Room Change Recorded',
+            department: 'Front Desk',
+            actorName: req.staffUser!.name,
+            actorRole: req.staffUser!.role,
+            details: `${changeRef}: ${resv.guestName} (${resv.bookingRef}${linkedFolio ? ` / ${linkedFolio.folioNumber}` : ''}) moved Rm ${previousRoomNumber} → Rm ${newRoom.roomNumber}. Reason: ${cleanReason}`,
+            createdAt: nowIso,
+          });
+
+          recordSecurityAudit(db, {
+            actorStaffId: req.staffUser!.id,
+            actorName: req.staffUser!.name,
+            actorRole: req.staffUser!.role,
+            branchId: record.branchId,
+            action: 'Front Desk Room Change',
+            resourceType: 'RoomChangeRecord',
+            resourceId: changeRef,
+            summary: `${resv.guestName} moved from Room ${previousRoomNumber} to Room ${newRoom.roomNumber} (${cleanReason})${transferredCardUid ? ` · Door lock synced` : ''}`,
+            ipAddress: req.ip,
+          });
+
+          return {
+            roomChange: record,
+            reservation: { ...resv, idNumberEncrypted: undefined },
+            folio: linkedFolio,
+            previousRoom: oldRoom,
+            newRoom,
+          };
+        });
+
+        res.status(201).json(result);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to process room change.' });
+      }
+    }
+  );
+
+  // Enhanced Guest Search across current & historical records (Folio #, Name, Guest ID, Phone, Booking Ref)
+  router.get(
+    '/staff/front-desk/guest-search',
+    requireStaff(['Super Administrator', 'Administrator', 'Supervisor', 'Receptionist', 'Auditor']),
+    (req: AuthedRequest, res) => {
+      try {
+        assertSupervisorUnit(req.staffUser!, ['Front Desk & Rooms', 'Finance & Accounts']);
+        const db = getDbSnapshot();
+        const allowedBranches = getAllowedBranchIdsForUser(db, req.staffUser!);
+        const qRaw = String(req.query.q || '').trim().toLowerCase();
+
+        const scopedReservations = db.reservations.filter(
+          (r) => !allowedBranches || allowedBranches.has(r.branchId || 'br_vi')
+        );
+        const folioById = new Map(db.folios.map((f) => [f.id, f]));
+        const folioByResId = new Map(db.folios.map((f) => [f.reservationId, f]));
+        const roomById = new Map(db.rooms.map((rm) => [rm.id, rm]));
+        const roomChangesCountByRes = new Map<string, number>();
+        for (const rc of db.roomChanges || []) {
+          roomChangesCountByRes.set(rc.reservationId, (roomChangesCountByRes.get(rc.reservationId) || 0) + 1);
+        }
+
+        const results: GuestSearchResult[] = [];
+        for (const r of scopedReservations) {
+          const folio = (r.folioId ? folioById.get(r.folioId) : undefined) || folioByResId.get(r.id) || null;
+          const room = roomById.get(r.roomId);
+          const decryptedId = r.idNumberEncrypted ? decryptSensitive(r.idNumberEncrypted) : '';
+          const maskedId = r.idNumber || maskSensitive(decryptedId);
+
+          if (qRaw) {
+            const hay = [
+              r.guestName,
+              r.guestPhone,
+              r.guestEmail,
+              r.bookingRef,
+              r.roomNumber,
+              folio?.folioNumber || '',
+              maskedId,
+              decryptedId,
+              r.corporateOrganizationName || '',
+            ]
+              .join(' ')
+              .toLowerCase();
+            if (!hay.includes(qRaw)) continue;
+          }
+
+          results.push({
+            reservationId: r.id,
+            bookingRef: r.bookingRef,
+            folioId: folio?.id || null,
+            folioNumber: folio?.folioNumber || null,
+            guestName: r.guestName,
+            guestPhone: r.guestPhone,
+            guestEmail: r.guestEmail,
+            guestIdType: r.idType,
+            guestIdMasked: maskedId || '—',
+            roomId: r.roomId,
+            roomNumber: r.roomNumber,
+            roomType: room?.roomType || 'Guest Room',
+            status: r.status,
+            folioStatus: folio?.status || null,
+            checkInDate: r.checkInDate,
+            checkOutDate: r.checkOutDate,
+            balanceNgn: folio?.balanceNgn ?? Math.max(0, r.roomSubtotalNgn - r.discountNgn - r.depositNgn),
+            corporateOrganizationName: r.corporateOrganizationName || folio?.corporateOrganizationName || null,
+            roomChangeCount: roomChangesCountByRes.get(r.id) || 0,
+          });
+        }
+
+        results.sort((a, b) => {
+          const activeOrder = (st: string) =>
+            st === 'Checked In' ? 0 : st === 'Confirmed' ? 1 : st === 'Checked Out' ? 2 : 3;
+          const diff = activeOrder(a.status) - activeOrder(b.status);
+          if (diff !== 0) return diff;
+          return b.checkInDate.localeCompare(a.checkInDate);
+        });
+
+        res.json({ results: results.slice(0, 100), totalCount: results.length });
+      } catch (err) {
+        res.status(403).json({ error: err instanceof Error ? err.message : 'Unable to search guest records.' });
+      }
+    }
+  );
+
   router.post('/staff/folios/:id/entries', requireStaff(['Super Administrator', 'Administrator', 'Supervisor', 'Receptionist']), async (req: AuthedRequest, res) => {
     const { entryType, department, description, amountNgn, paymentMethod, terminalPayment: terminalPayload } = req.body ?? {};
     const amount = Math.round(Number(amountNgn || 0));
@@ -2291,6 +2561,16 @@ export function createApiRouter() {
           ...(orderTerminalPayment ? { terminalPayment: orderTerminalPayment } : {}),
           ...(folioChargeStatus ? { folioChargeStatus } : {}),
           status: 'Pending' as const,
+          statusHistory: [
+            {
+              status: 'Pending',
+              actorStaffId: req.staffUser!.id,
+              actorName: req.staffUser!.name,
+              actorRole: req.staffUser!.role,
+              note: `Order created at ${sp} (${validMethod})`,
+              changedAt: nowIso,
+            },
+          ],
           staffId: req.staffUser!.id,
           staffName: req.staffUser!.name,
           createdAt: nowIso,
@@ -2319,9 +2599,18 @@ export function createApiRouter() {
   });
 
   router.patch('/staff/pos/orders/:id/status', requireStaff(['Super Administrator', 'Administrator', 'Supervisor', 'Waiter']), async (req: AuthedRequest, res) => {
-    const { status } = req.body ?? {};
-    if (!['Pending', 'Preparing', 'Served', 'Settled'].includes(status)) {
+    const { status, note } = req.body ?? {};
+    if (!['Pending', 'Preparing', 'Served', 'Settled', 'Cancelled'].includes(status)) {
       res.status(400).json({ error: 'Invalid POS order status.' });
+      return;
+    }
+    const cleanNote = sanitizePlainText(note || '', 200);
+    if (status === 'Cancelled' && req.staffUser!.role === 'Waiter') {
+      res.status(403).json({ error: 'Waiters cannot cancel orders directly. Request Supervisor or Administrator cancellation.' });
+      return;
+    }
+    if (status === 'Cancelled' && cleanNote.length < 4) {
+      res.status(400).json({ error: 'Provide a clear reason (min 4 characters) when cancelling an order.' });
       return;
     }
 
@@ -2330,6 +2619,9 @@ export function createApiRouter() {
         assertSupervisorUnit(req.staffUser!, ['Restaurant & Bar POS']);
         const target = db.posOrders.find((o) => o.id === req.params.id);
         if (!target) throw new Error('Order not found.');
+        if (target.voidStatus === 'Voided') {
+          throw new Error('Voided orders cannot change fulfilment status.');
+        }
         const spUnit: OperationalUnitName =
           target.salesPoint === 'Sky Lounge Bar'
             ? 'Bar'
@@ -2337,8 +2629,52 @@ export function createApiRouter() {
               ? 'Pool Bar'
               : 'Main Restaurant';
         assertNoBlockingHandover(db, req.staffUser!, 'POS', [spUnit]);
+        const prevStatus = target.status;
+        const nowIso = new Date().toISOString();
         target.status = status;
-        if (status === 'Settled' && !target.settledAt) target.settledAt = new Date().toISOString();
+        if (status === 'Settled' && !target.settledAt) target.settledAt = nowIso;
+        if (!Array.isArray(target.statusHistory)) {
+          target.statusHistory = [
+            {
+              status: prevStatus,
+              actorStaffId: target.staffId,
+              actorName: target.staffName,
+              actorRole: 'Staff',
+              note: 'Initial order logged',
+              changedAt: target.createdAt,
+            },
+          ];
+        }
+        target.statusHistory.push({
+          status,
+          actorStaffId: req.staffUser!.id,
+          actorName: req.staffUser!.name,
+          actorRole: req.staffUser!.role,
+          ...(cleanNote ? { note: cleanNote } : {}),
+          changedAt: nowIso,
+        });
+
+        db.activityLogs.unshift({
+          id: `act_${Date.now()}`,
+          branchId: target.branchId || req.staffUser!.branchId || 'br_vi',
+          action: status === 'Cancelled' ? 'POS Order Cancelled' : 'POS Order Status Updated',
+          department: target.department,
+          actorName: req.staffUser!.name,
+          actorRole: req.staffUser!.role,
+          details: `${target.orderRef} (${target.salesPoint}): ${prevStatus} → ${status}${cleanNote ? ` · ${cleanNote}` : ''}`,
+          createdAt: nowIso,
+        });
+        recordSecurityAudit(db, {
+          actorStaffId: req.staffUser!.id,
+          actorName: req.staffUser!.name,
+          actorRole: req.staffUser!.role,
+          branchId: target.branchId || req.staffUser!.branchId || 'br_vi',
+          action: status === 'Cancelled' ? 'POS Order Cancelled' : 'POS Order Status Updated',
+          resourceType: 'PosOrder',
+          resourceId: target.orderRef,
+          summary: `${target.orderRef} status changed ${prevStatus} → ${status}${cleanNote ? ` (${cleanNote})` : ''}`,
+          ipAddress: req.ip,
+        });
         return target;
       });
       res.json({ order });
@@ -2524,6 +2860,16 @@ export function createApiRouter() {
           ...(laundryTerminalPayment ? { terminalPayment: laundryTerminalPayment } : {}),
           ...(folioChargeStatus ? { folioChargeStatus } : {}),
           status: 'Received' as const,
+          statusHistory: [
+            {
+              status: 'Received',
+              actorStaffId: req.staffUser!.id,
+              actorName: req.staffUser!.name,
+              actorRole: req.staffUser!.role,
+              note: `Laundry docket logged (${validMethod})`,
+              changedAt: nowIso,
+            },
+          ],
           staffId: req.staffUser!.id,
           staffName: req.staffUser!.name,
           createdAt: nowIso,
@@ -2548,9 +2894,14 @@ export function createApiRouter() {
   });
 
   router.patch('/staff/laundry/orders/:id/status', requireStaff(['Super Administrator', 'Administrator', 'Supervisor']), async (req: AuthedRequest, res) => {
-    const { status } = req.body ?? {};
-    if (!['Received', 'Washing', 'Ironing', 'Ready', 'Delivered'].includes(status)) {
+    const { status, note } = req.body ?? {};
+    if (!['Received', 'Washing', 'Ironing', 'Ready', 'Delivered', 'Cancelled'].includes(status)) {
       res.status(400).json({ error: 'Invalid laundry status.' });
+      return;
+    }
+    const cleanNote = sanitizePlainText(note || '', 200);
+    if (status === 'Cancelled' && cleanNote.length < 4) {
+      res.status(400).json({ error: 'Provide a clear reason (min 4 characters) when cancelling a laundry docket.' });
       return;
     }
 
@@ -2560,8 +2911,54 @@ export function createApiRouter() {
         assertNoBlockingHandover(db, req.staffUser!, 'POS', ['Laundry Desk']);
         const target = db.laundryOrders.find((o) => o.id === req.params.id);
         if (!target) throw new Error('Laundry order not found.');
+        if (target.voidStatus === 'Voided') {
+          throw new Error('Voided laundry orders cannot change status.');
+        }
+        const prevStatus = target.status;
+        const nowIso = new Date().toISOString();
         target.status = status;
-        target.updatedAt = new Date().toISOString();
+        target.updatedAt = nowIso;
+        if (!Array.isArray(target.statusHistory)) {
+          target.statusHistory = [
+            {
+              status: prevStatus,
+              actorStaffId: target.staffId,
+              actorName: target.staffName,
+              actorRole: 'Staff',
+              note: 'Initial docket received',
+              changedAt: target.createdAt,
+            },
+          ];
+        }
+        target.statusHistory.push({
+          status,
+          actorStaffId: req.staffUser!.id,
+          actorName: req.staffUser!.name,
+          actorRole: req.staffUser!.role,
+          ...(cleanNote ? { note: cleanNote } : {}),
+          changedAt: nowIso,
+        });
+        db.activityLogs.unshift({
+          id: `act_${Date.now()}`,
+          branchId: target.branchId || req.staffUser!.branchId || 'br_vi',
+          action: status === 'Cancelled' ? 'Laundry Order Cancelled' : 'Laundry Order Status Updated',
+          department: 'Laundry',
+          actorName: req.staffUser!.name,
+          actorRole: req.staffUser!.role,
+          details: `${target.orderRef} (${target.guestName}): ${prevStatus} → ${status}${cleanNote ? ` · ${cleanNote}` : ''}`,
+          createdAt: nowIso,
+        });
+        recordSecurityAudit(db, {
+          actorStaffId: req.staffUser!.id,
+          actorName: req.staffUser!.name,
+          actorRole: req.staffUser!.role,
+          branchId: target.branchId || req.staffUser!.branchId || 'br_vi',
+          action: status === 'Cancelled' ? 'Laundry Order Cancelled' : 'Laundry Order Status Updated',
+          resourceType: 'LaundryOrder',
+          resourceId: target.orderRef,
+          summary: `${target.orderRef} status changed ${prevStatus} → ${status}${cleanNote ? ` (${cleanNote})` : ''}`,
+          ipAddress: req.ip,
+        });
         return target;
       });
       res.json({ order });
@@ -2992,7 +3389,7 @@ export function createApiRouter() {
     '/staff/inventory/restock',
     requireStaff(['Super Administrator', 'Administrator', 'Supervisor', 'Inventory']),
     async (req: AuthedRequest, res) => {
-      const { itemId, quantity, unitCostNgn, items, reference, supplierName, notes } = req.body ?? {};
+      const { itemId, quantity, unitCostNgn, items, supplierName, notes } = req.body ?? {};
       const rawLines: Array<{ itemId: string; quantity: number; unitCostNgn?: number }> =
         Array.isArray(items) && items.length > 0
           ? items
@@ -3009,17 +3406,17 @@ export function createApiRouter() {
         const result = await withTransaction((db) => {
           assertSupervisorUnit(req.staffUser!, ['Inventory & Store']);
           assertNoBlockingHandover(db, req.staffUser!, 'Inventory');
-          if (typeof db.counters.grn !== 'number') db.counters.grn = 3;
 
-          const grnSeq = db.counters.grn++;
-          const cleanRefInput = typeof reference === 'string' ? reference.trim() : '';
-          const resolvedRef =
-            cleanRefInput && cleanRefInput.toUpperCase() !== 'GRN-2611'
-              ? cleanRefInput
-              : `GRN-2611-${String(grnSeq).padStart(2, '0')}`;
-          const cleanSupplier = typeof supplierName === 'string' && supplierName.trim() ? supplierName.trim() : undefined;
-          const cleanNotes = typeof notes === 'string' && notes.trim() ? notes.trim() : undefined;
+          // Always auto-generate a strictly sequential, immutable GRN number (manual overrides blocked)
+          const resolvedRef = generateNextGrnNumber(db);
+          const cleanSupplier =
+            typeof supplierName === 'string' && supplierName.trim()
+              ? sanitizePlainText(supplierName, 120)
+              : 'Approved Vendor';
+          const cleanNotes =
+            typeof notes === 'string' && notes.trim() ? sanitizePlainText(notes, 240) : '';
           const nowIso = new Date().toISOString();
+          const todayLagos = getLagosDateString();
 
           // Consolidate duplicate itemIds within the same GRN batch while validating quantities
           const mergedMap = new Map<string, { itemId: string; quantity: number; unitCostNgn?: number }>();
@@ -3043,6 +3440,7 @@ export function createApiRouter() {
 
           const updatedItems = [];
           const createdMovements = [];
+          const grnLines: GoodsReceivedNoteLine[] = [];
           const summaryParts: string[] = [];
 
           for (const entry of mergedMap.values()) {
@@ -3070,7 +3468,7 @@ export function createApiRouter() {
               reference: resolvedRef,
               supplierName: cleanSupplier,
               unitCostNgn: target.unitCostNgn,
-              notes: cleanNotes,
+              notes: cleanNotes || undefined,
               staffName: req.staffUser!.name,
               ...resolveMovementShiftMeta(db, req.staffUser!, nowIso, 'Central Store'),
               createdAt: nowIso,
@@ -3078,22 +3476,83 @@ export function createApiRouter() {
             db.inventoryMovements.unshift(movement);
             createdMovements.push(movement);
             updatedItems.push(target);
+            grnLines.push({
+              itemId: target.id,
+              sku: target.sku,
+              itemName: target.name,
+              department: target.department,
+              unit: target.unit,
+              quantity: entry.quantity,
+              unitCostNgn: target.unitCostNgn,
+              lineTotalNgn: entry.quantity * target.unitCostNgn,
+              previousStoreStock: prev,
+              newStoreStock: target.storeStock,
+            });
             summaryParts.push(`+${entry.quantity} ${target.unit} ${target.name}`);
           }
 
+          const totalUnits = grnLines.reduce((s, l) => s + l.quantity, 0);
+          const totalValueNgn = grnLines.reduce((s, l) => s + l.lineTotalNgn, 0);
+          const branchId = updatedItems[0]?.branchId || req.staffUser!.branchId || 'br_vi';
+
+          if (!Array.isArray(db.goodsReceivedNotes)) db.goodsReceivedNotes = [];
+          const grnRecord: GoodsReceivedNote = {
+            id: `grn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            grnNumber: resolvedRef,
+            branchId,
+            source: 'Direct Receipt',
+            supplierName: cleanSupplier,
+            receivedDate: todayLagos,
+            notes: cleanNotes,
+            items: grnLines,
+            totalUnits,
+            totalValueNgn,
+            status: 'Issued',
+            createdByStaffId: req.staffUser!.id,
+            createdByName: req.staffUser!.name,
+            createdAt: nowIso,
+            voidRequest: null,
+            voidResolution: null,
+            auditTrail: [
+              {
+                id: `grna_${Date.now()}`,
+                action: 'Issued',
+                actorStaffId: req.staffUser!.id,
+                actorName: req.staffUser!.name,
+                actorRole: req.staffUser!.role,
+                note: `Issued ${resolvedRef} (${totalUnits} unit(s), ₦${totalValueNgn.toLocaleString('en-NG')}) from ${cleanSupplier}`,
+                createdAt: nowIso,
+              },
+            ],
+          };
+          db.goodsReceivedNotes.unshift(grnRecord);
+
           db.activityLogs.unshift({
             id: `act_${Date.now()}`,
+            branchId,
             action: 'Central Store Goods Receipt (GRN)',
             department: 'Inventory',
             actorName: req.staffUser!.name,
             actorRole: req.staffUser!.role,
-            details: `${resolvedRef}${cleanSupplier ? ` from ${cleanSupplier}` : ''}: ${summaryParts.join(', ')}`,
+            details: `${resolvedRef} from ${cleanSupplier}: ${summaryParts.join(', ')}`,
             createdAt: nowIso,
+          });
+          recordSecurityAudit(db, {
+            actorStaffId: req.staffUser!.id,
+            actorName: req.staffUser!.name,
+            actorRole: req.staffUser!.role,
+            branchId,
+            action: 'GRN Issued',
+            resourceType: 'GoodsReceivedNote',
+            resourceId: resolvedRef,
+            summary: `Issued ${resolvedRef} (${totalUnits} units, ₦${totalValueNgn.toLocaleString('en-NG')}) from ${cleanSupplier}`,
+            ipAddress: req.ip,
           });
 
           return {
             reference: resolvedRef,
-            supplierName: cleanSupplier || null,
+            grn: grnRecord,
+            supplierName: cleanSupplier,
             item: updatedItems[0],
             items: updatedItems,
             movements: createdMovements,
@@ -3816,10 +4275,9 @@ export function createApiRouter() {
   // ---------------------------------------------------------------------------
   router.get(
     '/staff/rfid/logs',
-    requireStaff(['Super Administrator', 'Administrator', 'Supervisor', 'Auditor']),
+    requireStaff(['Super Administrator', 'Administrator', 'Auditor']),
     (req: AuthedRequest, res) => {
       try {
-        assertSupervisorUnit(req.staffUser!, ['Front Desk & Rooms']);
         const snapshot = getManagementSnapshot(req.staffUser!);
         const allBranchLogs = snapshot.rfidAccessLogs || [];
 
@@ -3923,7 +4381,7 @@ export function createApiRouter() {
     }
   );
 
-  router.post('/staff/rfid/issue', requireStaff(['Super Administrator', 'Administrator', 'Supervisor']), async (req: AuthedRequest, res) => {
+  router.post('/staff/rfid/issue', requireStaff(['Super Administrator', 'Administrator']), async (req: AuthedRequest, res) => {
     const { roomId, cardId } = req.body ?? {};
     if (!roomId) {
       res.status(400).json({ error: 'Room selection is required to encode an RFID keycard.' });
@@ -3932,7 +4390,6 @@ export function createApiRouter() {
 
     try {
       const outcome = await withTransaction((db) => {
-        assertSupervisorUnit(req.staffUser!, ['Front Desk & Rooms']);
         const room = db.rooms.find((r) => r.id === roomId);
         if (!room || room.status !== 'Occupied' || !room.activeReservationId) {
           throw new Error('RFID keycards can only be issued to an Occupied room with an active guest stay.');
@@ -4016,11 +4473,10 @@ export function createApiRouter() {
     }
   });
 
-  router.post('/staff/rfid/revoke', requireStaff(['Super Administrator', 'Administrator', 'Supervisor']), async (req: AuthedRequest, res) => {
+  router.post('/staff/rfid/revoke', requireStaff(['Super Administrator', 'Administrator']), async (req: AuthedRequest, res) => {
     const { cardId, markLost } = req.body ?? {};
     try {
       const outcome = await withTransaction((db) => {
-        assertSupervisorUnit(req.staffUser!, ['Front Desk & Rooms']);
         const target = db.rfidCards.find((c) => c.id === cardId);
         if (!target) throw new Error('RFID card not found.');
         const nowIso = new Date().toISOString();
@@ -4077,7 +4533,7 @@ export function createApiRouter() {
     }
   });
 
-  router.post('/staff/rfid/scan', requireStaff(['Super Administrator', 'Administrator', 'Supervisor']), async (req: AuthedRequest, res) => {
+  router.post('/staff/rfid/scan', requireStaff(['Super Administrator', 'Administrator']), async (req: AuthedRequest, res) => {
     const { cardUid, roomNumber } = req.body ?? {};
     if (!cardUid || !roomNumber) {
       res.status(400).json({ error: 'Card UID and target room number are required.' });
@@ -4086,7 +4542,6 @@ export function createApiRouter() {
 
     try {
       const logEntry = await withTransaction((db) => {
-        assertSupervisorUnit(req.staffUser!, ['Front Desk & Rooms']);
         const card = db.rfidCards.find((c) => c.cardUid.toUpperCase() === String(cardUid).trim().toUpperCase());
         const room = db.rooms.find((r) => r.roomNumber === String(roomNumber).trim());
         const nowIso = new Date().toISOString();

@@ -6,6 +6,7 @@ import type {
   EventBooking,
   EventServiceLine,
   Folio,
+  GoodsReceivedNote,
   PaymentMethod,
   PurchaseRequest,
   PurchaseRequestStage,
@@ -25,6 +26,7 @@ import {
 import {
   applyAutomatedCheckoutSweepOnDb,
   createEncryptedBackup,
+  generateNextGrnNumber,
   getDbSnapshot,
   recalculateFolio,
   recordSecurityAudit,
@@ -2427,6 +2429,13 @@ export function registerExtendedRoutes(router: express.Router, requireStaff: Req
     '/staff/inventory/purchase-requests/:id/receive',
     requireStaff(['Super Administrator', 'Administrator', 'Supervisor', 'Inventory']),
     async (req: AuthedRequest, res) => {
+      if (
+        req.staffUser!.role === 'Supervisor' &&
+        req.staffUser!.supervisorUnit !== 'Inventory & Store'
+      ) {
+        res.status(403).json({ error: 'Only Central Store & Inventory staff can receive purchase requests into store.' });
+        return;
+      }
       const { actualUnitCostNgn, supplierName, notes } = req.body ?? {};
       try {
         const result = await withTransaction((db) => {
@@ -2441,11 +2450,10 @@ export function registerExtendedRoutes(router: express.Router, requireStaff: Req
             throw new Error(`Purchase request ${pr.prRef} was already received under ${pr.receivedGrnRef}.`);
           }
           const nowIso = new Date().toISOString();
-          if (typeof db.counters.grn !== 'number') db.counters.grn = 4;
-          const grnNum = db.counters.grn++;
-          const grnRef = `GRN-2611-${String(grnNum).padStart(2, '0')}`;
+          const grnRef = generateNextGrnNumber(db);
           const finalCost = actualUnitCostNgn ? Math.max(1, Math.round(Number(actualUnitCostNgn))) : pr.estimatedUnitCostNgn;
           const vendor = sanitizePlainText(supplierName || pr.supplierName || 'Approved Vendor', 120);
+          const cleanNotes = sanitizePlainText(notes || `Received from approved ${pr.prRef}`, 200);
 
           let inv = pr.itemId ? db.inventoryItems.find((i) => i.id === pr.itemId) : undefined;
           if (!inv) {
@@ -2476,8 +2484,9 @@ export function registerExtendedRoutes(router: express.Router, requireStaff: Req
           const prOpenShift = db.shiftReports.find(
             (s) => s.staffId === req.staffUser!.id && s.shiftDate === prShiftDate && s.status === 'Open'
           );
+          const mvId = `imv_pr_${Date.now()}`;
           db.inventoryMovements.unshift({
-            id: `imv_pr_${Date.now()}`,
+            id: mvId,
             branchId: pr.branchId,
             itemId: inv.id,
             itemName: inv.name,
@@ -2490,7 +2499,7 @@ export function registerExtendedRoutes(router: express.Router, requireStaff: Req
             reference: grnRef,
             supplierName: vendor,
             unitCostNgn: finalCost,
-            notes: sanitizePlainText(notes || `Received from approved ${pr.prRef}`, 200),
+            notes: cleanNotes,
             staffId: req.staffUser!.id,
             staffName: req.staffUser!.name,
             shiftDate: prShiftDate,
@@ -2498,6 +2507,54 @@ export function registerExtendedRoutes(router: express.Router, requireStaff: Req
             issuedTo: 'Central Store',
             createdAt: nowIso,
           });
+
+          const totalValueNgn = pr.quantity * finalCost;
+          const grn: GoodsReceivedNote = {
+            id: `grn_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+            grnNumber: grnRef,
+            branchId: pr.branchId,
+            supplierName: vendor,
+            source: 'Purchase Request',
+            purchaseRequestId: pr.id,
+            purchaseRequestRef: pr.prRef,
+            receivedDate: getLagosDateString(),
+            items: [
+              {
+                itemId: inv.id,
+                sku: inv.sku,
+                itemName: inv.name,
+                department: inv.department,
+                unit: inv.unit,
+                quantity: pr.quantity,
+                unitCostNgn: finalCost,
+                lineTotalNgn: totalValueNgn,
+                previousStoreStock: prevStore,
+                newStoreStock: inv.storeStock,
+              },
+            ],
+            totalUnits: pr.quantity,
+            totalValueNgn,
+            notes: cleanNotes,
+            status: 'Issued',
+            createdByStaffId: req.staffUser!.id,
+            createdByName: req.staffUser!.name,
+            createdAt: nowIso,
+            voidRequest: null,
+            voidResolution: null,
+            auditTrail: [
+              {
+                id: `grna_${Date.now()}`,
+                action: 'Issued',
+                actorStaffId: req.staffUser!.id,
+                actorName: req.staffUser!.name,
+                actorRole: req.staffUser!.role,
+                note: `Received ${pr.quantity} ${inv.unit} ${inv.name} from ${vendor} via ${pr.prRef}.`,
+                createdAt: nowIso,
+              },
+            ],
+          };
+          if (!Array.isArray(db.goodsReceivedNotes)) db.goodsReceivedNotes = [];
+          db.goodsReceivedNotes.unshift(grn);
 
           pr.receivedGrnRef = grnRef;
           pr.updatedAt = nowIso;
@@ -2522,11 +2579,270 @@ export function registerExtendedRoutes(router: express.Router, requireStaff: Req
             details: `${pr.prRef} → ${grnRef}: +${pr.quantity} ${pr.unit} ${inv.name} added to Central Store`,
             createdAt: nowIso,
           });
-          return { purchaseRequest: pr, grnRef, item: inv };
+          recordSecurityAudit(db, {
+            actorStaffId: req.staffUser!.id,
+            actorName: req.staffUser!.name,
+            actorRole: req.staffUser!.role,
+            branchId: pr.branchId,
+            action: 'GRN Issued from Purchase Request',
+            resourceType: 'GoodsReceivedNote',
+            resourceId: grnRef,
+            summary: `Generated ${grnRef} from ${pr.prRef} (${pr.quantity} ${inv.unit} ${inv.name}, ₦${totalValueNgn.toLocaleString('en-NG')}).`,
+            ipAddress: req.ip,
+          });
+          return { purchaseRequest: pr, grnRef, grn, item: inv };
         });
         res.json(result);
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to receive purchase request.' });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // GRN CONTROLLED VOIDING (REQUEST BY STOREKEEPER -> AUDITOR APPROVAL ONLY)
+  // ---------------------------------------------------------------------------
+  router.post(
+    '/staff/inventory/grn/:id/request-void',
+    requireStaff(['Super Administrator', 'Administrator', 'Supervisor', 'Inventory']),
+    async (req: AuthedRequest, res) => {
+      if (
+        req.staffUser!.role === 'Supervisor' &&
+        req.staffUser!.supervisorUnit !== 'Inventory & Store'
+      ) {
+        res.status(403).json({ error: 'Only Central Store & Inventory staff can request a GRN void.' });
+        return;
+      }
+      const cleanReason = sanitizePlainText(req.body?.reason || '', 260);
+      if (cleanReason.length < 5) {
+        res.status(400).json({ error: 'Provide a clear void request reason (minimum 5 characters) for Auditor review.' });
+        return;
+      }
+      try {
+        const grn = await withTransaction((db) => {
+          const target = (db.goodsReceivedNotes || []).find((g) => g.id === req.params.id);
+          if (!target) throw new Error('Goods Received Note not found.');
+          if (target.status === 'Voided') {
+            throw new Error(`${target.grnNumber} has already been permanently voided.`);
+          }
+          if (target.status === 'Void Requested') {
+            throw new Error(`${target.grnNumber} already has a pending void request awaiting Auditor review.`);
+          }
+          const nowIso = new Date().toISOString();
+          target.status = 'Void Requested';
+          target.voidRequest = {
+            reason: cleanReason,
+            requestedByStaffId: req.staffUser!.id,
+            requestedByName: req.staffUser!.name,
+            requestedByRole: req.staffUser!.role,
+            requestedAt: nowIso,
+          };
+          target.auditTrail.push({
+            id: `grna_${Date.now()}`,
+            action: 'Void Requested',
+            actorStaffId: req.staffUser!.id,
+            actorName: req.staffUser!.name,
+            actorRole: req.staffUser!.role,
+            note: cleanReason,
+            createdAt: nowIso,
+          });
+
+          pushStaffNotification(db, {
+            branchId: target.branchId || 'br_vi',
+            category: 'Inventory',
+            title: `GRN Void Authorization Needed (${target.grnNumber})`,
+            message: `${req.staffUser!.name} (${req.staffUser!.role}) requested to void ${target.grnNumber} (${target.supplierName}, ₦${target.totalValueNgn.toLocaleString('en-NG')}): "${cleanReason}".`,
+            targetRoles: ['Auditor'],
+            targetTab: 'audit',
+            resourceType: 'GoodsReceivedNote',
+            resourceId: target.grnNumber,
+          });
+
+          db.activityLogs.unshift({
+            id: `act_grnvr_${Date.now()}`,
+            branchId: target.branchId || 'br_vi',
+            action: 'GRN Void Requested',
+            department: 'Inventory',
+            actorName: req.staffUser!.name,
+            actorRole: req.staffUser!.role,
+            details: `${target.grnNumber} flagged for Auditor void review: ${cleanReason}`,
+            createdAt: nowIso,
+          });
+          recordSecurityAudit(db, {
+            actorStaffId: req.staffUser!.id,
+            actorName: req.staffUser!.name,
+            actorRole: req.staffUser!.role,
+            branchId: target.branchId || 'br_vi',
+            action: 'GRN Void Requested',
+            resourceType: 'GoodsReceivedNote',
+            resourceId: target.grnNumber,
+            summary: `Requested Auditor authorization to void ${target.grnNumber} (₦${target.totalValueNgn.toLocaleString('en-NG')}): ${cleanReason}`,
+            ipAddress: req.ip,
+          });
+          return target;
+        });
+        res.json({ grn });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to submit GRN void request.' });
+      }
+    }
+  );
+
+  router.post(
+    '/staff/inventory/grn/:id/resolve-void',
+    requireStaff(['Auditor']),
+    async (req: AuthedRequest, res) => {
+      const { decision, comment } = req.body ?? {};
+      if (!['Approve', 'Reject'].includes(decision)) {
+        res.status(400).json({ error: 'Decision must be Approve or Reject.' });
+        return;
+      }
+      const cleanComment = sanitizePlainText(comment || '', 260);
+      if (decision === 'Reject' && cleanComment.length < 4) {
+        res.status(400).json({ error: 'Auditor rejection requires a clear comment (minimum 4 characters).' });
+        return;
+      }
+      try {
+        const result = await withTransaction((db) => {
+          const target = (db.goodsReceivedNotes || []).find((g) => g.id === req.params.id);
+          if (!target) throw new Error('Goods Received Note not found.');
+          if (target.status !== 'Void Requested') {
+            throw new Error(`${target.grnNumber} is currently ${target.status} and has no pending void request.`);
+          }
+          const nowIso = new Date().toISOString();
+          const reversalMovementIds: string[] = [];
+
+          if (decision === 'Approve') {
+            // Verify sufficient Central Store stock exists for every GRN item before reversing
+            for (const line of target.items) {
+              const inv = db.inventoryItems.find((i) => i.id === line.itemId);
+              if (!inv) {
+                throw new Error(`Cannot reverse ${target.grnNumber}: inventory item ${line.itemName} no longer exists.`);
+              }
+              const currentStore = inv.storeStock ?? 0;
+              if (currentStore < line.quantity) {
+                throw new Error(
+                  `Cannot void ${target.grnNumber}: ${line.itemName} only has ${currentStore} ${inv.unit} remaining in Central Store, which is less than the ${line.quantity} ${inv.unit} received on this GRN.`
+                );
+              }
+            }
+
+            const shiftDate = getLagosShiftDateFromIso(nowIso);
+            const openShift = db.shiftReports.find(
+              (s) => s.staffId === req.staffUser!.id && s.shiftDate === shiftDate && s.status === 'Open'
+            );
+
+            target.items.forEach((line, idx) => {
+              const inv = db.inventoryItems.find((i) => i.id === line.itemId)!;
+              const prevStore = inv.storeStock ?? 0;
+              inv.storeStock = prevStore - line.quantity;
+              inv.currentStock = inv.storeStock;
+
+              const revId = `imv_void_${Date.now()}_${idx}`;
+              reversalMovementIds.push(revId);
+              db.inventoryMovements.unshift({
+                id: revId,
+                branchId: target.branchId || 'br_vi',
+                itemId: inv.id,
+                itemName: inv.name,
+                department: inv.department,
+                location: 'Central Store',
+                movementType: 'Adjustment',
+                quantityDelta: -line.quantity,
+                previousStock: prevStore,
+                newStock: inv.storeStock,
+                reference: `VOID-${target.grnNumber}`,
+                supplierName: target.supplierName,
+                unitCostNgn: line.unitCostNgn,
+                notes: `Auditor-approved void of ${target.grnNumber}${cleanComment ? `: ${cleanComment}` : ` (${target.voidRequest?.reason || 'Voided'})`}`,
+                staffId: req.staffUser!.id,
+                staffName: req.staffUser!.name,
+                shiftDate,
+                shiftRef: openShift?.shiftRef || `24H-${shiftDate}`,
+                issuedTo: 'Central Store (GRN Void Reversal)',
+                createdAt: nowIso,
+              });
+            });
+
+            target.status = 'Voided';
+          } else {
+            target.status = 'Issued';
+          }
+
+          target.voidResolution = {
+            decision: decision === 'Approve' ? 'Approved' : 'Rejected',
+            actorStaffId: req.staffUser!.id,
+            actorName: req.staffUser!.name,
+            actorRole: req.staffUser!.role,
+            comment:
+              cleanComment ||
+              (decision === 'Approve'
+                ? 'Void approved and Central Store stock reversed.'
+                : 'Void request rejected.'),
+            resolvedAt: nowIso,
+            reversalMovementRefs: decision === 'Approve' ? reversalMovementIds : undefined,
+          };
+          target.auditTrail.push({
+            id: `grna_${Date.now()}`,
+            action: decision === 'Approve' ? 'Void Approved' : 'Void Rejected',
+            actorStaffId: req.staffUser!.id,
+            actorName: req.staffUser!.name,
+            actorRole: req.staffUser!.role,
+            note:
+              cleanComment ||
+              (decision === 'Approve'
+                ? `Approved void and reversed ${target.totalUnits} units across ${target.items.length} item(s).`
+                : 'Void request rejected.'),
+            createdAt: nowIso,
+          });
+
+          pushStaffNotification(db, {
+            branchId: target.branchId || 'br_vi',
+            category: 'Inventory',
+            title: `${target.grnNumber} Void ${decision === 'Approve' ? 'Approved & Reversed' : 'Rejected'}`,
+            message:
+              decision === 'Approve'
+                ? `Auditor ${req.staffUser!.name} approved voiding ${target.grnNumber}. Central Store stock has been reversed automatically.${cleanComment ? ` Note: ${cleanComment}` : ''}`
+                : `Auditor ${req.staffUser!.name} rejected the void request for ${target.grnNumber}: "${cleanComment}".`,
+            targetRoles: ['Inventory', 'Administrator', 'Super Administrator'],
+            targetDepartment: 'Inventory',
+            targetTab: 'inventory',
+            resourceType: 'GoodsReceivedNote',
+            resourceId: target.grnNumber,
+          });
+
+          db.activityLogs.unshift({
+            id: `act_grnva_${Date.now()}`,
+            branchId: target.branchId || 'br_vi',
+            action: decision === 'Approve' ? 'GRN Void Approved & Stock Reversed' : 'GRN Void Rejected',
+            department: 'Inventory',
+            actorName: req.staffUser!.name,
+            actorRole: req.staffUser!.role,
+            details:
+              decision === 'Approve'
+                ? `${target.grnNumber} permanently marked Voided; ${target.items.length} Central Store item(s) reversed.`
+                : `${target.grnNumber} void request rejected (${cleanComment}).`,
+            createdAt: nowIso,
+          });
+          recordSecurityAudit(db, {
+            actorStaffId: req.staffUser!.id,
+            actorName: req.staffUser!.name,
+            actorRole: req.staffUser!.role,
+            branchId: target.branchId || 'br_vi',
+            action: decision === 'Approve' ? 'GRN Void Approved' : 'GRN Void Rejected',
+            resourceType: 'GoodsReceivedNote',
+            resourceId: target.grnNumber,
+            summary:
+              decision === 'Approve'
+                ? `Auditor approved void of ${target.grnNumber} and executed Central Store stock reversal (${reversalMovementIds.join(', ')}).`
+                : `Auditor rejected void of ${target.grnNumber}: ${cleanComment}`,
+            ipAddress: req.ip,
+          });
+          return { grn: target, reversalMovementIds };
+        });
+        res.json(result);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to resolve GRN void request.' });
       }
     }
   );

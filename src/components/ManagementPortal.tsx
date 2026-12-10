@@ -183,8 +183,7 @@ const NAV_ITEMS: NavItem[] = [
     id: 'rfid',
     label: 'RFID Keycard Control',
     icon: KeyRound,
-    roles: ['Super Administrator', 'Administrator', 'Supervisor'],
-    supervisorUnits: ['Front Desk & Rooms'],
+    roles: ['Super Administrator', 'Administrator'],
   },
   {
     id: 'finance',
@@ -676,7 +675,12 @@ export const ManagementPortal: React.FC<ManagementPortalProps> = ({
                 <ExecutiveDashboardsView mode="gm" state={state} user={user} onRefresh={fetchState} />
               )}
               {activeItem?.id === 'dashboard' && (
-                <DashboardView state={state} onNavigateTab={setActiveTab} />
+                <DashboardView
+                  state={state}
+                  user={user}
+                  onNavigateTab={setActiveTab}
+                  onRefresh={fetchState}
+                />
               )}
               {activeItem?.id === 'performance' && (
                 <PerformanceDashboardView state={state} user={user} />
