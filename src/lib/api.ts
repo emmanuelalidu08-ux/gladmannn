@@ -9,10 +9,14 @@ import type {
   GoodsReceivedNote,
   GuestSearchResult,
   HotelBranch,
+  MaintenancePurchaseRequest,
+  MaintenanceRepairRecord,
   ManagementStateSnapshot,
   MarketListRecord,
+  NetworkRestrictionMode,
   PublicHotelCatalog,
   PurchaseRequest,
+  ReturningGuestProfile,
   RoomChangeRecord,
   ShiftReport,
   StaffNotification,
@@ -20,6 +24,8 @@ import type {
   StaffSession,
   StaffUser,
   SurchargeType,
+  UtilityCategory,
+  UtilityLogEntry,
 } from '../types/hotel';
 
 const TOKEN_KEY = 'gladmann_staff_token';
@@ -249,6 +255,22 @@ export const api = {
       body: JSON.stringify({ confirmation }),
     }),
 
+  getClientNetworkInfo: () =>
+    request<{ detectedIp: string; isPrivateLan: boolean }>('/api/staff/security/client-ip'),
+
+  updateStaffNetworkRestriction: (
+    userId: string,
+    payload: {
+      networkRestrictionMode: NetworkRestrictionMode;
+      allowedStaticIps: string[];
+      allowedLanCidrs: string[];
+    }
+  ) =>
+    request<{ user: StaffUser }>(`/api/staff/security/users/${userId}/network-restriction`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
   // Multi-Branch & Executive Reviews & Branch Transfers
   createBranch: (payload: Record<string, unknown>) =>
     request<{ branch: HotelBranch }>('/api/staff/branches', {
@@ -344,6 +366,11 @@ export const api = {
   searchGuests: (q: string) =>
     request<{ results: GuestSearchResult[]; query: string }>(
       `/api/staff/front-desk/guest-search?q=${encodeURIComponent(q)}`
+    ),
+
+  searchReturningGuests: (q = '') =>
+    request<{ guests: ReturningGuestProfile[] }>(
+      `/api/staff/front-desk/returning-guests${q ? `?q=${encodeURIComponent(q)}` : ''}`
     ),
 
   postFolioEntry: (folioId: string, payload: Record<string, unknown>) =>
@@ -797,6 +824,91 @@ export const api = {
 
   updateStaffUser: (id: string, payload: Record<string, unknown>) =>
     request<{ user: StaffUser }>(`/api/staff/users/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+
+  // Maintenance & Utilities
+  logUtilityEntry: (payload: {
+    category: UtilityCategory;
+    entryType: 'Reading' | 'Receipt' | 'Consumption';
+    logDate?: string;
+    meterOrTankLabel: string;
+    openingReading: number;
+    closingReading?: number;
+    quantityDelta?: number;
+    runtimeHours?: number;
+    unitCostNgn?: number;
+    supplierOrSource?: string;
+    invoiceOrMeterRef?: string;
+    notes?: string;
+  }) =>
+    request<{ entry: UtilityLogEntry }>('/api/staff/maintenance/utilities', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  verifyUtilityEntry: (id: string, note?: string) =>
+    request<{ entry: UtilityLogEntry }>(`/api/staff/maintenance/utilities/${id}/verify`, {
+      method: 'POST',
+      body: JSON.stringify({ note }),
+    }),
+
+  createMaintenanceRepair: (payload: {
+    assetOrLocation: string;
+    category: MaintenanceRepairRecord['category'];
+    priority: MaintenanceRepairRecord['priority'];
+    issueDescription: string;
+    actionTaken?: string;
+    technicianName?: string;
+    partsCostNgn?: number;
+    laborCostNgn?: number;
+    status?: 'Reported' | 'In Progress' | 'Awaiting Parts' | 'Completed';
+  }) =>
+    request<{ repair: MaintenanceRepairRecord }>('/api/staff/maintenance/repairs', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateMaintenanceRepair: (
+    id: string,
+    payload: {
+      status?: MaintenanceRepairRecord['status'];
+      actionTaken?: string;
+      partsCostNgn?: number;
+      laborCostNgn?: number;
+      auditorComment?: string;
+    }
+  ) =>
+    request<{ repair: MaintenanceRepairRecord }>(`/api/staff/maintenance/repairs/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  createMaintenancePurchaseRequest: (payload: {
+    category: MaintenancePurchaseRequest['category'];
+    itemName: string;
+    unit: string;
+    quantity: number;
+    estimatedUnitCostNgn: number;
+    vendorName?: string;
+    urgency: MaintenancePurchaseRequest['urgency'];
+    reason: string;
+    dateNeeded: string;
+  }) =>
+    request<{ request: MaintenancePurchaseRequest }>('/api/staff/maintenance/purchase-requests', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  reviewMaintenancePurchaseRequest: (
+    id: string,
+    payload: { decision: 'Approve' | 'Reject'; comment?: string }
+  ) =>
+    request<{ request: MaintenancePurchaseRequest }>(
+      `/api/staff/maintenance/purchase-requests/${id}/review`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
 };
 
 export function subscribeToHotelEvents(onSync: () => void): () => void {

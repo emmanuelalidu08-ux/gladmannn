@@ -7,26 +7,41 @@ import type {
   EventServiceLine,
   Folio,
   GoodsReceivedNote,
+  MaintenancePurchaseRequest,
+  MaintenancePurchaseStage,
+  MaintenanceRepairRecord,
+  NetworkRestrictionMode,
   PaymentMethod,
   PurchaseRequest,
   PurchaseRequestStage,
+  ReturningGuestProfile,
   StaffNotification,
   StaffRole,
   StaffUser,
   StayExtensionRecord,
   SurchargeType,
+  UtilityCategory,
+  UtilityLogEntry,
 } from '../src/types/hotel.ts';
 import {
   decryptSensitive,
+  evaluateStaffNetworkAccess,
+  extractDeviceMetadata,
   generateMfaSecretHex,
   generateTotpCode,
+  isValidLanCidr,
+  isValidStaticIp,
+  maskSensitive,
+  normalizeClientIp,
   sanitizePlainText,
+  sanitizeStaffUser,
   type AuthedRequest,
 } from './auth.ts';
 import {
   applyAutomatedCheckoutSweepOnDb,
   createEncryptedBackup,
   generateNextGrnNumber,
+  getAllowedBranchIdsForUser,
   getDbSnapshot,
   recalculateFolio,
   recordSecurityAudit,
@@ -459,7 +474,7 @@ export function registerExtendedRoutes(router: express.Router, requireStaff: Req
 
   router.post(
     '/staff/executive-reviews',
-    requireStaff(['Managing Director', 'General Manager', 'Super Administrator']),
+    requireStaff(['General Manager', 'Super Administrator']),
     async (req: AuthedRequest, res) => {
       const { branchId, reportScope, decision, comment } = req.body ?? {};
       const cleanComment = sanitizePlainText(comment, 400);
@@ -2988,6 +3003,914 @@ export function registerExtendedRoutes(router: express.Router, requireStaff: Req
         res.status(201).json(result);
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to post City Ledger transaction.' });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // SUPER ADMIN INDIVIDUAL IP & LAN NETWORK ACCESS RESTRICTIONS
+  // ---------------------------------------------------------------------------
+  router.get('/staff/security/client-ip', requireStaff(), (req: AuthedRequest, res) => {
+    const meta = extractDeviceMetadata(req);
+    res.json({ ipAddress: meta.ipAddress, deviceLabel: meta.deviceLabel });
+  });
+
+  router.patch(
+    '/staff/security/users/:id/network-restriction',
+    requireStaff(['Super Administrator']),
+    async (req: AuthedRequest, res) => {
+      const { networkRestrictionMode, allowedStaticIps, allowedLanCidrs } = req.body ?? {};
+      const validModes: NetworkRestrictionMode[] = ['Unrestricted', 'Static IP', 'LAN', 'Static IP & LAN'];
+      if (!validModes.includes(networkRestrictionMode)) {
+        res.status(400).json({ error: 'Invalid network restriction mode.' });
+        return;
+      }
+
+      const cleanStaticIps: string[] = Array.isArray(allowedStaticIps)
+        ? allowedStaticIps
+            .map((v) => String(v || '').trim())
+            .filter(Boolean)
+            .map((ip) => normalizeClientIp(ip))
+        : [];
+      const cleanLanCidrs: string[] = Array.isArray(allowedLanCidrs)
+        ? allowedLanCidrs.map((v) => String(v || '').trim()).filter(Boolean)
+        : [];
+
+      for (const ip of cleanStaticIps) {
+        if (!isValidStaticIp(ip)) {
+          res.status(400).json({ error: `Invalid static IP address: "${ip}". Use IPv4 or IPv6 format (e.g. 102.89.32.14).` });
+          return;
+        }
+      }
+      for (const cidr of cleanLanCidrs) {
+        if (!isValidLanCidr(cidr)) {
+          res.status(400).json({ error: `Invalid LAN subnet CIDR: "${cidr}". Use CIDR format such as 192.168.1.0/24 or 10.0.0.0/8.` });
+          return;
+        }
+      }
+
+      if (
+        (networkRestrictionMode === 'Static IP' || networkRestrictionMode === 'Static IP & LAN') &&
+        cleanStaticIps.length === 0
+      ) {
+        res.status(400).json({ error: 'Provide at least one approved Static IP address for this mode.' });
+        return;
+      }
+      if (
+        (networkRestrictionMode === 'LAN' || networkRestrictionMode === 'Static IP & LAN') &&
+        cleanLanCidrs.length === 0
+      ) {
+        res.status(400).json({ error: 'Provide at least one approved LAN CIDR range (e.g. 192.168.1.0/24).' });
+        return;
+      }
+
+      const callerMeta = extractDeviceMetadata(req);
+
+      try {
+        const updatedUser = await withTransaction((db) => {
+          const target = db.staff.find((s) => s.id === req.params.id);
+          if (!target) throw new Error('Staff account not found.');
+
+          if (target.id === req.staffUser!.id && networkRestrictionMode !== 'Unrestricted') {
+            const selfCheck = evaluateStaffNetworkAccess(
+              {
+                name: target.name,
+                networkRestrictionMode,
+                allowedStaticIps: cleanStaticIps,
+                allowedLanCidrs: cleanLanCidrs,
+              },
+              callerMeta.ipAddress
+            );
+            if (!selfCheck.allowed) {
+              throw new Error(
+                `Self-lockout prevented: Your current workstation IP (${callerMeta.ipAddress}) is not included in the new restriction rules.`
+              );
+            }
+          }
+
+          target.networkRestrictionMode = networkRestrictionMode;
+          target.allowedStaticIps = Array.from(new Set(cleanStaticIps));
+          target.allowedLanCidrs = Array.from(new Set(cleanLanCidrs));
+
+          recordSecurityAudit(db, {
+            actorStaffId: req.staffUser!.id,
+            actorName: req.staffUser!.name,
+            actorRole: req.staffUser!.role,
+            branchId: target.branchId || 'br_vi',
+            action: 'Staff IP/LAN Access Policy Updated',
+            resourceType: 'StaffUser',
+            resourceId: target.staffCode,
+            summary: `Set ${target.name} (${target.email}) network policy to ${networkRestrictionMode} [Static: ${
+              target.allowedStaticIps.join(', ') || 'None'
+            } | LAN: ${target.allowedLanCidrs.join(', ') || 'None'}].`,
+            ipAddress: callerMeta.ipAddress,
+          });
+          db.activityLogs.unshift({
+            id: `act_net_${Date.now()}`,
+            branchId: target.branchId || 'br_vi',
+            action: 'Network Access Policy Updated',
+            department: 'Finance',
+            actorName: req.staffUser!.name,
+            actorRole: req.staffUser!.role,
+            details: `${target.name} (${target.staffCode}) access mode: ${networkRestrictionMode}`,
+            createdAt: new Date().toISOString(),
+          });
+
+          return sanitizeStaffUser(target);
+        });
+        res.json({ user: updatedUser });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update network policy.' });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // RETURNING GUEST DIRECTORY FOR ONE-CLICK CHECK-IN + RFID TAP
+  // ---------------------------------------------------------------------------
+  router.get(
+    '/staff/front-desk/returning-guests',
+    requireStaff(['Super Administrator', 'Administrator', 'Supervisor', 'Receptionist']),
+    (req: AuthedRequest, res) => {
+      if (req.staffUser!.role === 'Supervisor' && req.staffUser!.supervisorUnit !== 'Front Desk & Rooms') {
+        res.status(403).json({ error: 'Only Front Desk & Rooms Supervisor or Desk staff may query returning guest profiles.' });
+        return;
+      }
+      const query = String(req.query.q || '').trim().toLowerCase();
+      const db = getDbSnapshot();
+      const allowedBranches = getAllowedBranchIdsForUser(db, req.staffUser);
+
+      const grouped = new Map<string, ReturningGuestProfile & { latestTs: number }>();
+      const ordered = [...db.reservations]
+        .filter((r) => !allowedBranches || allowedBranches.has(r.branchId || 'br_vi'))
+        .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+
+      for (const r of ordered) {
+        const normPhone = r.guestPhone.replace(/\s+/g, '').toLowerCase();
+        const normEmail = r.guestEmail.trim().toLowerCase();
+        const key = normPhone || normEmail || r.guestName.trim().toLowerCase();
+        if (!key) continue;
+
+        const existing = grouped.get(key);
+        const ts = new Date(r.createdAt || 0).getTime() || 0;
+        const maskedId = r.idNumber || maskSensitive(decryptSensitive(r.idNumberEncrypted));
+
+        if (!existing) {
+          grouped.set(key, {
+            sourceReservationId: r.id,
+            bookingRef: r.bookingRef,
+            guestName: r.guestName,
+            guestPhone: r.guestPhone,
+            guestEmail: r.guestEmail,
+            idType: r.idType || 'International Passport',
+            idNumberMasked: maskedId || 'On File',
+            corporateAccountId: r.corporateAccountId || null,
+            corporateOrganizationName: r.corporateOrganizationName || null,
+            totalStays: 1,
+            lastRoomNumber: r.roomNumber,
+            lastCheckOutDate: r.checkOutDate,
+            lastStatus: r.status,
+            latestTs: ts,
+          });
+        } else {
+          existing.totalStays += 1;
+          if (ts > existing.latestTs) {
+            existing.sourceReservationId = r.id;
+            existing.bookingRef = r.bookingRef;
+            existing.guestName = r.guestName;
+            existing.idType = r.idType || existing.idType;
+            existing.idNumberMasked = maskedId || existing.idNumberMasked;
+            existing.lastRoomNumber = r.roomNumber;
+            existing.lastCheckOutDate = r.checkOutDate;
+            existing.lastStatus = r.status;
+            existing.latestTs = ts;
+          }
+        }
+      }
+
+      const list: ReturningGuestProfile[] = Array.from(grouped.values())
+        .filter((g) => {
+          if (!query) return true;
+          return (
+            g.guestName.toLowerCase().includes(query) ||
+            g.guestPhone.toLowerCase().includes(query) ||
+            g.guestEmail.toLowerCase().includes(query) ||
+            g.bookingRef.toLowerCase().includes(query) ||
+            g.lastRoomNumber.toLowerCase().includes(query) ||
+            (g.corporateOrganizationName || '').toLowerCase().includes(query)
+          );
+        })
+        .slice(0, 40)
+        .map(({ latestTs: _ts, ...rest }) => rest);
+
+      res.json({ guests: list });
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // MAINTENANCE & UTILITIES SUPERVISOR (ELECTRICITY, GAS, FUEL, REPAIRS)
+  // PURCHASE APPROVAL CHAIN: MAINTENANCE SUP -> AUDITOR -> GM -> ACCOUNTANT
+  // ---------------------------------------------------------------------------
+  router.post(
+    '/staff/maintenance/utilities',
+    requireStaff(['Super Administrator', 'Administrator', 'Supervisor']),
+    async (req: AuthedRequest, res) => {
+      if (
+        req.staffUser!.role === 'Supervisor' &&
+        req.staffUser!.supervisorUnit !== 'Maintenance & Utilities'
+      ) {
+        res.status(403).json({ error: 'Only the Maintenance & Utilities Supervisor or Admin may log utility meter/fuel/gas records.' });
+        return;
+      }
+
+      const {
+        category,
+        entryType,
+        logDate,
+        meterOrTankLabel,
+        openingReading,
+        closingReading,
+        quantityDelta,
+        runtimeHours,
+        unitCostNgn,
+        supplierOrSource,
+        invoiceOrMeterRef,
+        notes,
+      } = req.body ?? {};
+
+      const validCategories: UtilityCategory[] = ['Electricity', 'Cooking Gas', 'Generator Fuel'];
+      if (!validCategories.includes(category)) {
+        res.status(400).json({ error: 'Category must be Electricity, Cooking Gas, or Generator Fuel.' });
+        return;
+      }
+      const validEntryType: 'Reading' | 'Receipt' | 'Consumption' = ['Reading', 'Receipt', 'Consumption'].includes(
+        entryType
+      )
+        ? entryType
+        : category === 'Electricity'
+          ? 'Reading'
+          : 'Consumption';
+
+      const cleanLabel = sanitizePlainText(meterOrTankLabel || `${category} Primary Meter`, 120);
+      const openVal = Math.max(0, Number(openingReading || 0));
+      const closeInput = closingReading !== undefined && closingReading !== '' ? Number(closingReading) : undefined;
+      const deltaInput = quantityDelta !== undefined && quantityDelta !== '' ? Number(quantityDelta) : undefined;
+      const costPerUnit = Math.max(0, Number(unitCostNgn || 0));
+      const runHrs = runtimeHours !== undefined && runtimeHours !== '' ? Math.max(0, Number(runtimeHours)) : undefined;
+
+      let finalOpen = openVal;
+      let finalClose = closeInput ?? openVal;
+      let finalDelta = 0;
+
+      if (category === 'Electricity') {
+        if (closeInput !== undefined && deltaInput === undefined) {
+          if (closeInput < openVal) {
+            res.status(400).json({ error: 'Closing kWh reading cannot be lower than opening kWh reading.' });
+            return;
+          }
+          finalClose = closeInput;
+          finalDelta = Number((closeInput - openVal).toFixed(2));
+        } else {
+          finalDelta = Math.max(0, Number(deltaInput || 0));
+          finalClose = Number((openVal + finalDelta).toFixed(2));
+        }
+      } else if (validEntryType === 'Receipt') {
+        finalDelta = Math.max(0, Number(deltaInput ?? (closeInput !== undefined ? closeInput - openVal : 0)));
+        finalClose = Number((openVal + finalDelta).toFixed(2));
+      } else if (validEntryType === 'Consumption') {
+        finalDelta = Math.max(0, Number(deltaInput ?? (closeInput !== undefined ? openVal - closeInput : 0)));
+        finalClose = Math.max(0, Number((openVal - finalDelta).toFixed(2)));
+      } else {
+        finalClose = closeInput ?? openVal;
+        finalDelta = Number(Math.abs(finalClose - openVal).toFixed(2));
+      }
+
+      if (finalDelta <= 0) {
+        res.status(400).json({ error: 'Enter a positive quantity or meter delta for this utility entry.' });
+        return;
+      }
+
+      const unit: UtilityLogEntry['unit'] =
+        category === 'Electricity' ? 'kWh' : category === 'Cooking Gas' ? 'kg' : 'Liters';
+
+      try {
+        const entry = await withTransaction((db) => {
+          if (!Array.isArray(db.utilityLogs)) db.utilityLogs = [];
+          if (typeof db.counters.utilityLog !== 'number') {
+            db.counters.utilityLog = db.utilityLogs.length + 1;
+          }
+          const seq = db.counters.utilityLog++;
+          const nowIso = new Date().toISOString();
+          const logRef = `UTL-2611-${String(seq).padStart(2, '0')}`;
+          const branchId = req.staffUser!.branchId || 'br_vi';
+
+          const created: UtilityLogEntry = {
+            id: `utl_${Date.now()}_${seq}`,
+            logRef,
+            branchId,
+            category,
+            entryType: validEntryType,
+            logDate: /^\d{4}-\d{2}-\d{2}$/.test(String(logDate || '')) ? String(logDate) : getLagosDateString(),
+            unit,
+            meterOrTankLabel: cleanLabel,
+            openingReading: Number(finalOpen.toFixed(2)),
+            closingReading: Number(finalClose.toFixed(2)),
+            quantityDelta: Number(finalDelta.toFixed(2)),
+            ...(runHrs !== undefined ? { runtimeHours: Number(runHrs.toFixed(1)) } : {}),
+            unitCostNgn: Math.round(costPerUnit),
+            totalCostNgn: Math.round(finalDelta * costPerUnit),
+            supplierOrSource: sanitizePlainText(supplierOrSource || '', 120),
+            invoiceOrMeterRef: sanitizePlainText(invoiceOrMeterRef || '', 80),
+            notes: sanitizePlainText(notes || '', 280),
+            recordedByStaffId: req.staffUser!.id,
+            recordedByName: req.staffUser!.name,
+            auditorVerified: false,
+            createdAt: nowIso,
+          };
+          db.utilityLogs.unshift(created);
+
+          pushStaffNotification(db, {
+            branchId,
+            category: 'Maintenance',
+            title: `${created.category} ${created.entryType} Logged (${created.logRef})`,
+            message: `${req.staffUser!.name} logged ${created.quantityDelta} ${created.unit} (${created.meterOrTankLabel}) for Auditor verification.`,
+            targetRoles: ['Auditor'],
+            targetDepartment: 'Maintenance',
+            targetTab: 'maintenance',
+            resourceType: 'UtilityLogEntry',
+            resourceId: created.logRef,
+          });
+
+          db.activityLogs.unshift({
+            id: `act_utl_${Date.now()}`,
+            branchId,
+            action: `${created.category} ${created.entryType} Recorded`,
+            department: 'Maintenance',
+            actorName: req.staffUser!.name,
+            actorRole: req.staffUser!.role,
+            details: `${created.logRef}: ${created.quantityDelta} ${created.unit} on ${created.meterOrTankLabel} (Bal: ${created.closingReading} ${created.unit})`,
+            createdAt: nowIso,
+          });
+          recordSecurityAudit(db, {
+            actorStaffId: req.staffUser!.id,
+            actorName: req.staffUser!.name,
+            actorRole: req.staffUser!.role,
+            branchId,
+            action: `Utility Log Created (${created.category})`,
+            resourceType: 'UtilityLogEntry',
+            resourceId: created.logRef,
+            summary: `${created.entryType}: ${created.quantityDelta} ${created.unit} (${created.meterOrTankLabel}), Cost ₦${created.totalCostNgn.toLocaleString('en-NG')}.`,
+            ipAddress: req.ip,
+          });
+          return created;
+        });
+        res.status(201).json({ entry });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to save utility log.' });
+      }
+    }
+  );
+
+  router.post(
+    '/staff/maintenance/utilities/:id/verify',
+    requireStaff(['Auditor']),
+    async (req: AuthedRequest, res) => {
+      const note = sanitizePlainText(req.body?.note || 'Meter / stock reading audited and reconciled.', 240);
+      try {
+        const entry = await withTransaction((db) => {
+          const target = (db.utilityLogs || []).find((u) => u.id === req.params.id);
+          if (!target) throw new Error('Utility log entry not found.');
+          const nowIso = new Date().toISOString();
+          target.auditorVerified = true;
+          target.auditorVerifiedByName = req.staffUser!.name;
+          target.auditorVerifiedAt = nowIso;
+          target.auditorNote = note;
+
+          recordSecurityAudit(db, {
+            actorStaffId: req.staffUser!.id,
+            actorName: req.staffUser!.name,
+            actorRole: req.staffUser!.role,
+            branchId: target.branchId,
+            action: 'Utility Log Verified by Auditor',
+            resourceType: 'UtilityLogEntry',
+            resourceId: target.logRef,
+            summary: `Auditor ${req.staffUser!.name} verified ${target.logRef} (${target.category}: ${target.quantityDelta} ${target.unit}).`,
+            ipAddress: req.ip,
+          });
+          return target;
+        });
+        res.json({ entry });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to verify utility entry.' });
+      }
+    }
+  );
+
+  router.post(
+    '/staff/maintenance/repairs',
+    requireStaff(['Super Administrator', 'Administrator', 'Supervisor']),
+    async (req: AuthedRequest, res) => {
+      if (
+        req.staffUser!.role === 'Supervisor' &&
+        req.staffUser!.supervisorUnit !== 'Maintenance & Utilities'
+      ) {
+        res.status(403).json({ error: 'Only Maintenance & Utilities Supervisor or Admin may log maintenance repairs.' });
+        return;
+      }
+      const {
+        assetOrLocation,
+        category,
+        priority,
+        issueDescription,
+        actionTaken,
+        technicianName,
+        partsCostNgn,
+        laborCostNgn,
+        status,
+      } = req.body ?? {};
+      const cleanAsset = sanitizePlainText(assetOrLocation, 140);
+      const cleanIssue = sanitizePlainText(issueDescription, 320);
+      if (!cleanAsset || cleanIssue.length < 4) {
+        res.status(400).json({ error: 'Asset/location and detailed issue description are required.' });
+        return;
+      }
+
+      try {
+        const repair = await withTransaction((db) => {
+          if (!Array.isArray(db.maintenanceRepairs)) db.maintenanceRepairs = [];
+          if (typeof db.counters.repair !== 'number') {
+            db.counters.repair = db.maintenanceRepairs.length + 1;
+          }
+          const seq = db.counters.repair++;
+          const nowIso = new Date().toISOString();
+          const parts = Math.max(0, Math.round(Number(partsCostNgn || 0)));
+          const labor = Math.max(0, Math.round(Number(laborCostNgn || 0)));
+          const validStatus: MaintenanceRepairRecord['status'] = [
+            'Reported',
+            'In Progress',
+            'Awaiting Parts',
+            'Completed',
+          ].includes(status)
+            ? status
+            : 'In Progress';
+
+          const created: MaintenanceRepairRecord = {
+            id: `rep_${Date.now()}_${seq}`,
+            repairRef: `REP-2611-${String(seq).padStart(2, '0')}`,
+            branchId: req.staffUser!.branchId || 'br_vi',
+            assetOrLocation: cleanAsset,
+            category: (
+              [
+                'Electrical',
+                'Plumbing',
+                'HVAC & Cooling',
+                'Generator & Power',
+                'Kitchen & Gas',
+                'Carpentry & Civil',
+                'Other',
+              ].includes(category)
+                ? category
+                : 'Other'
+            ) as MaintenanceRepairRecord['category'],
+            priority: (['Low', 'Medium', 'High', 'Critical'].includes(priority)
+              ? priority
+              : 'Medium') as MaintenanceRepairRecord['priority'],
+            issueDescription: cleanIssue,
+            actionTaken: sanitizePlainText(actionTaken || 'Work order initiated.', 280),
+            technicianName: sanitizePlainText(technicianName || req.staffUser!.name, 120),
+            partsCostNgn: parts,
+            laborCostNgn: labor,
+            totalCostNgn: parts + labor,
+            status: validStatus,
+            reportedByStaffId: req.staffUser!.id,
+            reportedByName: req.staffUser!.name,
+            createdAt: nowIso,
+            completedAt: validStatus === 'Completed' ? nowIso : null,
+          };
+          db.maintenanceRepairs.unshift(created);
+
+          pushStaffNotification(db, {
+            branchId: created.branchId,
+            category: 'Maintenance',
+            title: `Maintenance Repair Logged (${created.repairRef})`,
+            message: `${created.assetOrLocation} [${created.priority}] — ₦${created.totalCostNgn.toLocaleString('en-NG')}.`,
+            targetRoles: ['Auditor'],
+            targetDepartment: 'Maintenance',
+            targetTab: 'maintenance',
+            resourceType: 'MaintenanceRepairRecord',
+            resourceId: created.repairRef,
+          });
+          db.activityLogs.unshift({
+            id: `act_rep_${Date.now()}`,
+            branchId: created.branchId,
+            action: 'Maintenance Work Order Created',
+            department: 'Maintenance',
+            actorName: req.staffUser!.name,
+            actorRole: req.staffUser!.role,
+            details: `${created.repairRef}: ${created.assetOrLocation} (${created.category}) — ₦${created.totalCostNgn.toLocaleString('en-NG')}`,
+            createdAt: nowIso,
+          });
+          return created;
+        });
+        res.status(201).json({ repair });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to log repair work order.' });
+      }
+    }
+  );
+
+  router.patch(
+    '/staff/maintenance/repairs/:id',
+    requireStaff(['Super Administrator', 'Administrator', 'Supervisor', 'Auditor']),
+    async (req: AuthedRequest, res) => {
+      if (
+        req.staffUser!.role === 'Supervisor' &&
+        req.staffUser!.supervisorUnit !== 'Maintenance & Utilities'
+      ) {
+        res.status(403).json({ error: 'Only Maintenance & Utilities Supervisor, Auditor, or Admin may update repairs.' });
+        return;
+      }
+      const { status, actionTaken, partsCostNgn, laborCostNgn, auditorComment } = req.body ?? {};
+      try {
+        const repair = await withTransaction((db) => {
+          const target = (db.maintenanceRepairs || []).find((r) => r.id === req.params.id);
+          if (!target) throw new Error('Repair record not found.');
+          const nowIso = new Date().toISOString();
+
+          if (status === 'Verified by Audit') {
+            if (req.staffUser!.role !== 'Auditor') {
+              throw new Error('Only the Auditor may verify and close out audited maintenance repairs.');
+            }
+            target.status = 'Verified by Audit';
+            target.auditorVerifiedByName = req.staffUser!.name;
+            target.auditorVerifiedAt = nowIso;
+            target.auditorComment = sanitizePlainText(auditorComment || 'Repair work and parts verified.', 240);
+            if (!target.completedAt) target.completedAt = nowIso;
+          } else if (status) {
+            const allowed: MaintenanceRepairRecord['status'][] = [
+              'Reported',
+              'In Progress',
+              'Awaiting Parts',
+              'Completed',
+            ];
+            if (!allowed.includes(status)) throw new Error('Invalid repair status.');
+            target.status = status;
+            if (status === 'Completed' && !target.completedAt) {
+              target.completedAt = nowIso;
+            }
+          }
+          if (actionTaken !== undefined) {
+            target.actionTaken = sanitizePlainText(actionTaken, 280);
+          }
+          if (partsCostNgn !== undefined) {
+            target.partsCostNgn = Math.max(0, Math.round(Number(partsCostNgn || 0)));
+          }
+          if (laborCostNgn !== undefined) {
+            target.laborCostNgn = Math.max(0, Math.round(Number(laborCostNgn || 0)));
+          }
+          target.totalCostNgn = target.partsCostNgn + target.laborCostNgn;
+
+          recordSecurityAudit(db, {
+            actorStaffId: req.staffUser!.id,
+            actorName: req.staffUser!.name,
+            actorRole: req.staffUser!.role,
+            branchId: target.branchId,
+            action: `Repair Work Order ${target.status}`,
+            resourceType: 'MaintenanceRepairRecord',
+            resourceId: target.repairRef,
+            summary: `Updated ${target.repairRef} (${target.assetOrLocation}) to ${target.status}. Total cost ₦${target.totalCostNgn.toLocaleString('en-NG')}.`,
+            ipAddress: req.ip,
+          });
+          return target;
+        });
+        res.json({ repair });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update repair record.' });
+      }
+    }
+  );
+
+  // Maintenance Purchase Request: Maintenance Sup -> Auditor -> General Manager -> Accountant
+  router.post(
+    '/staff/maintenance/purchase-requests',
+    requireStaff(['Super Administrator', 'Administrator', 'Supervisor']),
+    async (req: AuthedRequest, res) => {
+      if (
+        req.staffUser!.role === 'Supervisor' &&
+        req.staffUser!.supervisorUnit !== 'Maintenance & Utilities'
+      ) {
+        res.status(403).json({
+          error: 'Only the Maintenance & Utilities Supervisor (or Admin) may submit maintenance purchase requests.',
+        });
+        return;
+      }
+
+      const { category, itemName, unit, quantity, estimatedUnitCostNgn, vendorName, urgency, reason, dateNeeded } =
+        req.body ?? {};
+      const qty = Number(quantity || 0);
+      const unitCost = Math.max(0, Math.round(Number(estimatedUnitCostNgn || 0)));
+      const cleanItem = sanitizePlainText(itemName, 140);
+      const cleanReason = sanitizePlainText(reason, 320);
+
+      if (!cleanItem || qty <= 0 || unitCost <= 0 || cleanReason.length < 4) {
+        res.status(400).json({ error: 'Item name, positive quantity, unit cost, and detailed reason are required.' });
+        return;
+      }
+
+      try {
+        const request = await withTransaction((db) => {
+          if (!Array.isArray(db.maintenancePurchaseRequests)) db.maintenancePurchaseRequests = [];
+          if (typeof db.counters.maintenancePr !== 'number') {
+            db.counters.maintenancePr = db.maintenancePurchaseRequests.length + 1;
+          }
+          const seq = db.counters.maintenancePr++;
+          const nowIso = new Date().toISOString();
+          const mprRef = `MPR-2611-${String(seq).padStart(2, '0')}`;
+          const branchId = req.staffUser!.branchId || 'br_vi';
+          const estTotal = Math.round(qty * unitCost);
+
+          const validCats: MaintenancePurchaseRequest['category'][] = [
+            'Electricity & Electrical',
+            'Cooking Gas',
+            'Generator Fuel',
+            'Spare Parts & Tools',
+            'Facility Repair Contractor',
+          ];
+
+          const created: MaintenancePurchaseRequest = {
+            id: `mpr_${Date.now()}_${seq}`,
+            mprRef,
+            branchId,
+            category: validCats.includes(category) ? category : 'Spare Parts & Tools',
+            itemName: cleanItem,
+            unit: sanitizePlainText(unit || 'units', 30),
+            quantity: qty,
+            estimatedUnitCostNgn: unitCost,
+            estimatedTotalNgn: estTotal,
+            vendorName: sanitizePlainText(vendorName || '', 120),
+            urgency: (['Normal', 'Urgent', 'Emergency'].includes(urgency)
+              ? urgency
+              : 'Normal') as MaintenancePurchaseRequest['urgency'],
+            reason: cleanReason,
+            dateNeeded: /^\d{4}-\d{2}-\d{2}$/.test(String(dateNeeded || ''))
+              ? String(dateNeeded)
+              : getLagosDateString(),
+            requestedByStaffId: req.staffUser!.id,
+            requestedByName: req.staffUser!.name,
+            status: 'Pending',
+            currentStage: 'Auditor',
+            auditTrail: [
+              {
+                id: `mpra_${Date.now()}`,
+                stage: 'Auditor',
+                action: 'Submitted',
+                actorStaffId: req.staffUser!.id,
+                actorName: req.staffUser!.name,
+                actorRole: req.staffUser!.supervisorUnit
+                  ? `${req.staffUser!.role} (${req.staffUser!.supervisorUnit})`
+                  : req.staffUser!.role,
+                comment: cleanReason,
+                createdAt: nowIso,
+              },
+            ],
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+
+          db.maintenancePurchaseRequests.unshift(created);
+
+          pushStaffNotification(db, {
+            branchId,
+            category: 'Maintenance',
+            title: `Maintenance Purchase ${mprRef} Awaiting Auditor Review`,
+            message: `${req.staffUser!.name} requested ${qty} ${created.unit} of ${cleanItem} (₦${estTotal.toLocaleString('en-NG')}).`,
+            targetRoles: ['Auditor'],
+            targetDepartment: 'Maintenance',
+            targetTab: 'maintenance',
+            resourceType: 'MaintenancePurchaseRequest',
+            resourceId: created.id,
+          });
+
+          db.activityLogs.unshift({
+            id: `act_mpr_${Date.now()}`,
+            branchId,
+            action: 'Maintenance Purchase Request Submitted',
+            department: 'Maintenance',
+            actorName: req.staffUser!.name,
+            actorRole: req.staffUser!.role,
+            details: `${mprRef}: ${qty} ${created.unit} ${cleanItem} (₦${estTotal.toLocaleString('en-NG')}) → Stage: Auditor`,
+            createdAt: nowIso,
+          });
+          recordSecurityAudit(db, {
+            actorStaffId: req.staffUser!.id,
+            actorName: req.staffUser!.name,
+            actorRole: req.staffUser!.role,
+            branchId,
+            action: 'Maintenance Purchase Request Submitted',
+            resourceType: 'MaintenancePurchaseRequest',
+            resourceId: mprRef,
+            summary: `Submitted ${mprRef} (${cleanItem}, ₦${estTotal.toLocaleString('en-NG')}) to Auditor for sequential approval.`,
+            ipAddress: req.ip,
+          });
+          return created;
+        });
+        res.status(201).json({ request });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to submit purchase request.' });
+      }
+    }
+  );
+
+  router.post(
+    '/staff/maintenance/purchase-requests/:id/review',
+    requireStaff(['Auditor', 'General Manager', 'Administrator', 'Super Administrator', 'Supervisor']),
+    async (req: AuthedRequest, res) => {
+      const { decision, comment } = req.body ?? {};
+      if (decision !== 'Approve' && decision !== 'Reject') {
+        res.status(400).json({ error: 'Decision must be Approve or Reject.' });
+        return;
+      }
+      const cleanComment = sanitizePlainText(comment || '', 300);
+      if (decision === 'Reject' && cleanComment.length < 4) {
+        res.status(400).json({ error: 'A detailed comment is required when rejecting a maintenance purchase request.' });
+        return;
+      }
+
+      try {
+        const request = await withTransaction((db) => {
+          const target = (db.maintenancePurchaseRequests || []).find((m) => m.id === req.params.id);
+          if (!target) throw new Error('Maintenance purchase request not found.');
+          if (target.status === 'Approved' || target.status === 'Rejected' || target.currentStage === 'Completed') {
+            throw new Error(`${target.mprRef} is already finalized (${target.status}).`);
+          }
+
+          const user = req.staffUser!;
+          const stage = target.currentStage;
+          const isAccountantActor =
+            user.role === 'Administrator' ||
+            (user.role === 'Supervisor' && user.supervisorUnit === 'Finance & Accounts');
+
+          const stageAuthorized =
+            (stage === 'Auditor' && user.role === 'Auditor') ||
+            (stage === 'General Manager' && user.role === 'General Manager') ||
+            (stage === 'Accountant' && isAccountantActor);
+
+          if (!stageAuthorized) {
+            const expectedLabel =
+              stage === 'Auditor'
+                ? 'Auditor'
+                : stage === 'General Manager'
+                  ? 'General Manager'
+                  : 'Accountant (Finance & Accounts / Administrator)';
+            throw new Error(
+              `${target.mprRef} is currently at stage "${stage}" and requires review by ${expectedLabel}.`
+            );
+          }
+
+          const nowIso = new Date().toISOString();
+          target.auditTrail.push({
+            id: `mpra_${Date.now()}`,
+            stage,
+            action: decision === 'Approve' ? 'Approved' : 'Rejected',
+            actorStaffId: user.id,
+            actorName: user.name,
+            actorRole: user.supervisorUnit ? `${user.role} (${user.supervisorUnit})` : user.role,
+            comment:
+              cleanComment ||
+              (decision === 'Approve' ? `Approved at ${stage} stage.` : 'Rejected during review.'),
+            createdAt: nowIso,
+          });
+          target.updatedAt = nowIso;
+
+          if (decision === 'Reject') {
+            target.status = 'Rejected';
+            pushStaffNotification(db, {
+              branchId: target.branchId,
+              category: 'Maintenance',
+              title: `${target.mprRef} Rejected at ${stage}`,
+              message: `${user.name} (${stage}) rejected ${target.itemName}: "${cleanComment}".`,
+              targetRoles: ['Supervisor', 'Auditor', 'General Manager'],
+              targetDepartment: 'Maintenance',
+              targetTab: 'maintenance',
+              resourceType: 'MaintenancePurchaseRequest',
+              resourceId: target.id,
+            });
+            recordSecurityAudit(db, {
+              actorStaffId: user.id,
+              actorName: user.name,
+              actorRole: user.role,
+              branchId: target.branchId,
+              action: `Maintenance PR Rejected (${stage})`,
+              resourceType: 'MaintenancePurchaseRequest',
+              resourceId: target.mprRef,
+              summary: `Rejected ${target.mprRef} at ${stage}: ${cleanComment}`,
+              ipAddress: req.ip,
+            });
+            return target;
+          }
+
+          // Sequential advance: Auditor -> General Manager -> Accountant -> Completed
+          let nextStage: MaintenancePurchaseStage = 'Completed';
+          if (stage === 'Auditor') nextStage = 'General Manager';
+          else if (stage === 'General Manager') nextStage = 'Accountant';
+          else if (stage === 'Accountant') nextStage = 'Completed';
+
+          target.currentStage = nextStage;
+
+          if (nextStage === 'Completed') {
+            target.status = 'Approved';
+            const expSeq = db.counters.expense++;
+            const expRef = `EXP-2611-${String(expSeq).padStart(2, '0')}`;
+            const todayLagos = getLagosDateString();
+            db.expenses.unshift({
+              id: `exp_mnt_${Date.now()}_${expSeq}`,
+              branchId: target.branchId,
+              expenseRef: expRef,
+              department: 'Maintenance',
+              category: target.category,
+              description: `${target.mprRef}: ${target.quantity} ${target.unit} ${target.itemName} (${target.vendorName || 'Approved Vendor'})`,
+              amountNgn: target.estimatedTotalNgn,
+              paymentMethod: 'Bank Transfer',
+              recordedByName: user.name,
+              dateLagos: todayLagos,
+              createdAt: nowIso,
+            });
+            const txSeq = db.counters.tx++;
+            db.ledgerTransactions.unshift({
+              id: `ltx_mnt_${Date.now()}_${txSeq}`,
+              branchId: target.branchId,
+              txRef: `TX-2611-${txSeq}`,
+              dateLagos: todayLagos,
+              department: 'Maintenance',
+              salesPoint: 'Front Desk',
+              txType: 'Expense',
+              paymentMethod: 'Bank Transfer',
+              amountNgn: target.estimatedTotalNgn,
+              description: `Maintenance Approved Procurement ${target.mprRef} (${target.itemName})`,
+              folioId: null,
+              reservationId: null,
+              staffId: user.id,
+              staffName: user.name,
+              createdAt: nowIso,
+            });
+            target.expensePostedRef = expRef;
+
+            pushStaffNotification(db, {
+              branchId: target.branchId,
+              category: 'Maintenance',
+              title: `${target.mprRef} Approved by Accountant (${expRef})`,
+              message: `Accountant ${user.name} finalized ${target.mprRef} (${target.itemName}, ₦${target.estimatedTotalNgn.toLocaleString('en-NG')}). Expense ${expRef} posted.`,
+              targetRoles: ['Supervisor', 'Auditor', 'General Manager'],
+              targetDepartment: 'Maintenance',
+              targetTab: 'maintenance',
+              resourceType: 'MaintenancePurchaseRequest',
+              resourceId: target.id,
+            });
+          } else {
+            target.status = 'Partially Approved';
+            const nextTargets: StaffRole[] =
+              nextStage === 'General Manager'
+                ? ['General Manager']
+                : ['Administrator', 'Supervisor'];
+            pushStaffNotification(db, {
+              branchId: target.branchId,
+              category: 'Maintenance',
+              title: `${target.mprRef} Cleared ${stage} — Forwarded to ${nextStage}`,
+              message: `${user.name} approved ${target.itemName} (₦${target.estimatedTotalNgn.toLocaleString('en-NG')}). Next approver: ${nextStage}.`,
+              targetRoles: nextTargets,
+              targetDepartment: 'Maintenance',
+              targetTab: nextStage === 'General Manager' ? 'gm_dashboard' : 'finance',
+              resourceType: 'MaintenancePurchaseRequest',
+              resourceId: target.id,
+            });
+          }
+
+          db.activityLogs.unshift({
+            id: `act_mprrev_${Date.now()}`,
+            branchId: target.branchId,
+            action: `Maintenance PR Approved (${stage})`,
+            department: 'Maintenance',
+            actorName: user.name,
+            actorRole: user.role,
+            details: `${target.mprRef} approved at ${stage} → ${nextStage === 'Completed' ? 'Final Approved & Expense Posted' : `Forwarded to ${nextStage}`}`,
+            createdAt: nowIso,
+          });
+          recordSecurityAudit(db, {
+            actorStaffId: user.id,
+            actorName: user.name,
+            actorRole: user.role,
+            branchId: target.branchId,
+            action: `Maintenance PR Approved (${stage})`,
+            resourceType: 'MaintenancePurchaseRequest',
+            resourceId: target.mprRef,
+            summary: `${user.name} approved ${target.mprRef} (${target.itemName}, ₦${target.estimatedTotalNgn.toLocaleString('en-NG')}) at ${stage}. Next: ${nextStage}.`,
+            ipAddress: req.ip,
+          });
+          return target;
+        });
+        res.json({ request });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to review maintenance purchase request.' });
       }
     }
   );

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
+import net from 'node:net';
 import type { Request, Response, NextFunction } from 'express';
-import type { StaffRole, StaffSession, StaffUser } from '../src/types/hotel.ts';
+import type { NetworkRestrictionMode, StaffRole, StaffSession, StaffUser } from '../src/types/hotel.ts';
 
 export interface StoredStaffRecord extends StaffUser {
   passwordHash: string;
@@ -267,16 +268,162 @@ export function extractTokenFromRequest(req: Request): { token: string | null; v
   return { token: null, viaBearer: false };
 }
 
+export function normalizeClientIp(rawIp: string | undefined | null): string {
+  let clean = String(rawIp || '').trim();
+  if (!clean) return '127.0.0.1';
+  if (clean.startsWith('[') && clean.includes(']')) {
+    clean = clean.slice(1, clean.indexOf(']'));
+  } else if (/^\d{1,3}(\.\d{1,3}){3}:\d+$/.test(clean)) {
+    clean = clean.split(':')[0];
+  }
+  const zoneIdx = clean.indexOf('%');
+  if (zoneIdx !== -1) clean = clean.slice(0, zoneIdx);
+  if (clean.toLowerCase().startsWith('::ffff:')) {
+    const v4 = clean.slice(7);
+    if (net.isIPv4(v4)) clean = v4;
+  }
+  if (clean === '::1') return '127.0.0.1';
+  return clean;
+}
+
+function ipToBigInt(ip: string): { version: 4 | 6; value: bigint } | null {
+  const norm = normalizeClientIp(ip);
+  const ver = net.isIP(norm);
+  if (ver === 4) {
+    const parts = norm.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+    let val = 0n;
+    for (const part of parts) {
+      val = (val << 8n) + BigInt(part);
+    }
+    return { version: 4, value: val };
+  }
+  if (ver === 6) {
+    const [head, tail] = norm.split('::');
+    if (norm.split('::').length > 2) return null;
+    const expandHalf = (part: string) =>
+      part
+        ? part.split(':').flatMap((seg) => {
+            if (seg.includes('.') && net.isIPv4(seg)) {
+              const b = seg.split('.').map(Number);
+              return [((b[0] << 8) | b[1]).toString(16), ((b[2] << 8) | b[3]).toString(16)];
+            }
+            return [seg];
+          })
+        : [];
+    const headSegs = expandHalf(head || '');
+    const tailSegs = tail !== undefined ? expandHalf(tail) : [];
+    const missing = 8 - (headSegs.length + tailSegs.length);
+    if (tail === undefined && missing !== 0) return null;
+    if (tail !== undefined && missing < 0) return null;
+    const full = [...headSegs, ...Array(Math.max(0, missing)).fill('0'), ...tailSegs];
+    if (full.length !== 8) return null;
+    let val = 0n;
+    for (const seg of full) {
+      const n = Number.parseInt(seg || '0', 16);
+      if (!Number.isInteger(n) || n < 0 || n > 0xffff) return null;
+      val = (val << 16n) + BigInt(n);
+    }
+    return { version: 6, value: val };
+  }
+  return null;
+}
+
+export function isValidStaticIp(raw: string): boolean {
+  const clean = normalizeClientIp(raw);
+  return net.isIP(clean) !== 0;
+}
+
+export function isValidLanCidr(raw: string): boolean {
+  const trimmed = String(raw || '').trim();
+  const slashIdx = trimmed.indexOf('/');
+  if (slashIdx === -1) return false;
+  const ipPart = trimmed.slice(0, slashIdx).trim();
+  const prefixStr = trimmed.slice(slashIdx + 1).trim();
+  if (!/^\d+$/.test(prefixStr)) return false;
+  const prefix = Number(prefixStr);
+  const parsed = ipToBigInt(ipPart);
+  if (!parsed) return false;
+  const maxBits = parsed.version === 4 ? 32 : 128;
+  return prefix >= 0 && prefix <= maxBits;
+}
+
+export function ipMatchesCidr(clientIp: string, cidrOrIp: string): boolean {
+  const cleanTarget = String(cidrOrIp || '').trim();
+  if (!cleanTarget) return false;
+  if (!cleanTarget.includes('/')) {
+    return normalizeClientIp(clientIp) === normalizeClientIp(cleanTarget);
+  }
+  const [netIp, prefixStr] = cleanTarget.split('/');
+  const prefix = Number(prefixStr);
+  const clientParsed = ipToBigInt(clientIp);
+  const netParsed = ipToBigInt(netIp);
+  if (!clientParsed || !netParsed || clientParsed.version !== netParsed.version) return false;
+  const bits = clientParsed.version === 4 ? 32 : 128;
+  if (!Number.isInteger(prefix) || prefix < 0 || prefix > bits) return false;
+  if (prefix === 0) return true;
+  const shift = BigInt(bits - prefix);
+  return (clientParsed.value >> shift) === (netParsed.value >> shift);
+}
+
+export function evaluateStaffNetworkAccess(
+  user: Pick<StaffUser, 'name' | 'networkRestrictionMode' | 'allowedStaticIps' | 'allowedLanCidrs'>,
+  rawClientIp: string
+): { allowed: boolean; clientIp: string; mode: NetworkRestrictionMode; reason?: string } {
+  const clientIp = normalizeClientIp(rawClientIp);
+  const mode: NetworkRestrictionMode = user.networkRestrictionMode || 'Unrestricted';
+  if (mode === 'Unrestricted') {
+    return { allowed: true, clientIp, mode };
+  }
+
+  const staticIps = (user.allowedStaticIps || []).map((ip) => normalizeClientIp(ip)).filter(Boolean);
+  const lanCidrs = (user.allowedLanCidrs || []).map((c) => c.trim()).filter(Boolean);
+
+  const staticMatch = staticIps.some((allowedIp) => allowedIp === clientIp);
+  const lanMatch = lanCidrs.some((cidr) => ipMatchesCidr(clientIp, cidr));
+
+  if (mode === 'Static IP') {
+    if (staticMatch) return { allowed: true, clientIp, mode };
+    return {
+      allowed: false,
+      clientIp,
+      mode,
+      reason: `Access restricted to approved Static IP (${staticIps.join(', ') || 'none configured'}). Your current IP (${clientIp}) is blocked.`,
+    };
+  }
+  if (mode === 'LAN') {
+    if (lanMatch) return { allowed: true, clientIp, mode };
+    return {
+      allowed: false,
+      clientIp,
+      mode,
+      reason: `Access restricted to approved LAN subnet (${lanCidrs.join(', ') || 'none configured'}). Your current IP (${clientIp}) is outside the LAN.`,
+    };
+  }
+  // 'Static IP & LAN': allow access if client matches either approved static IP OR approved LAN subnet
+  if (staticMatch || lanMatch) {
+    return { allowed: true, clientIp, mode };
+  }
+  return {
+    allowed: false,
+    clientIp,
+    mode,
+    reason: `Access restricted to approved Static IP or LAN network. Your current IP (${clientIp}) is not authorized.`,
+  };
+}
+
 export function extractDeviceMetadata(req: Request): { ipAddress: string; deviceLabel: string } {
   const fwd = req.headers['x-forwarded-for'];
-  const ipAddress = Array.isArray(fwd)
+  const rawIp = Array.isArray(fwd)
     ? fwd[0]
     : typeof fwd === 'string' && fwd.trim()
       ? fwd.split(',')[0].trim()
       : req.ip || '127.0.0.1';
+  const ipAddress = normalizeClientIp(rawIp);
   const ua = String(req.headers['user-agent'] || 'Web Workstation');
   let browser = 'Browser';
-  if (ua.includes('Edg')) browser = 'Edge';
+  if (ua.includes('Electron')) browser = 'Gladmann Desktop App';
+  else if (ua.includes('Edg')) browser = 'Edge';
   else if (ua.includes('Chrome')) browser = 'Chrome';
   else if (ua.includes('Firefox')) browser = 'Firefox';
   else if (ua.includes('Safari')) browser = 'Safari';
@@ -328,6 +475,9 @@ export function sanitizeStaffUser(record: StoredStaffRecord): StaffUser {
     assignedBranchIds: record.assignedBranchIds,
     canReviewReports: record.canReviewReports,
     mfaEnabled: record.mfaEnabled ?? isPrivilegedRole(record.role),
+    networkRestrictionMode: record.networkRestrictionMode || 'Unrestricted',
+    allowedStaticIps: Array.isArray(record.allowedStaticIps) ? record.allowedStaticIps : [],
+    allowedLanCidrs: Array.isArray(record.allowedLanCidrs) ? record.allowedLanCidrs : [],
     lockedUntil: record.lockedUntil ?? null,
     failedLoginCount: record.failedLoginCount ?? 0,
     lastLoginAt: record.lastLoginAt ?? null,
@@ -405,6 +555,13 @@ export function createAuthMiddleware(
       }
       if (allowedRoles && allowedRoles.length > 0 && !allowedRoles.includes(user.role)) {
         res.status(403).json({ error: `Role "${user.role}" is not authorized for this operation.` });
+        return;
+      }
+
+      const { ipAddress } = extractDeviceMetadata(req);
+      const netCheck = evaluateStaffNetworkAccess(user, ipAddress);
+      if (!netCheck.allowed) {
+        res.status(403).json({ error: netCheck.reason || 'Access denied by IP/LAN network restriction policy.' });
         return;
       }
 

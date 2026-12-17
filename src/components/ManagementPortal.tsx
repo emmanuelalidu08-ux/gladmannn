@@ -25,6 +25,7 @@ import {
   Users,
   UtensilsCrossed,
   Wine,
+  Wrench,
   X,
 } from 'lucide-react';
 import { api, subscribeToHotelEvents } from '../lib/api';
@@ -54,6 +55,7 @@ import {
   RfidView,
   UsersView,
 } from './management/OperationsViews';
+import { MaintenanceView } from './management/MaintenanceView';
 
 interface ManagementPortalProps {
   user: StaffUser;
@@ -100,6 +102,7 @@ const NAV_ITEMS: NavItem[] = [
       'Laundry Desk',
       'Housekeeping',
       'Inventory & Store',
+      'Maintenance & Utilities',
       'Finance & Accounts',
     ],
   },
@@ -180,6 +183,13 @@ const NAV_ITEMS: NavItem[] = [
     ],
   },
   {
+    id: 'maintenance',
+    label: 'Maintenance & Utilities',
+    icon: Wrench,
+    roles: ['Super Administrator', 'Administrator', 'Supervisor', 'Auditor', 'General Manager'],
+    supervisorUnits: ['Maintenance & Utilities', 'Finance & Accounts'],
+  },
+  {
     id: 'rfid',
     label: 'RFID Keycard Control',
     icon: KeyRound,
@@ -208,6 +218,7 @@ const NAV_ITEMS: NavItem[] = [
       'Laundry Desk',
       'Housekeeping',
       'Inventory & Store',
+      'Maintenance & Utilities',
       'Finance & Accounts',
     ],
   },
@@ -310,6 +321,8 @@ function defaultTabForRole(
         return 'housekeeping';
       case 'Inventory & Store':
         return 'inventory';
+      case 'Maintenance & Utilities':
+        return 'maintenance';
       case 'Finance & Accounts':
       default:
         return 'dashboard';
@@ -383,6 +396,20 @@ export const ManagementPortal: React.FC<ManagementPortalProps> = ({
       return false;
     }).length || 0;
 
+  const pendingMprCount =
+    (state?.maintenancePurchaseRequests || []).filter((mpr) => {
+      if (mpr.status === 'Approved' || mpr.status === 'Rejected') return false;
+      if (mpr.currentStage === 'Auditor' && user.role === 'Auditor') return true;
+      if (mpr.currentStage === 'General Manager' && user.role === 'General Manager') return true;
+      if (
+        mpr.currentStage === 'Accountant' &&
+        (user.role === 'Administrator' ||
+          (user.role === 'Supervisor' && user.supervisorUnit === 'Finance & Accounts'))
+      )
+        return true;
+      return false;
+    }).length || 0;
+
   const posBlockingHandover = getBlockingHandoverForUser(state?.shiftHandovers, user, 'POS', [
     'Main Restaurant',
     'Bar',
@@ -442,6 +469,11 @@ export const ManagementPortal: React.FC<ManagementPortalProps> = ({
                 {item.id === 'inventory' && pendingPrCount > 0 && (
                   <span className="font-mono text-[10px] font-bold shrink-0 text-amber-300">
                     ({pendingPrCount} PR)
+                  </span>
+                )}
+                {item.id === 'maintenance' && pendingMprCount > 0 && (
+                  <span className="font-mono text-[10px] font-bold shrink-0 text-amber-300">
+                    ({pendingMprCount} MPR)
                   </span>
                 )}
                 {item.id === 'pos_governance' && pendingVoidCount > 0 && (
@@ -747,6 +779,9 @@ export const ManagementPortal: React.FC<ManagementPortalProps> = ({
                 ) : (
                   <InventoryView state={state} user={user} onRefresh={fetchState} />
                 ))}
+              {activeItem?.id === 'maintenance' && (
+                <MaintenanceView state={state} user={user} onRefresh={fetchState} />
+              )}
               {activeItem?.id === 'rfid' && (
                 <RfidView state={state} user={user} onRefresh={fetchState} />
               )}

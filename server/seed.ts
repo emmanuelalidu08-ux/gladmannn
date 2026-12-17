@@ -21,6 +21,8 @@ import type {
   LaundryServiceItem,
   LedgerTransaction,
   LoginAttemptRecord,
+  MaintenancePurchaseRequest,
+  MaintenanceRepairRecord,
   MarketListRecord,
   MenuItem,
   OperationalUnitName,
@@ -44,6 +46,7 @@ import type {
   StaffNotification,
   StaffSession,
   StockRequisition,
+  UtilityLogEntry,
   VoidRequest,
 } from '../src/types/hotel.ts';
 import {
@@ -100,6 +103,9 @@ export interface HotelDatabase {
   purchaseRequests: PurchaseRequest[];
   goodsReceivedNotes: GoodsReceivedNote[];
   inventoryMovements: InventoryMovement[];
+  utilityLogs: UtilityLogEntry[];
+  maintenanceRepairs: MaintenanceRepairRecord[];
+  maintenancePurchaseRequests: MaintenancePurchaseRequest[];
   ledgerTransactions: LedgerTransaction[];
   expenses: ExpenseRecord[];
   approvals: ApprovalRequest[];
@@ -146,6 +152,9 @@ export interface HotelDatabase {
     backup?: number;
     marketList?: number;
     notification?: number;
+    utilityLog?: number;
+    repair?: number;
+    maintenancePr?: number;
   };
 }
 
@@ -3026,6 +3035,9 @@ export function createSeedDatabase(): HotelDatabase {
     purchaseRequests: ext.purchaseRequests,
     goodsReceivedNotes: [],
     inventoryMovements,
+    utilityLogs: ext.utilityLogs,
+    maintenanceRepairs: ext.maintenanceRepairs,
+    maintenancePurchaseRequests: ext.maintenancePurchaseRequests,
     ledgerTransactions: [...ledgerTransactions, ...ext.extraLedgerTransactions],
     expenses,
     approvals,
@@ -3071,7 +3083,10 @@ export function createSeedDatabase(): HotelDatabase {
       secAudit: 3,
       backup: 1,
       marketList: 2,
-      notification: 4,
+      notification: 7,
+      utilityLog: 6,
+      repair: 4,
+      maintenancePr: 4,
     },
   };
 }

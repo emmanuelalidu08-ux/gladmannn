@@ -25,7 +25,9 @@ import { createSeedDatabase, type HotelDatabase } from './seed.ts';
 import { buildScheduledCheckOutIso } from './seedExtensions.ts';
 import { getLagosShiftDateFromIso, HOTEL_CURRENCY, HOTEL_TIMEZONE, SHIFT_WINDOW_LABEL } from './time.ts';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = process.env.GLADMANN_DATA_DIR
+  ? path.resolve(process.env.GLADMANN_DATA_DIR)
+  : path.resolve(process.cwd(), 'data');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const DB_FILE = path.join(DATA_DIR, 'gladmann-db.json');
 
@@ -116,13 +118,17 @@ function loadDb(): HotelDatabase {
         const hasCostControl = parsed.staff.some((s) => s.role === 'Cost Control');
         const hasMd = parsed.staff.some((s) => s.role === 'Managing Director');
         const hasGm = parsed.staff.some((s) => s.role === 'General Manager');
+        const hasMaintenanceSup = parsed.staff.some(
+          (s) => s.role === 'Supervisor' && s.supervisorUnit === 'Maintenance & Utilities'
+        );
         const needsStaffMigration =
           parsed.staff.some((s) => !validRoles.has(s.role) || !s.staffCode) ||
           parsed.staff.some((s) => s.role === 'Supervisor' && !s.supervisorUnit) ||
           !hasAuditor ||
           !hasCostControl ||
           !hasMd ||
-          !hasGm;
+          !hasGm ||
+          !hasMaintenanceSup;
         if (needsStaffMigration) {
           for (const freshMember of fresh.staff) {
             const existing = parsed.staff.find(
@@ -146,6 +152,7 @@ function loadDb(): HotelDatabase {
                 s.supervisorUnit = 'Restaurant & Bar POS';
               } else if (s.department === 'Laundry') s.supervisorUnit = 'Laundry Desk';
               else if (s.department === 'Inventory') s.supervisorUnit = 'Inventory & Store';
+              else if (s.department === 'Maintenance') s.supervisorUnit = 'Maintenance & Utilities';
               else if (s.department === 'Finance') s.supervisorUnit = 'Finance & Accounts';
               else s.supervisorUnit = 'Housekeeping';
             }
@@ -153,7 +160,7 @@ function loadDb(): HotelDatabase {
           mutated = true;
         }
 
-        // Security, MFA, branch defaults for staff
+        // Security, MFA, branch & IP/LAN network restriction defaults for staff
         for (const s of parsed.staff) {
           if (!s.branchId) {
             s.branchId = 'br_vi';
@@ -170,6 +177,12 @@ function loadDb(): HotelDatabase {
           }
           if (s.mfaEnabled && !s.mfaSecretEncrypted) {
             s.mfaSecretEncrypted = encryptSensitive(generateMfaSecretHex());
+            mutated = true;
+          }
+          if (!s.networkRestrictionMode) {
+            s.networkRestrictionMode = 'Unrestricted';
+            s.allowedStaticIps = Array.isArray(s.allowedStaticIps) ? s.allowedStaticIps : [];
+            s.allowedLanCidrs = Array.isArray(s.allowedLanCidrs) ? s.allowedLanCidrs : [];
             mutated = true;
           }
         }
@@ -240,9 +253,34 @@ function loadDb(): HotelDatabase {
           parsed.purchaseRequests = fresh.purchaseRequests;
           mutated = true;
         }
+        if (!Array.isArray(parsed.utilityLogs)) {
+          parsed.utilityLogs = fresh.utilityLogs;
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.maintenanceRepairs)) {
+          parsed.maintenanceRepairs = fresh.maintenanceRepairs;
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.maintenancePurchaseRequests)) {
+          parsed.maintenancePurchaseRequests = fresh.maintenancePurchaseRequests;
+          mutated = true;
+        }
+        for (const br of parsed.branches || []) {
+          if (Array.isArray(br.enabledDepartments) && !br.enabledDepartments.includes('Maintenance')) {
+            br.enabledDepartments.push('Maintenance');
+            mutated = true;
+          }
+        }
         if (!Array.isArray(parsed.notifications)) {
           parsed.notifications = fresh.notifications;
           mutated = true;
+        } else {
+          for (const n of fresh.notifications) {
+            if (!parsed.notifications.some((x) => x.id === n.id)) {
+              parsed.notifications.push(n);
+              mutated = true;
+            }
+          }
         }
         // Ensure corporate surcharge type defaults & City Ledger sample records exist on older DBs
         for (const corp of parsed.corporateAccounts || []) {
@@ -554,6 +592,7 @@ function loadDb(): HotelDatabase {
             else if (s.department === 'Laundry') s.assignedUnit = 'Laundry Desk';
             else if (s.department === 'Housekeeping') s.assignedUnit = 'Housekeeping';
             else if (s.department === 'Inventory') s.assignedUnit = 'Inventory & Store';
+            else if (s.department === 'Maintenance') s.assignedUnit = 'Maintenance & Utilities';
             else if (s.department === 'Finance') s.assignedUnit = 'Finance & Accounts';
             else s.assignedUnit = 'Front Desk';
             mutated = true;
@@ -952,6 +991,9 @@ export function getManagementSnapshot(viewer?: StaffUser): ManagementStateSnapsh
     purchaseRequests: inBranch(db.purchaseRequests || []),
     goodsReceivedNotes: inBranch(db.goodsReceivedNotes || []),
     inventoryMovements: inBranch(db.inventoryMovements),
+    utilityLogs: inBranch(db.utilityLogs || []),
+    maintenanceRepairs: inBranch(db.maintenanceRepairs || []),
+    maintenancePurchaseRequests: inBranch(db.maintenancePurchaseRequests || []),
     ledgerTransactions: inBranch(db.ledgerTransactions),
     expenses: inBranch(db.expenses),
     approvals: inBranch(db.approvals),
@@ -995,7 +1037,7 @@ export function getManagementSnapshot(viewer?: StaffUser): ManagementStateSnapsh
     },
   };
 
-  // Receptionist RBAC sanitization: strip Laundry Desk, Housekeeping logs/controls, Inventory, and Store data
+  // Receptionist RBAC sanitization: strip Laundry Desk, Housekeeping logs/controls, Inventory, Maintenance, and Store data
   if (viewer?.role === 'Receptionist') {
     return {
       ...branchFiltered,
@@ -1009,6 +1051,9 @@ export function getManagementSnapshot(viewer?: StaffUser): ManagementStateSnapsh
       purchaseRequests: [],
       goodsReceivedNotes: [],
       inventoryMovements: [],
+      utilityLogs: [],
+      maintenanceRepairs: [],
+      maintenancePurchaseRequests: [],
       recipeCostings: [],
       rfidCards: [],
       rfidAccessLogs: [],
@@ -1036,6 +1081,7 @@ export function getManagementSnapshot(viewer?: StaffUser): ManagementStateSnapsh
   const isLaundrySup = scope.unit === 'Laundry Desk';
   const isHousekeepingSup = scope.unit === 'Housekeeping';
   const isFinanceSup = scope.unit === 'Finance & Accounts';
+  const isMaintenanceSup = scope.unit === 'Maintenance & Utilities';
 
   return {
     ...branchFiltered,
@@ -1088,6 +1134,12 @@ export function getManagementSnapshot(viewer?: StaffUser): ManagementStateSnapsh
     inventoryMovements: isFinanceSup
       ? branchFiltered.inventoryMovements
       : branchFiltered.inventoryMovements.filter((mv) => hasInvDept(mv.department)),
+    utilityLogs:
+      isMaintenanceSup || isFinanceSup ? branchFiltered.utilityLogs : [],
+    maintenanceRepairs:
+      isMaintenanceSup || isFinanceSup ? branchFiltered.maintenanceRepairs : [],
+    maintenancePurchaseRequests:
+      isMaintenanceSup || isFinanceSup ? branchFiltered.maintenancePurchaseRequests : [],
     ledgerTransactions: isFinanceSup
       ? branchFiltered.ledgerTransactions
       : branchFiltered.ledgerTransactions.filter((tx) => hasDept(tx.department)),

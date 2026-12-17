@@ -92,6 +92,18 @@ const SCOPE_MAP: Record<SupervisorUnit, SupervisorScopeConfig> = {
     canViewInventoryTrends: false,
     canViewAllFinance: true,
   },
+  'Maintenance & Utilities': {
+    unit: 'Maintenance & Utilities',
+    departments: ['Maintenance'],
+    inventoryDepartments: ['Maintenance'],
+    operationalUnits: ['Maintenance & Utilities'],
+    salesPoints: [],
+    canAccessCentralStoreAll: false,
+    canViewOccupancy: false,
+    canViewRevenue: false,
+    canViewInventoryTrends: true,
+    canViewAllFinance: false,
+  },
 };
 
 export function getSupervisorScope(unit?: SupervisorUnit): SupervisorScopeConfig {
@@ -110,6 +122,7 @@ export function getEffectiveStaffUnit(staff: StaffUser): OperationalUnitName {
   if (staff.department === 'Laundry') return 'Laundry Desk';
   if (staff.department === 'Housekeeping') return 'Housekeeping';
   if (staff.department === 'Inventory') return 'Inventory & Store';
+  if (staff.department === 'Maintenance') return 'Maintenance & Utilities';
   if (staff.department === 'Finance') return 'Finance & Accounts';
   return 'Front Desk';
 }

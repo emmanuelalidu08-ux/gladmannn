@@ -17,6 +17,7 @@ import {
   ShoppingCart,
   Trash2,
   UserPlus,
+  Wrench,
   XCircle,
 } from 'lucide-react';
 import { api } from '../../lib/api';
@@ -39,6 +40,7 @@ import type {
   InventoryMovement,
   LaundryOrder,
   LaundryServiceItem,
+  MaintenancePurchaseRequest,
   ManagementStateSnapshot,
   PurchaseRequest,
   PurchaseRequestStage,
@@ -4750,8 +4752,24 @@ export const FinanceView: React.FC<SharedModuleProps> = ({ state, user, onRefres
     if (isDeptScopedSup && supScope) {
       return supScope.departments;
     }
-    return ['Housekeeping', 'Restaurant', 'Bar', 'Laundry', 'Front Desk', 'Finance'];
+    return ['Housekeeping', 'Restaurant', 'Bar', 'Laundry', 'Front Desk', 'Maintenance', 'Finance'];
   }, [isDeptScopedSup, supScope]);
+
+  const accountantPendingMprs = useMemo(
+    () =>
+      (state.maintenancePurchaseRequests || []).filter(
+        (m) =>
+          m.status !== 'Rejected' &&
+          m.status !== 'Approved' &&
+          m.currentStage === 'Accountant'
+      ),
+    [state.maintenancePurchaseRequests]
+  );
+
+  const canActAsAccountant =
+    user.role === 'Super Administrator' ||
+    user.role === 'Administrator' ||
+    (user.role === 'Supervisor' && user.supervisorUnit === 'Finance & Accounts');
 
   const [expForm, setExpForm] = useState({
     department: expenseDeptOptions[0] || 'Housekeeping',
@@ -4762,8 +4780,42 @@ export const FinanceView: React.FC<SharedModuleProps> = ({ state, user, onRefres
   });
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const [mprComments, setMprComments] = useState<Record<string, string>>({});
   const [expandedApprovalId, setExpandedApprovalId] = useState<string | null>(null);
   const [expandedLedgerId, setExpandedLedgerId] = useState<string | null>(null);
+
+  const handleReviewAccountantMpr = async (
+    mpr: MaintenancePurchaseRequest,
+    decision: 'Approve' | 'Reject'
+  ) => {
+    const comment = (mprComments[mpr.id] || '').trim();
+    if (decision === 'Reject' && !comment) {
+      setMsg('Please provide a comment when rejecting a Maintenance Purchase Request.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await api.reviewMaintenancePurchaseRequest(mpr.id, {
+        decision,
+        comment:
+          comment ||
+          (decision === 'Approve'
+            ? 'Final Accountant approval & expense ledger posting completed.'
+            : ''),
+      });
+      setMprComments((prev) => ({ ...prev, [mpr.id]: '' }));
+      await onRefresh();
+      setMsg(
+        decision === 'Approve'
+          ? `${mpr.mprRef} approved and posted to Expense Ledger${res.request?.expensePostedRef ? ` (${res.request.expensePostedRef})` : ''}.`
+          : `${mpr.mprRef} rejected.`
+      );
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : 'Unable to review Maintenance Purchase Request.');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleResolveApproval = async (id: string, decision: 'Approved' | 'Rejected') => {
     setBusy(true);
@@ -4803,6 +4855,90 @@ export const FinanceView: React.FC<SharedModuleProps> = ({ state, user, onRefres
       )}
 
       {msg && <div className="p-3 bg-slate-100 border border-slate-200 rounded text-xs">{msg}</div>}
+
+      {!isDeptScopedSup && accountantPendingMprs.length > 0 && (
+        <div className="bg-white border border-amber-200 rounded-lg p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Wrench className="w-4 h-4 text-[#C59B43]" />
+              <div>
+                <h3 className="text-sm font-semibold text-[#0B192C]">
+                  Maintenance Purchase Disbursement Queue — Accountant Stage 3 ({accountantPendingMprs.length})
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Cleared by Internal Audit &amp; General Manager. Final Accountant approval posts the expenditure to the immutable Maintenance expense &amp; general ledger.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            {accountantPendingMprs.map((mpr) => (
+              <div
+                key={mpr.id}
+                className="border border-slate-200 rounded-md p-3.5 bg-[#F8F9FA] text-xs space-y-2"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <p className="font-semibold text-[#0B192C]">
+                      <span className="font-mono text-slate-500 mr-2">{mpr.mprRef}</span>
+                      {mpr.itemName} ({mpr.quantity} {mpr.unit})
+                    </p>
+                    <p className="text-slate-600 mt-0.5">
+                      Category: {mpr.category} · Urgency: <strong>{mpr.urgency}</strong> · Requested by{' '}
+                      {mpr.requestedByName}
+                      {mpr.vendorName ? ` · Vendor: ${mpr.vendorName}` : ''}
+                    </p>
+                    <p className="text-slate-500 mt-0.5">Reason: {mpr.reason}</p>
+                  </div>
+                  <div className="text-right font-mono tabular-nums">
+                    <p className="text-sm font-bold text-[#0B192C]">
+                      {formatNgn(mpr.estimatedTotalNgn)}
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      {formatNgn(mpr.estimatedUnitCostNgn)} / {mpr.unit}
+                    </p>
+                  </div>
+                </div>
+
+                {canActAsAccountant ? (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <input
+                      type="text"
+                      value={mprComments[mpr.id] || ''}
+                      onChange={(e) =>
+                        setMprComments((prev) => ({ ...prev, [mpr.id]: e.target.value }))
+                      }
+                      placeholder="Accountant voucher / payment comment (mandatory on rejection)..."
+                      className="flex-1 min-w-[220px] h-9 px-2.5 border border-slate-300 rounded bg-white"
+                    />
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleReviewAccountantMpr(mpr, 'Approve')}
+                      className="h-9 px-3.5 bg-emerald-700 hover:bg-emerald-800 text-white font-semibold rounded cursor-pointer whitespace-nowrap"
+                    >
+                      Approve &amp; Post Expense
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleReviewAccountantMpr(mpr, 'Reject')}
+                      className="h-9 px-3.5 border border-rose-300 text-rose-700 hover:bg-rose-50 font-semibold rounded cursor-pointer whitespace-nowrap"
+                    >
+                      Reject
+                    </button>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-amber-800">
+                    Awaiting Accountant (Administrator or Finance &amp; Accounts Supervisor) authorization.
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Pending Approvals */}
@@ -5665,6 +5801,7 @@ export const UsersView: React.FC<SharedModuleProps> = ({ state, user, onRefresh 
                   <option value="Housekeeping">Housekeeping</option>
                   <option value="Laundry">Laundry</option>
                   <option value="Inventory">Inventory</option>
+                  <option value="Maintenance">Maintenance</option>
                   <option value="Finance">Finance</option>
                   <option value="Accommodation">Accommodation</option>
                   <option value="Events/Hall">Events/Hall</option>

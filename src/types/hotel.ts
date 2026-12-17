@@ -16,7 +16,8 @@ export type SupervisorUnit =
   | 'Laundry Desk'
   | 'Housekeeping'
   | 'Inventory & Store'
-  | 'Finance & Accounts';
+  | 'Finance & Accounts'
+  | 'Maintenance & Utilities';
 
 export type RoomStatus =
   | 'Available'
@@ -36,6 +37,7 @@ export type DepartmentName =
   | 'Laundry'
   | 'Housekeeping'
   | 'Inventory'
+  | 'Maintenance'
   | 'Finance'
   | 'Events/Hall'
   | 'Other Services';
@@ -67,7 +69,8 @@ export type OperationalUnitName =
   | 'Laundry Desk'
   | 'Housekeeping'
   | 'Inventory & Store'
-  | 'Finance & Accounts';
+  | 'Finance & Accounts'
+  | 'Maintenance & Utilities';
 
 export type ShiftPeriod =
   | '24h Shift (07:30 - 07:30 WAT)'
@@ -91,6 +94,8 @@ export interface HotelBranch {
   createdAt: string;
 }
 
+export type NetworkRestrictionMode = 'Unrestricted' | 'Static IP' | 'LAN' | 'Static IP & LAN';
+
 export interface StaffUser {
   id: string;
   staffCode: string;
@@ -106,6 +111,9 @@ export interface StaffUser {
   assignedBranchIds?: string[];
   canReviewReports?: boolean;
   mfaEnabled?: boolean;
+  networkRestrictionMode?: NetworkRestrictionMode;
+  allowedStaticIps?: string[];
+  allowedLanCidrs?: string[];
   lockedUntil?: string | null;
   failedLoginCount?: number;
   lastLoginAt?: string | null;
@@ -348,6 +356,22 @@ export interface GuestSearchResult {
   balanceNgn: number;
   corporateOrganizationName?: string | null;
   roomChangeCount: number;
+}
+
+export interface ReturningGuestProfile {
+  sourceReservationId: string;
+  bookingRef: string;
+  guestName: string;
+  guestPhone: string;
+  guestEmail: string;
+  idType: string;
+  idNumberMasked: string;
+  corporateAccountId?: string | null;
+  corporateOrganizationName?: string | null;
+  totalStays: number;
+  lastRoomNumber: string;
+  lastCheckOutDate: string;
+  lastStatus: ReservationStatus;
 }
 
 export type PosTerminalProvider =
@@ -878,7 +902,7 @@ export interface StaffNotification {
   id: string;
   notifRef: string;
   branchId: string;
-  category: 'Purchase Request' | 'Inventory' | 'Finance' | 'System';
+  category: 'Purchase Request' | 'Inventory' | 'Finance' | 'Maintenance' | 'System';
   title: string;
   message: string;
   targetRoles: StaffRole[];
@@ -888,6 +912,99 @@ export interface StaffNotification {
   resourceId?: string;
   readByStaffIds: string[];
   createdAt: string;
+}
+
+export type UtilityCategory = 'Electricity' | 'Cooking Gas' | 'Generator Fuel';
+
+export interface UtilityLogEntry {
+  id: string;
+  logRef: string;
+  branchId: string;
+  category: UtilityCategory;
+  entryType: 'Reading' | 'Receipt' | 'Consumption';
+  logDate: string;
+  unit: 'kWh' | 'kg' | 'Liters';
+  meterOrTankLabel: string;
+  openingReading: number;
+  closingReading: number;
+  quantityDelta: number;
+  runtimeHours?: number;
+  unitCostNgn: number;
+  totalCostNgn: number;
+  supplierOrSource?: string;
+  invoiceOrMeterRef?: string;
+  notes: string;
+  recordedByStaffId: string;
+  recordedByName: string;
+  auditorVerified: boolean;
+  auditorVerifiedByName?: string | null;
+  auditorVerifiedAt?: string | null;
+  auditorNote?: string;
+  createdAt: string;
+}
+
+export interface MaintenanceRepairRecord {
+  id: string;
+  repairRef: string;
+  branchId: string;
+  assetOrLocation: string;
+  category: 'Electrical' | 'Plumbing' | 'HVAC & Cooling' | 'Generator & Power' | 'Kitchen & Gas' | 'Carpentry & Civil' | 'Other';
+  priority: 'Low' | 'Medium' | 'High' | 'Critical';
+  issueDescription: string;
+  actionTaken: string;
+  technicianName: string;
+  partsCostNgn: number;
+  laborCostNgn: number;
+  totalCostNgn: number;
+  status: 'Reported' | 'In Progress' | 'Awaiting Parts' | 'Completed' | 'Verified by Audit';
+  reportedByStaffId: string;
+  reportedByName: string;
+  auditorVerifiedByName?: string | null;
+  auditorVerifiedAt?: string | null;
+  auditorComment?: string;
+  createdAt: string;
+  completedAt?: string | null;
+}
+
+export type MaintenancePurchaseStage =
+  | 'Auditor'
+  | 'General Manager'
+  | 'Accountant'
+  | 'Completed';
+
+export interface MaintenancePurchaseAuditEntry {
+  id: string;
+  stage: MaintenancePurchaseStage;
+  action: 'Submitted' | 'Approved' | 'Rejected';
+  actorStaffId: string;
+  actorName: string;
+  actorRole: string;
+  comment: string;
+  createdAt: string;
+}
+
+export interface MaintenancePurchaseRequest {
+  id: string;
+  mprRef: string;
+  branchId: string;
+  category: 'Electricity & Electrical' | 'Cooking Gas' | 'Generator Fuel' | 'Spare Parts & Tools' | 'Facility Repair Contractor';
+  itemName: string;
+  unit: string;
+  quantity: number;
+  estimatedUnitCostNgn: number;
+  estimatedTotalNgn: number;
+  vendorName?: string;
+  urgency: 'Normal' | 'Urgent' | 'Emergency';
+  reason: string;
+  dateNeeded: string;
+  requestedByStaffId: string;
+  requestedByName: string;
+  status: 'Pending' | 'Partially Approved' | 'Approved' | 'Rejected';
+  currentStage: MaintenancePurchaseStage;
+  auditTrail: MaintenancePurchaseAuditEntry[];
+  expensePostedRef?: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface InventoryMovement {
@@ -1343,6 +1460,9 @@ export interface ManagementStateSnapshot {
   purchaseRequests: PurchaseRequest[];
   goodsReceivedNotes: GoodsReceivedNote[];
   inventoryMovements: InventoryMovement[];
+  utilityLogs: UtilityLogEntry[];
+  maintenanceRepairs: MaintenanceRepairRecord[];
+  maintenancePurchaseRequests: MaintenancePurchaseRequest[];
   ledgerTransactions: LedgerTransaction[];
   expenses: ExpenseRecord[];
   approvals: ApprovalRequest[];

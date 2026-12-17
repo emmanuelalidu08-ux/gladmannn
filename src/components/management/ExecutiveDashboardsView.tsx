@@ -16,13 +16,20 @@ import {
   ChevronRight,
   ClipboardCheck,
   FileSpreadsheet,
+  Lock,
   Printer,
   ShieldAlert,
+  Wrench,
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { exportToExcel, printDocument } from '../../lib/exportPrint';
 import { formatLagosDateTime, formatNgn, getLagosShiftDate, getLagosShiftDateFromIso } from '../../lib/format';
-import type { DepartmentName, ManagementStateSnapshot, StaffUser } from '../../types/hotel';
+import type {
+  DepartmentName,
+  MaintenancePurchaseRequest,
+  ManagementStateSnapshot,
+  StaffUser,
+} from '../../types/hotel';
 
 interface ExecutiveDashboardsViewProps {
   mode: 'md' | 'gm';
@@ -62,6 +69,7 @@ export const ExecutiveDashboardsView: React.FC<ExecutiveDashboardsViewProps> = (
   );
   const [decision, setDecision] = useState<'Acknowledged' | 'Flagged for Action' | 'Approved'>('Acknowledged');
   const [comment, setComment] = useState('');
+  const [mprComments, setMprComments] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -97,6 +105,13 @@ export const ExecutiveDashboardsView: React.FC<ExecutiveDashboardsViewProps> = (
   const scopedCorporate = inScope(state.corporateAccounts || []);
   const scopedEvents = inScope(state.eventBookings || []);
   const scopedStaff = inScope(state.staffUsers);
+  const scopedReservations = inScope(state.reservations || []);
+  const scopedRoomChanges = inScope(state.roomChanges || []);
+  const scopedApprovals = inScope(state.approvals || []);
+  const scopedGrns = inScope(state.goodsReceivedNotes || []);
+  const scopedUtilities = inScope(state.utilityLogs || []);
+  const scopedRepairs = inScope(state.maintenanceRepairs || []);
+  const scopedMprs = inScope(state.maintenancePurchaseRequests || []);
   const scopedReviews = useMemo(() => {
     const all = state.executiveReviews || [];
     if (effectiveBranchId === 'ALL') {
@@ -199,7 +214,7 @@ export const ExecutiveDashboardsView: React.FC<ExecutiveDashboardsViewProps> = (
     });
   }, [branches, state.rooms, state.ledgerTransactions, state.expenses, state.folios]);
 
-  // Departmental breakdown
+  // Departmental breakdown across ALL hotel departments (Financial + Live Operational Summary)
   const departmentalBreakdown = useMemo(() => {
     const depts: DepartmentName[] = [
       'Accommodation',
@@ -210,6 +225,8 @@ export const ExecutiveDashboardsView: React.FC<ExecutiveDashboardsViewProps> = (
       'Events/Hall',
       'Housekeeping',
       'Inventory',
+      'Maintenance',
+      'Finance',
       'Other Services',
     ];
     return depts
@@ -217,12 +234,108 @@ export const ExecutiveDashboardsView: React.FC<ExecutiveDashboardsViewProps> = (
         const revTxs = scopedLedger.filter(
           (t) => t.department === dept && t.txType === 'Revenue' && !t.voided
         );
+        const deptExpenses = scopedExpenses.filter((e) => e.department === dept);
         const revenueNgn = revTxs.reduce((s, t) => s + t.amountNgn, 0);
-        const expenseNgn = scopedExpenses
-          .filter((e) => e.department === dept)
-          .reduce((s, e) => s + e.amountNgn, 0);
+        const expenseNgn = deptExpenses.reduce((s, e) => s + e.amountNgn, 0);
         const shiftCount = scopedShifts.filter((sh) => sh.department === dept).length;
-        const staffCount = scopedStaff.filter((st) => st.department === dept).length;
+        const staffCount = scopedStaff.filter((st) => st.department === dept && st.active).length;
+
+        let opSummary = `${shiftCount} shifts logged · ${revTxs.length} revenue postings`;
+        const opHighlights: string[] = [];
+
+        if (dept === 'Accommodation') {
+          const occ = scopedRooms.filter((r) => r.status === 'Occupied').length;
+          const avail = scopedRooms.filter(
+            (r) => r.status === 'Available' || r.status === 'Inspected'
+          ).length;
+          const ooo = scopedRooms.filter(
+            (r) => r.status === 'Under Maintenance' || r.status === 'Out of Service'
+          ).length;
+          opSummary = `${occ}/${scopedRooms.length} occupied (${metrics.occRate}%) · ${avail} ready · ${ooo} maintenance`;
+          opHighlights.push(
+            `Room Status: ${occ} Occupied, ${avail} Available/Inspected, ${ooo} Out of Order`
+          );
+        } else if (dept === 'Front Desk') {
+          const activeCheckIns = scopedReservations.filter((r) => r.status === 'Checked In').length;
+          const openFolios = scopedFolios.filter((f) => f.status === 'Open').length;
+          opSummary = `${activeCheckIns} checked-in · ${openFolios} open folios · ${scopedRoomChanges.length} room transfers`;
+          opHighlights.push(
+            `Reservations: ${scopedReservations.length} total (${activeCheckIns} in-house) · Open Folios: ${openFolios}`
+          );
+        } else if (dept === 'Restaurant' || dept === 'Bar') {
+          const deptOrders = scopedOrders.filter((o) => o.department === dept);
+          const openTickets = deptOrders.filter(
+            (o) => o.status !== 'Settled' && o.status !== 'Cancelled'
+          ).length;
+          opSummary = `${deptOrders.length} POS orders · ${openTickets} open tickets`;
+          opHighlights.push(
+            `${dept} POS Volume: ${deptOrders.length} orders · ${deptOrders.filter((o) => o.status === 'Settled').length} settled`
+          );
+        } else if (dept === 'Laundry') {
+          const activeJobs = scopedLaundry.filter(
+            (l) => l.status !== 'Delivered' && l.status !== 'Cancelled'
+          ).length;
+          opSummary = `${scopedLaundry.length} laundry tickets · ${activeJobs} active`;
+          opHighlights.push(
+            `Laundry Pipeline: ${activeJobs} garments in-process · ${scopedLaundry.filter((l) => l.status === 'Delivered').length} delivered`
+          );
+        } else if (dept === 'Events/Hall') {
+          const outstanding = scopedEvents.reduce((s, e) => s + e.outstandingBalanceNgn, 0);
+          opSummary = `${scopedEvents.length} bookings · ${formatNgn(outstanding)} outstanding`;
+          opHighlights.push(
+            `Events & Banquets: ${scopedEvents.length} bookings · Outstanding balance ${formatNgn(outstanding)}`
+          );
+        } else if (dept === 'Housekeeping') {
+          const inspected = scopedRooms.filter((r) => r.status === 'Inspected').length;
+          const cleaning = scopedRooms.filter((r) => r.status === 'Cleaning in Progress').length;
+          const dirty = scopedRooms.filter((r) => r.status === 'Awaiting Cleaning').length;
+          opSummary = `${inspected} inspected · ${cleaning} cleaning · ${dirty} awaiting housekeeping`;
+          opHighlights.push(
+            `Housekeeping Queue: ${inspected} Inspected, ${cleaning} Cleaning in Progress, ${dirty} Awaiting Cleaning`
+          );
+        } else if (dept === 'Inventory') {
+          const pendingPr = scopedPurchaseRequests.filter(
+            (p) => p.status === 'Pending' || p.status === 'Partially Approved'
+          ).length;
+          opSummary = `${scopedInventory.length} SKUs · ${metrics.lowStockCount} low stock · ${pendingPr} PRs · ${scopedGrns.length} GRNs`;
+          opHighlights.push(
+            `Stock Valuation: ${formatNgn(metrics.storeValuation)} · ${scopedMovements.length} logged movements · ${pendingPr} purchase requests open`
+          );
+        } else if (dept === 'Maintenance') {
+          const elecKwh = scopedUtilities
+            .filter((u) => u.category === 'Electricity')
+            .reduce((s, u) => s + u.quantityDelta, 0);
+          const gasRec = scopedUtilities
+            .filter((u) => u.category === 'Cooking Gas' && u.entryType === 'Receipt')
+            .reduce((s, u) => s + u.quantityDelta, 0);
+          const gasUsed = scopedUtilities
+            .filter((u) => u.category === 'Cooking Gas' && u.entryType !== 'Receipt')
+            .reduce((s, u) => s + u.quantityDelta, 0);
+          const fuelRec = scopedUtilities
+            .filter((u) => u.category === 'Generator Fuel' && u.entryType === 'Receipt')
+            .reduce((s, u) => s + u.quantityDelta, 0);
+          const fuelUsed = scopedUtilities
+            .filter((u) => u.category === 'Generator Fuel' && u.entryType !== 'Receipt')
+            .reduce((s, u) => s + u.quantityDelta, 0);
+          const activeRepairs = scopedRepairs.filter(
+            (r) => r.status !== 'Completed' && r.status !== 'Verified by Audit'
+          ).length;
+          const pendingMprs = scopedMprs.filter(
+            (m) => m.status !== 'Approved' && m.status !== 'Rejected'
+          ).length;
+          opSummary = `${elecKwh.toLocaleString()} kWh · Gas ${gasUsed}/${gasRec} kg · Fuel ${fuelUsed}/${fuelRec} L · ${activeRepairs} open repairs · ${pendingMprs} MPRs`;
+          opHighlights.push(
+            `Utilities Logged: ${elecKwh.toLocaleString()} kWh electricity · Cooking Gas received ${gasRec} kg / consumed ${gasUsed} kg · Gen Fuel received ${fuelRec} L / consumed ${fuelUsed} L`,
+            `Repairs & Procurement: ${scopedRepairs.length} total repair jobs (${activeRepairs} active) · ${scopedMprs.length} purchase requests (${pendingMprs} pending approval)`
+          );
+        } else if (dept === 'Finance') {
+          const pendingApr = scopedApprovals.filter((a) => a.status === 'Pending').length;
+          opSummary = `${scopedCorporate.length} corporate accounts · ${scopedExpenses.length} expenses · ${pendingApr} pending approvals`;
+          opHighlights.push(
+            `Receivables: ${formatNgn(metrics.outstandingGuestBalances)} open folios (${formatNgn(metrics.corporateBalances)} corporate) · ${pendingApr} approval items`
+          );
+        }
+
         return {
           department: dept,
           revenueNgn,
@@ -231,11 +344,46 @@ export const ExecutiveDashboardsView: React.FC<ExecutiveDashboardsViewProps> = (
           txCount: revTxs.length,
           shiftCount,
           staffCount,
+          opSummary,
+          opHighlights,
           recentTxs: revTxs.slice(0, 5),
+          recentExpenses: deptExpenses.slice(0, 4),
         };
       })
-      .filter((d) => d.revenueNgn > 0 || d.expenseNgn > 0 || d.staffCount > 0);
-  }, [scopedLedger, scopedExpenses, scopedShifts, scopedStaff]);
+      .filter(
+        (d) =>
+          d.department !== 'Other Services' ||
+          d.revenueNgn > 0 ||
+          d.expenseNgn > 0 ||
+          d.staffCount > 0
+      );
+  }, [
+    scopedLedger,
+    scopedExpenses,
+    scopedShifts,
+    scopedStaff,
+    scopedRooms,
+    scopedReservations,
+    scopedFolios,
+    scopedRoomChanges,
+    scopedOrders,
+    scopedLaundry,
+    scopedEvents,
+    scopedInventory,
+    scopedPurchaseRequests,
+    scopedGrns,
+    scopedMovements,
+    scopedUtilities,
+    scopedRepairs,
+    scopedMprs,
+    scopedApprovals,
+    scopedCorporate,
+    metrics.occRate,
+    metrics.lowStockCount,
+    metrics.storeValuation,
+    metrics.outstandingGuestBalances,
+    metrics.corporateBalances,
+  ]);
 
   // Staff performance summary
   const staffPerformance = useMemo(() => {
@@ -281,6 +429,7 @@ export const ExecutiveDashboardsView: React.FC<ExecutiveDashboardsViewProps> = (
       'Events/Hall',
       'Housekeeping',
       'Inventory',
+      'Maintenance',
       'Finance',
     ];
     const byDepartment = deptOrder
@@ -426,10 +575,62 @@ export const ExecutiveDashboardsView: React.FC<ExecutiveDashboardsViewProps> = (
     };
   }, [scopedInventory, scopedMovements, scopedPurchaseRequests, branches, invReportDept, invReportHealth, invReportSearch]);
 
-  const canReview = user.role === 'Super Administrator' || user.canReviewReports !== false;
+  const isMdReadOnly = mode === 'md';
+  const canReview =
+    !isMdReadOnly && (user.role === 'Super Administrator' || user.canReviewReports !== false);
+
+  const gmPendingMprs = useMemo(
+    () =>
+      scopedMprs.filter(
+        (m) =>
+          m.status !== 'Rejected' &&
+          m.status !== 'Approved' &&
+          m.currentStage === 'General Manager'
+      ),
+    [scopedMprs]
+  );
+
+  const handleReviewMpr = async (
+    mpr: MaintenancePurchaseRequest,
+    decisionChoice: 'Approve' | 'Reject'
+  ) => {
+    const note = (mprComments[mpr.id] || '').trim();
+    if (decisionChoice === 'Reject' && !note) {
+      setFeedback({
+        type: 'err',
+        text: 'Please provide a comment before rejecting a Maintenance Purchase Request.',
+      });
+      return;
+    }
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await api.reviewMaintenancePurchaseRequest(mpr.id, {
+        decision: decisionChoice,
+        comment: note || (decisionChoice === 'Approve' ? 'Approved by General Manager' : ''),
+      });
+      setMprComments((prev) => ({ ...prev, [mpr.id]: '' }));
+      await onRefresh();
+      setFeedback({
+        type: 'ok',
+        text:
+          decisionChoice === 'Approve'
+            ? `${mpr.mprRef} approved and forwarded to Accountant (Admin-Finance) for disbursement.`
+            : `${mpr.mprRef} rejected with audit note.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to review maintenance purchase request.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleSubmitReview = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isMdReadOnly) return;
     if (!comment.trim()) return;
     setBusy(true);
     setFeedback(null);
@@ -527,7 +728,11 @@ export const ExecutiveDashboardsView: React.FC<ExecutiveDashboardsViewProps> = (
             <p className="text-xs text-slate-500 mt-0.5">
               {branches.length} active assigned branch(es) · Permission mode:{' '}
               <span className="font-semibold text-[#0B192C]">
-                {canReview ? 'View + Report Review & Comment' : 'Read-Only Executive Access'}
+                {isMdReadOnly
+                  ? 'Consolidated View-Only Access (All Departments)'
+                  : canReview
+                    ? 'View + Report Review & Comment'
+                    : 'Read-Only Executive Access'}
               </span>
             </p>
           </div>
@@ -1323,6 +1528,123 @@ export const ExecutiveDashboardsView: React.FC<ExecutiveDashboardsViewProps> = (
         </div>
       </div>
 
+      {isMdReadOnly && (
+        <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-start gap-2.5">
+            <Lock className="w-4 h-4 text-[#A8802B] mt-0.5 shrink-0" />
+            <div>
+              <p className="font-semibold text-[#0B192C]">
+                Managing Director — Strict View-Only Consolidated Department Oversight
+              </p>
+              <p className="text-slate-600 mt-0.5">
+                Displaying live revenue, expenditure, room occupancy, inventory balances, housekeeping readiness, utility consumption, repairs, and audit trails across all {departmentalBreakdown.length} hotel departments. Mutation actions and executive approvals are disabled in MD view-only mode.
+              </p>
+            </div>
+          </div>
+          <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[#0B192C] border border-slate-300 bg-white px-2.5 py-1 rounded">
+            View-Only
+          </span>
+        </div>
+      )}
+
+      {!isMdReadOnly && gmPendingMprs.length > 0 && (
+        <div className="bg-white border border-amber-200 rounded-lg p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Wrench className="w-4 h-4 text-[#C59B43]" />
+              <div>
+                <h3 className="text-sm font-semibold text-[#0B192C]">
+                  Maintenance Purchase Requests Awaiting General Manager Approval ({gmPendingMprs.length})
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Stage 2 of 3: Already verified by Internal Audit. Approve to forward to Accountant (Admin-Finance) for disbursement.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {feedback && (
+            <p
+              className={`p-2.5 rounded border text-xs ${
+                feedback.type === 'ok'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-rose-50 border-rose-200 text-rose-800'
+              }`}
+            >
+              {feedback.text}
+            </p>
+          )}
+
+          <div className="space-y-3">
+            {gmPendingMprs.map((mpr) => (
+              <div
+                key={mpr.id}
+                className="border border-slate-200 rounded-md p-3.5 bg-[#F8F9FA] text-xs space-y-2"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <p className="font-semibold text-[#0B192C]">
+                      <span className="font-mono text-slate-600 mr-2">{mpr.mprRef}</span>
+                      {mpr.itemName} ({mpr.quantity} {mpr.unit})
+                    </p>
+                    <p className="text-slate-600 mt-0.5">
+                      Category: {mpr.category} · Urgency: <strong>{mpr.urgency}</strong> · Needed:{' '}
+                      <span className="font-mono">{mpr.dateNeeded}</span>
+                      {mpr.vendorName ? ` · Vendor: ${mpr.vendorName}` : ''}
+                    </p>
+                    <p className="text-slate-500 mt-0.5">
+                      Requested by {mpr.requestedByName} · Reason: {mpr.reason}
+                    </p>
+                  </div>
+                  <div className="text-right font-mono tabular-nums">
+                    <p className="text-sm font-bold text-[#0B192C]">
+                      {formatNgn(mpr.estimatedTotalNgn)}
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      {formatNgn(mpr.estimatedUnitCostNgn)} / {mpr.unit}
+                    </p>
+                  </div>
+                </div>
+
+                {user.role === 'General Manager' || user.role === 'Super Administrator' ? (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <input
+                      type="text"
+                      value={mprComments[mpr.id] || ''}
+                      onChange={(e) =>
+                        setMprComments((prev) => ({ ...prev, [mpr.id]: e.target.value }))
+                      }
+                      placeholder="GM approval comment (required on rejection)..."
+                      className="flex-1 min-w-[220px] h-9 px-2.5 border border-slate-300 rounded bg-white"
+                    />
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleReviewMpr(mpr, 'Approve')}
+                      className="h-9 px-3 bg-emerald-700 hover:bg-emerald-800 text-white font-semibold rounded cursor-pointer whitespace-nowrap"
+                    >
+                      Approve &amp; Forward to Accountant
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleReviewMpr(mpr, 'Reject')}
+                      className="h-9 px-3 border border-rose-300 text-rose-700 hover:bg-rose-50 font-semibold rounded cursor-pointer whitespace-nowrap"
+                    >
+                      Reject
+                    </button>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-amber-800">
+                    Awaiting General Manager review decision.
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Branch-by-Branch Comparison Chart & Table */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div className="lg:col-span-6 bg-white border border-slate-200 rounded-lg p-5">
@@ -1387,12 +1709,16 @@ export const ExecutiveDashboardsView: React.FC<ExecutiveDashboardsViewProps> = (
         </div>
       </div>
 
-      {/* Expandable Departmental Performance Table */}
+      {/* Expandable Departmental Performance & Operational Activity Table */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
           <div>
-            <h3 className="text-sm font-semibold text-[#0B192C]">Departmental Revenue &amp; Performance Breakdown</h3>
-            <p className="text-xs text-slate-500">Click any department row to inspect supporting transactions</p>
+            <h3 className="text-sm font-semibold text-[#0B192C]">
+              All-Department Operational &amp; Financial Summary ({departmentalBreakdown.length} Departments)
+            </h3>
+            <p className="text-xs text-slate-500">
+              Comprehensive snapshot of what is happening in every hotel department. Click any row to inspect supporting activity &amp; ledger entries.
+            </p>
           </div>
         </div>
         <div className="overflow-x-auto">
@@ -1401,6 +1727,7 @@ export const ExecutiveDashboardsView: React.FC<ExecutiveDashboardsViewProps> = (
               <tr className="bg-slate-50 border-b border-slate-200 text-left text-slate-500">
                 <th className="py-2.5 px-4 font-semibold w-8"></th>
                 <th className="py-2.5 px-4 font-semibold">Department</th>
+                <th className="py-2.5 px-4 font-semibold">Operational Activity Summary</th>
                 <th className="py-2.5 px-4 font-semibold text-right">Staff</th>
                 <th className="py-2.5 px-4 font-semibold text-right">Shifts</th>
                 <th className="py-2.5 px-4 font-semibold text-right">Revenue</th>
@@ -1420,7 +1747,10 @@ export const ExecutiveDashboardsView: React.FC<ExecutiveDashboardsViewProps> = (
                       <td className="py-3 px-4 text-slate-400">
                         {isOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
                       </td>
-                      <td className="py-3 px-4 font-semibold text-[#0B192C]">{d.department}</td>
+                      <td className="py-3 px-4 font-semibold text-[#0B192C] whitespace-nowrap">
+                        {d.department}
+                      </td>
+                      <td className="py-3 px-4 text-slate-600">{d.opSummary}</td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums">{d.staffCount}</td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums">{d.shiftCount}</td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-[#0B192C]">
@@ -1429,33 +1759,76 @@ export const ExecutiveDashboardsView: React.FC<ExecutiveDashboardsViewProps> = (
                       <td className="py-3 px-4 text-right font-mono tabular-nums text-rose-700">
                         {formatNgn(d.expenseNgn)}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-emerald-700">
+                      <td
+                        className={`py-3 px-4 text-right font-mono tabular-nums font-semibold ${
+                          d.netNgn >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                        }`}
+                      >
                         {formatNgn(d.netNgn)}
                       </td>
                     </tr>
                     {isOpen && (
                       <tr className="bg-[#F8F9FA]">
-                        <td colSpan={7} className="px-6 py-3">
-                          {d.recentTxs.length === 0 ? (
-                            <p className="text-xs text-slate-500">No settled revenue ledger postings recorded yet.</p>
+                        <td colSpan={8} className="px-6 py-3 space-y-3">
+                          {d.opHighlights.length > 0 && (
+                            <div className="space-y-1">
+                              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                                Departmental Activity Snapshot
+                              </p>
+                              {d.opHighlights.map((hl, idx) => (
+                                <p key={idx} className="text-xs text-[#0B192C]">
+                                  • {hl}
+                                </p>
+                              ))}
+                            </div>
+                          )}
+
+                          {d.recentTxs.length === 0 && d.recentExpenses.length === 0 ? (
+                            <p className="text-xs text-slate-500">
+                              No settled revenue or expenditure ledger postings recorded yet.
+                            </p>
                           ) : (
                             <div className="space-y-1.5">
-                              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                                Supporting Ledger Entries ({d.txCount} total)
-                              </p>
-                              {d.recentTxs.map((tx) => (
-                                <div
-                                  key={tx.id}
-                                  className="flex flex-wrap justify-between gap-2 text-xs py-1 border-b border-slate-200 last:border-b-0"
-                                >
-                                  <span className="font-mono text-[#0B192C]">
-                                    {tx.txRef} · {tx.salesPoint} · {tx.description}
-                                  </span>
-                                  <span className="font-mono font-semibold text-[#0B192C] tabular-nums">
-                                    {formatNgn(tx.amountNgn)} · {tx.paymentMethod} · {tx.staffName}
-                                  </span>
-                                </div>
-                              ))}
+                              {d.recentTxs.length > 0 && (
+                                <>
+                                  <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                                    Supporting Revenue Ledger Entries ({d.txCount} total)
+                                  </p>
+                                  {d.recentTxs.map((tx) => (
+                                    <div
+                                      key={tx.id}
+                                      className="flex flex-wrap justify-between gap-2 text-xs py-1 border-b border-slate-200 last:border-b-0"
+                                    >
+                                      <span className="font-mono text-[#0B192C]">
+                                        {tx.txRef} · {tx.salesPoint} · {tx.description}
+                                      </span>
+                                      <span className="font-mono font-semibold text-[#0B192C] tabular-nums">
+                                        {formatNgn(tx.amountNgn)} · {tx.paymentMethod} · {tx.staffName}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </>
+                              )}
+                              {d.recentExpenses.length > 0 && (
+                                <>
+                                  <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 pt-1">
+                                    Recent Departmental Expenditure
+                                  </p>
+                                  {d.recentExpenses.map((ex) => (
+                                    <div
+                                      key={ex.id}
+                                      className="flex flex-wrap justify-between gap-2 text-xs py-1 border-b border-slate-200 last:border-b-0"
+                                    >
+                                      <span className="font-mono text-[#0B192C]">
+                                        {ex.expenseRef} · {ex.category} · {ex.description}
+                                      </span>
+                                      <span className="font-mono font-semibold text-rose-700 tabular-nums">
+                                        -{formatNgn(ex.amountNgn)} · {ex.recordedByName}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </>
+                              )}
                             </div>
                           )}
                         </td>
@@ -1562,7 +1935,17 @@ export const ExecutiveDashboardsView: React.FC<ExecutiveDashboardsViewProps> = (
             <h3 className="text-sm font-semibold text-[#0B192C]">Report Review &amp; Executive Sign-Off</h3>
           </div>
 
-          {!canReview ? (
+          {isMdReadOnly ? (
+            <div className="space-y-2.5 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded p-4">
+              <div className="flex items-center gap-2 text-[#0B192C] font-semibold">
+                <Lock className="w-4 h-4 text-[#A8802B]" />
+                <span>View-Only Executive Governance</span>
+              </div>
+              <p>
+                The Managing Director dashboard is configured as a strict view-only summary of all departments, financials, and audit logs. Operational reviews, approvals, and interventions are logged by the General Manager, Auditor, and Finance officers and displayed alongside in the read-only review log.
+              </p>
+            </div>
+          ) : !canReview ? (
             <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded p-3">
               Your executive account is set to View-Only by the Super Administrator. Contact the Super Administrator to enable report-review permissions.
             </p>

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import express from 'express';
 import { createApiRouter } from './server/routes.ts';
@@ -8,7 +9,24 @@ import { getDbSnapshot, runAutomatedCheckoutSweep } from './server/db.ts';
 dotenv.config();
 
 const PORT = Number(process.env.PORT || 3000);
+const HOST = process.env.HOST || '0.0.0.0';
 const isProd = process.env.NODE_ENV === 'production';
+const currentDir = path.dirname(fileURLToPath(import.meta.url));
+
+function resolveDistDir(): string {
+  if (process.env.GLADMANN_DIST_DIR) {
+    return path.resolve(process.env.GLADMANN_DIST_DIR);
+  }
+  const sameDirDist = path.resolve(currentDir, 'dist');
+  if (fs.existsSync(path.join(sameDirDist, 'index.html'))) {
+    return sameDirDist;
+  }
+  const parentDirDist = path.resolve(currentDir, '..', 'dist');
+  if (fs.existsSync(path.join(parentDirDist, 'index.html'))) {
+    return parentDirDist;
+  }
+  return path.resolve(process.cwd(), 'dist');
+}
 
 async function startServer() {
   // Initialize database on boot and run initial 2:00 PM automated checkout check
@@ -55,15 +73,15 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
+    const distDir = resolveDistDir();
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Gladmann Hotel platform listening on http://0.0.0.0:${PORT}`);
+  app.listen(PORT, HOST, () => {
+    console.log(`Gladmann Hotel platform listening on http://${HOST}:${PORT}`);
   });
 }
 

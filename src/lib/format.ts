@@ -9,6 +9,7 @@ export const SUPERVISOR_UNITS: SupervisorUnit[] = [
   'Housekeeping',
   'Inventory & Store',
   'Finance & Accounts',
+  'Maintenance & Utilities',
 ];
 
 export const OPERATIONAL_UNITS: OperationalUnitName[] = [
@@ -20,6 +21,7 @@ export const OPERATIONAL_UNITS: OperationalUnitName[] = [
   'Housekeeping',
   'Inventory & Store',
   'Finance & Accounts',
+  'Maintenance & Utilities',
 ];
 
 export const STANDARD_24H_SHIFT = '24h Shift (07:30 - 07:30 WAT)';
@@ -140,7 +142,7 @@ export function getUserGroupDescription(role: StaffRole): string {
     case 'Administrator':
       return 'Management analytics, approvals, room/rate management, expenses, and shift oversight';
     case 'Supervisor':
-      return 'Unit-specific oversight, departmental shift review, events & hall management, and exclusive staff/guest branch transfer authority';
+      return 'Unit-specific oversight, departmental shift review, maintenance utilities/repairs, events & hall management, and branch transfers';
     case 'Auditor':
       return '24-hour night & internal audit, shift verification, damaged/expired write-off approvals, and immutable audit trails';
     case 'Cost Control':

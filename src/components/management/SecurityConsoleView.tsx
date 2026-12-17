@@ -3,15 +3,17 @@ import {
   ChevronDown,
   ChevronRight,
   DatabaseBackup,
+  Globe,
   KeyRound,
   Lock,
+  Monitor,
   MonitorSmartphone,
   ShieldCheck,
   Unlock,
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { formatLagosDateTime } from '../../lib/format';
-import type { ManagementStateSnapshot, StaffUser } from '../../types/hotel';
+import type { ManagementStateSnapshot, NetworkRestrictionMode, StaffUser } from '../../types/hotel';
 
 interface SecurityConsoleViewProps {
   state: ManagementStateSnapshot;
@@ -39,6 +41,10 @@ export const SecurityConsoleView: React.FC<SecurityConsoleViewProps> = ({
   const [restoreTargetId, setRestoreTargetId] = useState<string>('');
   const [restoreConfirm, setRestoreConfirm] = useState('');
   const [expandedAuditId, setExpandedAuditId] = useState<string | null>(null);
+  const [clientNetInfo, setClientNetInfo] = useState<{ detectedIp: string; isPrivateLan: boolean } | null>(null);
+  const [netDrafts, setNetDrafts] = useState<
+    Record<string, { mode: NetworkRestrictionMode; ipsText: string; cidrsText: string }>
+  >({});
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -47,7 +53,60 @@ export const SecurityConsoleView: React.FC<SecurityConsoleViewProps> = ({
       .getMfaSetup()
       .then((d) => setMfaSetup(d))
       .catch(() => {});
+    api
+      .getClientNetworkInfo()
+      .then((info) => setClientNetInfo(info))
+      .catch(() => {});
   }, []);
+
+  const getNetDraft = (staff: StaffUser) =>
+    netDrafts[staff.id] || {
+      mode: (staff.networkRestrictionMode || 'Unrestricted') as NetworkRestrictionMode,
+      ipsText: (staff.allowedStaticIps || []).join(', '),
+      cidrsText: (staff.allowedLanCidrs || []).join(', '),
+    };
+
+  const setNetDraft = (
+    staff: StaffUser,
+    patch: Partial<{ mode: NetworkRestrictionMode; ipsText: string; cidrsText: string }>
+  ) => {
+    const cur = getNetDraft(staff);
+    setNetDrafts((prev) => ({ ...prev, [staff.id]: { ...cur, ...patch } }));
+  };
+
+  const handleSaveNetworkRestriction = async (staff: StaffUser) => {
+    const draft = getNetDraft(staff);
+    const allowedStaticIps = draft.ipsText
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const allowedLanCidrs = draft.cidrsText
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await api.updateStaffNetworkRestriction(staff.id, {
+        networkRestrictionMode: draft.mode,
+        allowedStaticIps,
+        allowedLanCidrs,
+      });
+      await onRefresh();
+      setFeedback({
+        type: 'ok',
+        text: `Updated network access policy for ${staff.name} (${draft.mode}).`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to save network restriction.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handlePasswordChange = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -556,6 +615,156 @@ export const SecurityConsoleView: React.FC<SecurityConsoleViewProps> = ({
                 </button>
               </form>
             )}
+          </div>
+
+          {/* Per-User Static IP & LAN Network Restriction Manager (Super Admin) */}
+          <div className="lg:col-span-12 bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Globe className="w-4 h-4 text-[#C59B43]" />
+                <div>
+                  <h3 className="text-sm font-semibold text-[#0B192C]">
+                    Individual Staff IP &amp; LAN Network Access Restrictions
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Restrict any staff user to a Static IP, a Local Area Network (CIDR), or both. Enforced across login, MFA, and API requests.
+                  </p>
+                </div>
+              </div>
+              {clientNetInfo && (
+                <div className="px-3 py-1.5 bg-[#F8F9FA] border border-slate-200 rounded text-xs font-mono text-[#0B192C]">
+                  Your Station IP: <strong>{clientNetInfo.detectedIp}</strong> ·{' '}
+                  {clientNetInfo.isPrivateLan ? 'Private LAN / Loopback' : 'Public WAN IP'}
+                </div>
+              )}
+            </div>
+
+            <div className="overflow-x-auto border border-slate-200 rounded">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-left text-slate-500">
+                    <th className="py-2.5 px-3 font-semibold">Staff Member</th>
+                    <th className="py-2.5 px-3 font-semibold">Access Policy Mode</th>
+                    <th className="py-2.5 px-3 font-semibold">Allowed Static IP(s)</th>
+                    <th className="py-2.5 px-3 font-semibold">Allowed LAN CIDR(s)</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Save</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {state.staffUsers.map((st) => {
+                    const draft = getNetDraft(st);
+                    const needsIp = draft.mode === 'Static IP' || draft.mode === 'Static IP & LAN';
+                    const needsLan = draft.mode === 'LAN' || draft.mode === 'Static IP & LAN';
+                    return (
+                      <tr key={st.id} className="hover:bg-slate-50/70 align-top">
+                        <td className="py-2.5 px-3">
+                          <p className="font-semibold text-[#0B192C]">{st.name}</p>
+                          <p className="text-[11px] font-mono text-slate-500">
+                            {st.staffCode} · {st.role}
+                          </p>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <select
+                            value={draft.mode}
+                            onChange={(e) =>
+                              setNetDraft(st, { mode: e.target.value as NetworkRestrictionMode })
+                            }
+                            className="h-8 px-2 border border-slate-300 rounded bg-white text-xs w-44"
+                          >
+                            <option value="Unrestricted">Unrestricted (Any IP)</option>
+                            <option value="Static IP">Static IP Only</option>
+                            <option value="LAN">LAN Network Only</option>
+                            <option value="Static IP & LAN">Static IP &amp; LAN (Either)</option>
+                          </select>
+                        </td>
+                        <td className="py-2.5 px-3 space-y-1">
+                          <input
+                            type="text"
+                            disabled={!needsIp}
+                            value={draft.ipsText}
+                            onChange={(e) => setNetDraft(st, { ipsText: e.target.value })}
+                            placeholder={needsIp ? 'e.g. 197.210.55.12, 127.0.0.1' : 'Disabled in this mode'}
+                            className="w-full min-w-[200px] h-8 px-2 border border-slate-300 rounded font-mono disabled:bg-slate-100 disabled:text-slate-400"
+                          />
+                          {needsIp && clientNetInfo && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const cur = draft.ipsText
+                                  .split(',')
+                                  .map((x) => x.trim())
+                                  .filter(Boolean);
+                                if (!cur.includes(clientNetInfo.detectedIp)) {
+                                  cur.push(clientNetInfo.detectedIp);
+                                }
+                                setNetDraft(st, { ipsText: cur.join(', ') });
+                              }}
+                              className="text-[10px] font-semibold text-[#0B192C] underline hover:text-[#A8802B] cursor-pointer"
+                            >
+                              + Add Detected IP ({clientNetInfo.detectedIp})
+                            </button>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 space-y-1">
+                          <input
+                            type="text"
+                            disabled={!needsLan}
+                            value={draft.cidrsText}
+                            onChange={(e) => setNetDraft(st, { cidrsText: e.target.value })}
+                            placeholder={needsLan ? 'e.g. 192.168.1.0/24, 10.0.0.0/8' : 'Disabled in this mode'}
+                            className="w-full min-w-[210px] h-8 px-2 border border-slate-300 rounded font-mono disabled:bg-slate-100 disabled:text-slate-400"
+                          />
+                          {needsLan && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setNetDraft(st, {
+                                  cidrsText: '192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, 127.0.0.0/8',
+                                })
+                              }
+                              className="text-[10px] font-semibold text-[#0B192C] underline hover:text-[#A8802B] cursor-pointer"
+                            >
+                              + Apply Hotel Private LAN Preset
+                            </button>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-right">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleSaveNetworkRestriction(st)}
+                            className="h-8 px-3 bg-[#0B192C] hover:bg-[#132844] text-white font-semibold rounded cursor-pointer whitespace-nowrap"
+                          >
+                            Apply Rule
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Windows Desktop Workstation (.exe) Build Info */}
+          <div className="lg:col-span-12 bg-white border border-slate-200 rounded-lg p-5 flex flex-wrap items-center justify-between gap-4 text-xs">
+            <div className="flex items-start gap-3">
+              <Monitor className="w-5 h-5 text-[#C59B43] shrink-0 mt-0.5" />
+              <div>
+                <h3 className="text-sm font-semibold text-[#0B192C]">
+                  Gladmann HMS Desktop Application (.exe Packaging Ready)
+                </h3>
+                <p className="text-slate-600 mt-0.5">
+                  Bundled with Electron + local Express server storing encrypted database snapshots in the Windows user data vault.
+                </p>
+                <p className="font-mono text-[11px] text-slate-500 mt-1">
+                  Build Windows installer &amp; portable .exe on Windows: <strong className="text-[#0B192C]">npm run desktop:build:win</strong>
+                </p>
+              </div>
+            </div>
+            <span className="font-mono text-[11px] px-3 py-1.5 bg-[#F8F9FA] border border-slate-200 rounded text-[#0B192C]">
+              Target: Gladmann-Hotel-HMS-Setup.exe &amp; Portable .exe
+            </span>
           </div>
         </div>
       )}

@@ -33,6 +33,7 @@ import type {
   ManagementStateSnapshot,
   PendingFolioCharge,
   Reservation,
+  ReturningGuestProfile,
   Room,
   RoomStatus,
   StaffUser,
@@ -108,6 +109,10 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
 
   // New Reservation / Walk-in Modal
   const [showNewResModal, setShowNewResModal] = useState(false);
+  const [guestEntryMode, setGuestEntryMode] = useState<'new' | 'returning'>('new');
+  const [returningQuery, setReturningQuery] = useState('');
+  const [returningProfiles, setReturningProfiles] = useState<ReturningGuestProfile[]>([]);
+  const [selectedReturningGuest, setSelectedReturningGuest] = useState<ReturningGuestProfile | null>(null);
   const [resForm, setResForm] = useState({
     source: 'front_desk' as 'front_desk' | 'walk_in',
     guestName: '',
@@ -127,6 +132,8 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
     depositNgn: 0,
     paymentMethod: 'POS',
     immediateCheckIn: false,
+    returningSourceReservationId: '',
+    tappedCardUid: '',
   });
 
   // Check-in Modal
@@ -137,6 +144,7 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
   const [checkInPayMethod, setCheckInPayMethod] = useState<
     'POS' | 'Cash' | 'Bank Transfer' | 'Corporate Account' | 'Complimentary'
   >('POS');
+  const [checkInTappedCardUid, setCheckInTappedCardUid] = useState('');
 
   // Folio Inspection & Checkout Drawer
   const [activeFolioId, setActiveFolioId] = useState<string | null>(null);
@@ -301,6 +309,43 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
     };
   }, [globalGuestQuery, state.reservations, state.folios]);
 
+  useEffect(() => {
+    if (!showNewResModal || guestEntryMode !== 'returning') return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      api
+        .searchReturningGuests(returningQuery.trim())
+        .then((res) => {
+          if (!cancelled) setReturningProfiles(res.guests || []);
+        })
+        .catch(() => {
+          if (!cancelled) setReturningProfiles([]);
+        });
+    }, 150);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [showNewResModal, guestEntryMode, returningQuery]);
+
+  const availableRfidPool = useMemo(
+    () => state.rfidCards.filter((c) => c.status === 'Unassigned' || c.status === 'Revoked'),
+    [state.rfidCards]
+  );
+
+  const selectReturningGuestProfile = (profile: ReturningGuestProfile) => {
+    setSelectedReturningGuest(profile);
+    setResForm((prev) => ({
+      ...prev,
+      guestName: profile.guestName,
+      guestPhone: profile.guestPhone,
+      guestEmail: profile.guestEmail || '',
+      idType: profile.idType || 'International Passport',
+      idNumber: profile.idNumberMasked || '',
+      returningSourceReservationId: profile.sourceReservationId,
+    }));
+  };
+
   const filteredReservations = useMemo(() => {
     const q = resSearchQuery.trim().toLowerCase();
     if (!q) return state.reservations;
@@ -380,6 +425,18 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
       });
       await onRefresh();
       setShowNewResModal(false);
+      setGuestEntryMode('new');
+      setSelectedReturningGuest(null);
+      setReturningQuery('');
+      setResForm((prev) => ({
+        ...prev,
+        guestName: '',
+        guestPhone: '',
+        guestEmail: '',
+        idNumber: '',
+        returningSourceReservationId: '',
+        tappedCardUid: '',
+      }));
       setResTerminalSel(createDefaultTerminalSelection(state, 'Front Desk'));
       notify(
         'ok',
@@ -408,18 +465,20 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
         idNumber: checkInIdNumber,
         additionalDepositNgn: checkInExtraPay,
         paymentMethod: checkInPayMethod,
+        ...(checkInTappedCardUid.trim() ? { tappedCardUid: checkInTappedCardUid.trim() } : {}),
         ...(checkInPayMethod === 'POS' && checkInExtraPay > 0
           ? { terminalPayment: toTerminalPaymentPayload(checkInTerminalSel, state) }
           : {}),
       })) as any;
       await onRefresh();
       setCheckInTarget(null);
+      setCheckInTappedCardUid('');
       setCheckInTerminalSel(createDefaultTerminalSelection(state, 'Front Desk'));
       notify(
         'ok',
-        hideRfidUi
-          ? `Checked in ${checkInTarget.guestName} to Room ${checkInTarget.roomNumber}. Guest folio opened.`
-          : `Checked in ${checkInTarget.guestName} to Room ${checkInTarget.roomNumber}. RFID ${res.rfidCard?.cardUid} activated.`
+        `Checked in ${checkInTarget.guestName} to Room ${checkInTarget.roomNumber}. RFID ${
+          res.rfidCard?.cardUid || 'Keycard'
+        } activated.`
       );
       if (res.folio?.id) {
         setActiveFolioId(res.folio.id);
@@ -1203,7 +1262,9 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                           type="button"
                           onClick={() => {
                             setCheckInTarget(res);
+                            setCheckInIdType(res.idType || 'International Passport');
                             setCheckInIdNumber(res.idNumber || '');
+                            setCheckInTappedCardUid('');
                           }}
                           className="px-3 py-1.5 bg-[#C59B43] text-[#0B192C] text-xs font-semibold rounded hover:bg-[#A8802B] cursor-pointer"
                         >
@@ -1606,7 +1667,9 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                                 type="button"
                                 onClick={() => {
                                   setCheckInTarget(res);
+                                  setCheckInIdType(res.idType || 'International Passport');
                                   setCheckInIdNumber(res.idNumber || '');
+                                  setCheckInTappedCardUid('');
                                 }}
                                 className="px-2.5 py-1 bg-[#0B192C] text-white rounded text-xs font-medium cursor-pointer"
                               >
@@ -2264,6 +2327,94 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
             </div>
 
             <form onSubmit={handleCreateReservation} className="space-y-4 text-xs">
+              {/* Guest Profile Mode: New vs Returning Guest Auto-Retrieval */}
+              <div className="p-3 bg-[#F8F9FA] border border-slate-200 rounded space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-[#0B192C]">Guest Profile Mode</span>
+                  <div className="inline-flex border border-slate-300 rounded overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGuestEntryMode('new');
+                        setSelectedReturningGuest(null);
+                        setResForm((prev) => ({ ...prev, returningSourceReservationId: '' }));
+                      }}
+                      className={`px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                        guestEntryMode === 'new' ? 'bg-[#0B192C] text-white' : 'bg-white text-slate-600'
+                      }`}
+                    >
+                      New Guest
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setGuestEntryMode('returning')}
+                      className={`px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                        guestEntryMode === 'returning' ? 'bg-[#0B192C] text-white' : 'bg-white text-slate-600'
+                      }`}
+                    >
+                      Returning Guest (Auto-Retrieve)
+                    </button>
+                  </div>
+                </div>
+
+                {guestEntryMode === 'returning' && (
+                  <div className="space-y-2">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={returningQuery}
+                        onChange={(e) => setReturningQuery(e.target.value)}
+                        placeholder="Search returning guest by name, phone, email, room #, or booking ref..."
+                        className="w-full h-9 pl-8 pr-3 border border-slate-300 rounded bg-white text-xs"
+                      />
+                    </div>
+                    <div className="max-h-36 overflow-y-auto divide-y divide-slate-200 border border-slate-200 rounded bg-white">
+                      {returningProfiles.length === 0 ? (
+                        <p className="p-3 text-center text-slate-400">No returning guest profiles found.</p>
+                      ) : (
+                        returningProfiles.map((prof) => {
+                          const picked = selectedReturningGuest?.sourceReservationId === prof.sourceReservationId;
+                          return (
+                            <button
+                              key={prof.sourceReservationId}
+                              type="button"
+                              onClick={() => selectReturningGuestProfile(prof)}
+                              className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2 hover:bg-slate-50 cursor-pointer ${
+                                picked ? 'bg-amber-50' : ''
+                              }`}
+                            >
+                              <div>
+                                <p className="font-semibold text-[#0B192C]">
+                                  {prof.guestName}{' '}
+                                  {prof.corporateOrganizationName && (
+                                    <span className="text-[10px] font-mono text-[#A8802B]">
+                                      · {prof.corporateOrganizationName}
+                                    </span>
+                                  )}
+                                </p>
+                                <p className="text-[11px] font-mono text-slate-500">
+                                  {prof.guestPhone} · {prof.idType} ({prof.idNumberMasked || 'On File'}) · Last: Rm{' '}
+                                  {prof.lastRoomNumber} ({prof.lastCheckOutDate})
+                                </p>
+                              </div>
+                              <span className="font-mono text-[11px] font-bold text-[#0B192C] shrink-0">
+                                {prof.totalStays} stay(s)
+                              </span>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                    {selectedReturningGuest && (
+                      <p className="text-[11px] text-emerald-800 font-medium">
+                        Auto-populated details from {selectedReturningGuest.guestName} ({selectedReturningGuest.bookingRef}). Encrypted ID on file will carry forward automatically.
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">Booking Source</label>
@@ -2445,10 +2596,51 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                   checked={resForm.immediateCheckIn}
                   onChange={(e) => setResForm({ ...resForm, immediateCheckIn: e.target.checked })}
                 />
-                {hideRfidUi
-                  ? 'Immediate Check-In (Opens Guest Folio right away)'
-                  : 'Immediate Check-In (Opens Guest Folio & Issues RFID Keycard right away)'}
+                Immediate Check-In (Opens Guest Folio &amp; Issues RFID Keycard right away)
               </label>
+
+              {resForm.immediateCheckIn && (
+                <div className="p-3 bg-[#F8F9FA] border border-slate-200 rounded space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="font-semibold text-[#0B192C] flex items-center gap-1.5">
+                      <KeyRound className="w-3.5 h-3.5 text-[#C59B43]" />
+                      Tap RFID Keycard on Reader to Issue
+                    </label>
+                    <span className="text-[10px] font-mono text-slate-500">
+                      Leave blank to auto-assign pool card
+                    </span>
+                  </div>
+                  <input
+                    type="text"
+                    value={resForm.tappedCardUid}
+                    onChange={(e) => setResForm({ ...resForm, tappedCardUid: e.target.value })}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') e.preventDefault();
+                    }}
+                    placeholder="Focus here and tap RFID card (e.g. GLM-RF-4821A)..."
+                    className="w-full h-9 px-3 border border-slate-300 rounded bg-white font-mono"
+                  />
+                  {availableRfidPool.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10px] text-slate-500">Quick-tap pool card:</span>
+                      {availableRfidPool.slice(0, 4).map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => setResForm((prev) => ({ ...prev, tappedCardUid: c.cardUid }))}
+                          className={`px-2 py-0.5 border rounded font-mono text-[10px] cursor-pointer ${
+                            resForm.tappedCardUid.toUpperCase() === c.cardUid.toUpperCase()
+                              ? 'bg-[#0B192C] text-white border-[#0B192C]'
+                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                          }`}
+                        >
+                          {c.cardUid}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="pt-4 border-t border-slate-200 flex justify-end gap-3">
                 <button
@@ -2556,6 +2748,44 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                 />
               )}
 
+              {/* Tap RFID Keycard to Issue on Check-In */}
+              <div className="p-3 bg-[#F8F9FA] border border-slate-200 rounded space-y-2">
+                <label className="block font-semibold text-[#0B192C] flex items-center gap-1.5">
+                  <KeyRound className="w-3.5 h-3.5 text-[#C59B43]" />
+                  Tap RFID Card to Issue (Encoder / USB Reader)
+                </label>
+                <input
+                  type="text"
+                  autoFocus
+                  value={checkInTappedCardUid}
+                  onChange={(e) => setCheckInTappedCardUid(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') e.preventDefault();
+                  }}
+                  placeholder="Tap keycard or leave blank for next available card..."
+                  className="w-full h-9 px-3 border border-slate-300 rounded bg-white font-mono"
+                />
+                {availableRfidPool.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] text-slate-500">Available stock:</span>
+                    {availableRfidPool.slice(0, 4).map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => setCheckInTappedCardUid(c.cardUid)}
+                        className={`px-2 py-0.5 border rounded font-mono text-[10px] cursor-pointer ${
+                          checkInTappedCardUid.toUpperCase() === c.cardUid.toUpperCase()
+                            ? 'bg-[#0B192C] text-white border-[#0B192C]'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                        }`}
+                      >
+                        {c.cardUid}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <div className="pt-3 border-t border-slate-200 flex justify-end gap-3">
                 <button type="button" onClick={() => setCheckInTarget(null)} className="px-4 py-2 text-slate-600 cursor-pointer">
                   Cancel
@@ -2565,11 +2795,7 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                   disabled={busy}
                   className="px-5 py-2 bg-[#0B192C] text-white font-semibold rounded cursor-pointer"
                 >
-                  {busy
-                    ? 'Checking In...'
-                    : hideRfidUi
-                      ? 'Confirm Check-In'
-                      : 'Confirm Check-In & Issue RFID'}
+                  {busy ? 'Checking In...' : 'Confirm Check-In & Issue RFID'}
                 </button>
               </div>
             </form>

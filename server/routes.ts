@@ -33,6 +33,7 @@ import {
   CSRF_COOKIE_NAME,
   decryptSensitive,
   encryptSensitive,
+  evaluateStaffNetworkAccess,
   extractDeviceMetadata,
   generateCsrfToken,
   generateMfaSecretHex,
@@ -79,6 +80,7 @@ const VALID_SUPERVISOR_UNITS: SupervisorUnit[] = [
   'Housekeeping',
   'Inventory & Store',
   'Finance & Accounts',
+  'Maintenance & Utilities',
 ];
 
 const VALID_OPERATIONAL_UNITS: OperationalUnitName[] = [
@@ -90,6 +92,7 @@ const VALID_OPERATIONAL_UNITS: OperationalUnitName[] = [
   'Housekeeping',
   'Inventory & Store',
   'Finance & Accounts',
+  'Maintenance & Utilities',
 ];
 
 function applyStaffUnitAssignment(
@@ -132,6 +135,9 @@ function applyStaffUnitAssignment(
       break;
     case 'Finance & Accounts':
       target.department = 'Finance';
+      break;
+    case 'Maintenance & Utilities':
+      target.department = 'Maintenance';
       break;
   }
   if (shiftAssignment && String(shiftAssignment).trim()) {
@@ -261,6 +267,10 @@ export function createApiRouter() {
     (sid, idleMin) => touchActiveSession(sid, idleMin),
     () => getDbSnapshot().securityPolicy?.sessionIdleTimeoutMinutes || 30
   );
+
+  router.get('/health', (_req, res) => {
+    res.json({ ok: true, status: 'healthy', timestamp: new Date().toISOString() });
+  });
 
   // ---------------------------------------------------------------------------
   // REAL-TIME SSE STREAM
@@ -622,6 +632,38 @@ export function createApiRouter() {
         user.failedLoginCount = 0;
         user.lockedUntil = null;
 
+        // Enforce individual Static IP / LAN restriction policy
+        const netCheck = evaluateStaffNetworkAccess(user, ipAddress);
+        if (!netCheck.allowed) {
+          db.loginAttempts.unshift({
+            id: `lga_${now}`,
+            email: cleanEmail,
+            staffId: user.id,
+            staffName: user.name,
+            success: false,
+            mfaStage: 'Password',
+            reason: `Blocked by ${netCheck.mode} policy (${ipAddress})`,
+            ipAddress,
+            deviceLabel,
+            createdAt: nowIso,
+          });
+          recordSecurityAudit(db, {
+            actorStaffId: user.id,
+            actorName: user.name,
+            actorRole: user.role,
+            branchId: user.branchId || 'br_vi',
+            action: 'Sign-In Blocked by Network Policy',
+            resourceType: 'StaffUser',
+            resourceId: user.staffCode,
+            summary: `Blocked login for ${user.email} from ${ipAddress}. ${netCheck.reason}`,
+            ipAddress,
+          });
+          return {
+            status: 403 as const,
+            body: { error: netCheck.reason || 'Access denied by IP/LAN network restriction policy.' },
+          };
+        }
+
         const mfaActive =
           (user.mfaEnabled ?? isPrivilegedRole(user.role)) &&
           (policy.mfaRequiredForPrivileged || user.mfaEnabled);
@@ -758,6 +800,25 @@ export function createApiRouter() {
         }
 
         const user = result.user;
+        const netCheck = evaluateStaffNetworkAccess(user, ipAddress);
+        if (!netCheck.allowed) {
+          db.loginAttempts.unshift({
+            id: `lga_mfa_${now}`,
+            email: user.email,
+            staffId: user.id,
+            staffName: user.name,
+            success: false,
+            mfaStage: 'MFA',
+            reason: `Blocked by ${netCheck.mode} policy (${ipAddress})`,
+            ipAddress,
+            deviceLabel,
+            createdAt: nowIso,
+          });
+          return {
+            status: 403 as const,
+            body: { error: netCheck.reason || 'Access denied by IP/LAN network restriction policy.' },
+          };
+        }
         user.failedLoginCount = 0;
         user.lockedUntil = null;
         user.lastLoginAt = nowIso;
@@ -1085,6 +1146,7 @@ export function createApiRouter() {
       guestEmail,
       idType,
       idNumber,
+      returningSourceReservationId,
       guestCount,
       roomId,
       checkInDate,
@@ -1095,6 +1157,7 @@ export function createApiRouter() {
       paymentMethod,
       terminalPayment: terminalPayload,
       immediateCheckIn,
+      tappedCardUid,
     } = req.body ?? {};
 
     if (!guestName || !guestPhone || !roomId || !checkInDate || !checkOutDate) {
@@ -1164,7 +1227,20 @@ export function createApiRouter() {
         const nowIso = new Date().toISOString();
         const todayLagos = getLagosDateString();
 
+        const returningPrior = returningSourceReservationId
+          ? db.reservations.find((r) => r.id === String(returningSourceReservationId))
+          : undefined;
+
         const rawIdNum = String(idNumber || '').trim();
+        const useReturningId = Boolean(returningPrior && (!rawIdNum || rawIdNum.includes('***')));
+        const resolvedIdType = sanitizePlainText(idType || returningPrior?.idType || 'International Passport', 60);
+        const resolvedIdMasked = useReturningId
+          ? returningPrior!.idNumber || maskSensitive(decryptSensitive(returningPrior!.idNumberEncrypted))
+          : maskSensitive(rawIdNum);
+        const resolvedIdEncrypted = useReturningId
+          ? returningPrior!.idNumberEncrypted || ''
+          : encryptSensitive(rawIdNum);
+
         const reservation = {
           id: `res_${Date.now()}_${bookingNum}`,
           branchId: room.branchId || req.staffUser!.branchId || 'br_vi',
@@ -1173,9 +1249,9 @@ export function createApiRouter() {
           guestName: sanitizePlainText(guestName, 120),
           guestPhone: sanitizePlainText(guestPhone, 40),
           guestEmail: sanitizePlainText(guestEmail || '', 120).toLowerCase(),
-          idType: sanitizePlainText(idType || 'International Passport', 60),
-          idNumber: maskSensitive(rawIdNum),
-          idNumberEncrypted: encryptSensitive(rawIdNum),
+          idType: resolvedIdType,
+          idNumber: resolvedIdMasked,
+          idNumberEncrypted: resolvedIdEncrypted,
           guestCount: Math.max(1, Number(guestCount || 1)),
           categoryId: room.categoryId,
           roomId: room.id,
@@ -1185,6 +1261,9 @@ export function createApiRouter() {
           scheduledCheckOutAt: buildScheduledCheckOutIso(String(checkOutDate)),
           extensionStatus: 'None' as const,
           extensions: [],
+          corporateAccountId: returningPrior?.corporateAccountId || null,
+          corporateAccountNumber: returningPrior?.corporateAccountNumber || null,
+          corporateOrganizationName: returningPrior?.corporateOrganizationName || null,
           nights,
           nightlyRateNgn,
           roomSubtotalNgn,
@@ -1280,6 +1359,13 @@ export function createApiRouter() {
             balanceNgn: 0,
             openedAt: nowIso,
             closedAt: null,
+            ...(reservation.corporateAccountId
+              ? {
+                  corporateAccountId: reservation.corporateAccountId,
+                  corporateAccountNumber: reservation.corporateAccountNumber || null,
+                  corporateOrganizationName: reservation.corporateOrganizationName || null,
+                }
+              : {}),
           });
 
           const txCharge = db.counters.tx++;
@@ -1353,32 +1439,73 @@ export function createApiRouter() {
 
           recalculateFolio(db, folioId);
 
-          // Issue an RFID keycard
-          const spareCard =
-            db.rfidCards.find((c) => c.status === 'Unassigned' || c.status === 'Revoked') ??
-            (() => {
-              const c = {
-                id: `rfid_${Date.now()}`,
-                cardUid: `GLM-RF-${Math.floor(1000 + Math.random() * 9000)}X`,
-                label: `Keycard #${db.rfidCards.length + 1}`,
+          // Issue an RFID keycard (using tapped hardware RFID UID if provided)
+          const cleanTappedUid = sanitizePlainText(tappedCardUid || '', 64).toUpperCase();
+          let spareCard: HotelDatabase['rfidCards'][number] | undefined;
+          if (cleanTappedUid) {
+            const matched = db.rfidCards.find((c) => c.cardUid.toUpperCase() === cleanTappedUid);
+            if (matched) {
+              if (matched.status === 'Active' && matched.reservationId !== reservation.id) {
+                throw new Error(
+                  `RFID Card ${matched.cardUid} is currently Active on Room ${matched.roomNumber} (${matched.guestName}). Revoke it or tap another card.`
+                );
+              }
+              if (matched.status === 'Lost') {
+                throw new Error(`RFID Card ${matched.cardUid} is marked Lost and cannot be issued.`);
+              }
+              spareCard = matched;
+            } else {
+              spareCard = {
+                id: `rfid_${Date.now()}_tap`,
+                branchId: room.branchId || reservation.branchId || 'br_vi',
+                cardUid: cleanTappedUid,
+                label: `Tapped Keycard ${cleanTappedUid.slice(-6)}`,
                 roomId: null,
                 roomNumber: null,
                 reservationId: null,
                 guestName: null,
-                status: 'Unassigned' as const,
+                status: 'Unassigned',
+                expiresAt: null,
+                autoExpired: false,
                 issuedAt: null,
                 revokedAt: null,
                 issuedByName: null,
               };
-              db.rfidCards.push(c);
-              return c;
-            })();
+              db.rfidCards.push(spareCard);
+            }
+          } else {
+            spareCard =
+              db.rfidCards.find((c) => c.status === 'Unassigned' || c.status === 'Revoked') ??
+              (() => {
+                const c: HotelDatabase['rfidCards'][number] = {
+                  id: `rfid_${Date.now()}`,
+                  branchId: room.branchId || reservation.branchId || 'br_vi',
+                  cardUid: `GLM-RF-${Math.floor(1000 + Math.random() * 9000)}X`,
+                  label: `Keycard #${db.rfidCards.length + 1}`,
+                  roomId: null,
+                  roomNumber: null,
+                  reservationId: null,
+                  guestName: null,
+                  status: 'Unassigned',
+                  expiresAt: null,
+                  autoExpired: false,
+                  issuedAt: null,
+                  revokedAt: null,
+                  issuedByName: null,
+                };
+                db.rfidCards.push(c);
+                return c;
+              })();
+          }
 
+          spareCard.branchId = room.branchId || reservation.branchId || 'br_vi';
           spareCard.roomId = room.id;
           spareCard.roomNumber = room.roomNumber;
           spareCard.reservationId = reservation.id;
           spareCard.guestName = reservation.guestName;
           spareCard.status = 'Active';
+          spareCard.autoExpired = false;
+          spareCard.expiresAt = reservation.scheduledCheckOutAt || buildScheduledCheckOutIso(reservation.checkOutDate);
           spareCard.issuedAt = nowIso;
           spareCard.revokedAt = null;
           spareCard.issuedByName = req.staffUser!.name;
@@ -1399,7 +1526,7 @@ export function createApiRouter() {
             staffName: req.staffUser!.name,
             staffRole: req.staffUser!.role,
             result: 'Granted',
-            reason: 'Walk-in check-in keycard encoded',
+            reason: cleanTappedUid ? 'Walk-in check-in via RFID tap' : 'Walk-in check-in keycard encoded',
             scannedAt: nowIso,
           });
         } else if (String(checkInDate) === todayLagos && (room.status === 'Available' || room.status === 'Inspected')) {
@@ -1431,7 +1558,7 @@ export function createApiRouter() {
   });
 
   router.post('/staff/reservations/:id/check-in', requireStaff(['Super Administrator', 'Administrator', 'Supervisor', 'Receptionist']), async (req: AuthedRequest, res) => {
-    const { idType, idNumber, additionalDepositNgn, paymentMethod, terminalPayment: terminalPayload } = req.body ?? {};
+    const { idType, idNumber, additionalDepositNgn, paymentMethod, terminalPayment: terminalPayload, tappedCardUid } = req.body ?? {};
     try {
       const result = await withTransaction((db) => {
         assertSupervisorUnit(req.staffUser!, ['Front Desk & Rooms']);
@@ -1453,7 +1580,10 @@ export function createApiRouter() {
         const nowIso = new Date().toISOString();
         const todayLagos = getLagosDateString();
         if (idType) reservation.idType = String(idType);
-        if (idNumber) reservation.idNumber = String(idNumber);
+        if (idNumber && !String(idNumber).includes('***')) {
+          reservation.idNumberEncrypted = encryptSensitive(String(idNumber).trim());
+          reservation.idNumber = maskSensitive(String(idNumber).trim());
+        }
 
         const folioNum = db.counters.folio++;
         const folioId = `fol_${Date.now()}_${folioNum}`;
@@ -1474,6 +1604,13 @@ export function createApiRouter() {
           balanceNgn: 0,
           openedAt: nowIso,
           closedAt: null,
+          ...(reservation.corporateAccountId
+            ? {
+                corporateAccountId: reservation.corporateAccountId,
+                corporateAccountNumber: reservation.corporateAccountNumber || null,
+                corporateOrganizationName: reservation.corporateOrganizationName || null,
+              }
+            : {}),
         };
         db.folios.unshift(folio);
 
@@ -1585,15 +1722,27 @@ export function createApiRouter() {
 
         recalculateFolio(db, folioId);
 
-        // Issue RFID keycard
-        const spareCard =
-          db.rfidCards.find((c) => c.status === 'Unassigned' || c.status === 'Revoked') ??
-          (() => {
-            const c: HotelDatabase['rfidCards'][number] = {
-              id: `rfid_${Date.now()}`,
+        // Issue RFID keycard (using tapped hardware RFID UID if provided)
+        const cleanTappedUid = sanitizePlainText(tappedCardUid || '', 64).toUpperCase();
+        let spareCard: HotelDatabase['rfidCards'][number] | undefined;
+        if (cleanTappedUid) {
+          const matched = db.rfidCards.find((c) => c.cardUid.toUpperCase() === cleanTappedUid);
+          if (matched) {
+            if (matched.status === 'Active' && matched.reservationId !== reservation.id) {
+              throw new Error(
+                `RFID Card ${matched.cardUid} is currently Active on Room ${matched.roomNumber} (${matched.guestName}). Revoke it or tap another card.`
+              );
+            }
+            if (matched.status === 'Lost') {
+              throw new Error(`RFID Card ${matched.cardUid} is marked Lost and cannot be issued.`);
+            }
+            spareCard = matched;
+          } else {
+            spareCard = {
+              id: `rfid_${Date.now()}_tap`,
               branchId: room.branchId || reservation.branchId || 'br_vi',
-              cardUid: `GLM-RF-${Math.floor(1000 + Math.random() * 9000)}X`,
-              label: `Keycard #${db.rfidCards.length + 1}`,
+              cardUid: cleanTappedUid,
+              label: `Tapped Keycard ${cleanTappedUid.slice(-6)}`,
               roomId: null,
               roomNumber: null,
               reservationId: null,
@@ -1605,9 +1754,32 @@ export function createApiRouter() {
               revokedAt: null,
               issuedByName: null,
             };
-            db.rfidCards.push(c);
-            return c;
-          })();
+            db.rfidCards.push(spareCard);
+          }
+        } else {
+          spareCard =
+            db.rfidCards.find((c) => c.status === 'Unassigned' || c.status === 'Revoked') ??
+            (() => {
+              const c: HotelDatabase['rfidCards'][number] = {
+                id: `rfid_${Date.now()}`,
+                branchId: room.branchId || reservation.branchId || 'br_vi',
+                cardUid: `GLM-RF-${Math.floor(1000 + Math.random() * 9000)}X`,
+                label: `Keycard #${db.rfidCards.length + 1}`,
+                roomId: null,
+                roomNumber: null,
+                reservationId: null,
+                guestName: null,
+                status: 'Unassigned',
+                expiresAt: null,
+                autoExpired: false,
+                issuedAt: null,
+                revokedAt: null,
+                issuedByName: null,
+              };
+              db.rfidCards.push(c);
+              return c;
+            })();
+        }
 
         spareCard.branchId = room.branchId || reservation.branchId || 'br_vi';
         spareCard.roomId = room.id;
@@ -1642,7 +1814,7 @@ export function createApiRouter() {
           staffName: req.staffUser!.name,
           staffRole: req.staffUser!.role,
           result: 'Granted' as const,
-          reason: 'Guest check-in keycard encoded',
+          reason: cleanTappedUid ? 'Guest check-in via RFID tap' : 'Guest check-in keycard encoded',
           scannedAt: nowIso,
         };
         db.rfidAccessLogs.unshift(rfidLog);

@@ -1,0 +1,35 @@
+appId: ng.gladmannhotel.hms
+productName: Gladmann Hotel HMS
+copyright: Copyright © Gladmann Hotel Management System
+asar: false
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**/*
+  - dist-server/**/*
+  - electron/**/*
+  - node_modules/**/*
+  - package.json
+  - "!node_modules/**/*.d.ts"
+  - "!node_modules/**/*.map"
+  - "!data/**"
+  - "!release/**"
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  artifactName: "${productName}-${version}-${arch}.${ext}"
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Gladmann Hotel HMS
+linux:
+  target:
+    - dir

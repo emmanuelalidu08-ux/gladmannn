@@ -21,9 +21,12 @@ import type {
   AuditFinding,
   DepartmentName,
   GoodsReceivedNote,
+  MaintenancePurchaseRequest,
+  MaintenanceRepairRecord,
   ManagementStateSnapshot,
   ShiftReport,
   StaffUser,
+  UtilityLogEntry,
 } from '../../types/hotel';
 import { DamagedStockView } from './DamagedStockView';
 import { ShiftRecordsPanel } from './ShiftRecordsPanel';
@@ -54,6 +57,7 @@ const AUDIT_DEPARTMENTS: DepartmentName[] = [
   'Events/Hall',
   'Housekeeping',
   'Inventory',
+  'Maintenance',
 ];
 
 const ALL_SHIFT_DEPARTMENTS: DepartmentName[] = [
@@ -65,6 +69,7 @@ const ALL_SHIFT_DEPARTMENTS: DepartmentName[] = [
   'Events/Hall',
   'Housekeeping',
   'Inventory',
+  'Maintenance',
   'Finance',
 ];
 
@@ -86,13 +91,16 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
 }) => {
   const shiftToday = getLagosShiftDate();
   const [auditSection, setAuditSection] = useState<
-    'overview' | 'shift_summaries' | 'damaged_stock' | 'grn_voids'
+    'overview' | 'shift_summaries' | 'damaged_stock' | 'grn_voids' | 'maintenance_audit'
   >('overview');
   const [expandedFindingId, setExpandedFindingId] = useState<string | null>(null);
   const [expandedLedgerId, setExpandedLedgerId] = useState<string | null>(null);
   const [expandedShiftId, setExpandedShiftId] = useState<string | null>(null);
   const [expandedGrnId, setExpandedGrnId] = useState<string | null>(null);
   const [grnVoidComments, setGrnVoidComments] = useState<Record<string, string>>({});
+  const [mprComments, setMprComments] = useState<Record<string, string>>({});
+  const [utilityComments, setUtilityComments] = useState<Record<string, string>>({});
+  const [repairComments, setRepairComments] = useState<Record<string, string>>({});
   const [shiftDateFilter, setShiftDateFilter] = useState<string>('');
   const [departmentFilter, setDepartmentFilter] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -135,6 +143,27 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
     [allGrns]
   );
   const pendingGrnVoidCount = pendingGrnVoids.length;
+
+  const unverifiedUtilities = useMemo(
+    () => (state.utilityLogs || []).filter((u) => !u.auditorVerified),
+    [state.utilityLogs]
+  );
+  const repairsAwaitingAudit = useMemo(
+    () => (state.maintenanceRepairs || []).filter((r) => r.status === 'Completed'),
+    [state.maintenanceRepairs]
+  );
+  const auditStageMprs = useMemo(
+    () =>
+      (state.maintenancePurchaseRequests || []).filter(
+        (m) =>
+          m.status !== 'Rejected' &&
+          m.status !== 'Approved' &&
+          m.currentStage === 'Auditor'
+      ),
+    [state.maintenancePurchaseRequests]
+  );
+  const pendingMaintenanceCount =
+    unverifiedUtilities.length + repairsAwaitingAudit.length + auditStageMprs.length;
 
   const canMutateAudit =
     user.role === 'Auditor' || user.role === 'Super Administrator' || user.role === 'Administrator';
@@ -478,6 +507,40 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
       }
     }
 
+    for (const mpr of state.maintenancePurchaseRequests || []) {
+      if (
+        mpr.status !== 'Rejected' &&
+        mpr.status !== 'Approved' &&
+        mpr.currentStage === 'Auditor'
+      ) {
+        items.push({
+          id: `exc_mpr_${mpr.id}`,
+          category: 'General Audit',
+          severity: mpr.urgency === 'Emergency' ? 'High' : 'Medium',
+          department: 'Maintenance',
+          targetRef: mpr.mprRef,
+          title: `Maintenance PR Stage 1 Audit Review: ${mpr.itemName} (${formatNgn(mpr.estimatedTotalNgn)})`,
+          detail: `${mpr.quantity} ${mpr.unit} requested by ${mpr.requestedByName} (${mpr.urgency})`,
+          shiftDate: getLagosShiftDateFromIso(mpr.createdAt),
+        });
+      }
+    }
+
+    for (const ut of state.utilityLogs || []) {
+      if (!ut.auditorVerified) {
+        items.push({
+          id: `exc_ut_${ut.id}`,
+          category: 'General Audit',
+          severity: 'Low',
+          department: 'Maintenance',
+          targetRef: ut.logRef,
+          title: `Unverified ${ut.category} ${ut.entryType}: ${ut.quantityDelta} ${ut.unit}`,
+          detail: `${ut.meterOrTankLabel} logged by ${ut.recordedByName} on ${ut.logDate}`,
+          shiftDate: getLagosShiftDateFromIso(ut.createdAt, ut.logDate),
+        });
+      }
+    }
+
     return items.filter((it) => {
       if (shiftDateFilter && it.shiftDate !== shiftDateFilter) return false;
       if (departmentFilter !== 'All' && it.department !== departmentFilter) return false;
@@ -495,6 +558,8 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
     state.voidRequests,
     state.recipeCostings,
     state.goodsReceivedNotes,
+    state.maintenancePurchaseRequests,
+    state.utilityLogs,
     shiftToday,
     shiftDateFilter,
     departmentFilter,
@@ -660,6 +725,92 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
     }
   };
 
+  const handleVerifyUtility = async (entry: UtilityLogEntry) => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await api.verifyUtilityEntry(
+        entry.id,
+        (utilityComments[entry.id] || '').trim() || 'Verified by Internal Audit'
+      );
+      setUtilityComments((prev) => ({ ...prev, [entry.id]: '' }));
+      await onRefresh();
+      setFeedback({
+        type: 'ok',
+        text: `Utility log ${entry.logRef} (${entry.category}) verified by Internal Audit.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to verify utility log.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleVerifyRepair = async (rep: MaintenanceRepairRecord) => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await api.updateMaintenanceRepair(rep.id, {
+        status: 'Verified by Audit',
+        auditorComment: (repairComments[rep.id] || '').trim() || 'Work inspected and verified by Audit',
+      });
+      setRepairComments((prev) => ({ ...prev, [rep.id]: '' }));
+      await onRefresh();
+      setFeedback({
+        type: 'ok',
+        text: `Repair job ${rep.repairRef} verified and closed by Internal Audit.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to verify repair record.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReviewMaintenanceMpr = async (
+    mpr: MaintenancePurchaseRequest,
+    decision: 'Approve' | 'Reject'
+  ) => {
+    const comment = (mprComments[mpr.id] || '').trim();
+    if (decision === 'Reject' && !comment) {
+      setFeedback({
+        type: 'err',
+        text: 'Please provide an audit comment when rejecting a Maintenance Purchase Request.',
+      });
+      return;
+    }
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await api.reviewMaintenancePurchaseRequest(mpr.id, {
+        decision,
+        comment: comment || (decision === 'Approve' ? 'Reviewed & cleared by Internal Audit' : ''),
+      });
+      setMprComments((prev) => ({ ...prev, [mpr.id]: '' }));
+      await onRefresh();
+      setFeedback({
+        type: 'ok',
+        text:
+          decision === 'Approve'
+            ? `${mpr.mprRef} approved by Audit and forwarded to General Manager.`
+            : `${mpr.mprRef} rejected with audit comment.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to review Maintenance Purchase Request.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handlePrintAuditReport = () => {
     printDocument({
       format: 'invoice',
@@ -819,6 +970,19 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
           >
             GRN Void Authorizations ({pendingGrnVoidCount})
           </button>
+          <button
+            type="button"
+            onClick={() => setAuditSection('maintenance_audit')}
+            className={`pb-1.5 border-b-2 font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              auditSection === 'maintenance_audit'
+                ? 'border-[#0B192C] text-[#0B192C]'
+                : pendingMaintenanceCount > 0
+                  ? 'border-transparent text-amber-800 hover:text-amber-900'
+                  : 'border-transparent text-slate-500 hover:text-[#0B192C]'
+            }`}
+          >
+            Maintenance &amp; Utilities Audit ({pendingMaintenanceCount})
+          </button>
         </div>
       </div>
 
@@ -841,7 +1005,255 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
         </div>
       )}
 
-      {auditSection === 'grn_voids' ? (
+      {auditSection === 'overview' && pendingMaintenanceCount > 0 && (
+        <div className="bg-slate-50 border border-slate-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2 text-[#0B192C]">
+            <ShieldAlert className="w-4 h-4 shrink-0 text-[#A8802B]" />
+            <span>
+              <strong>{pendingMaintenanceCount} Maintenance &amp; Utilities item{pendingMaintenanceCount === 1 ? '' : 's'}</strong>{' '}
+              ({auditStageMprs.length} Purchase Requests, {unverifiedUtilities.length} Utility Logs, {repairsAwaitingAudit.length} Completed Repairs) awaiting Auditor review.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAuditSection('maintenance_audit')}
+            className="px-3 py-1.5 bg-[#0B192C] text-white font-semibold rounded cursor-pointer whitespace-nowrap"
+          >
+            Open Maintenance Audit →
+          </button>
+        </div>
+      )}
+
+      {auditSection === 'maintenance_audit' ? (
+        <div className="space-y-6">
+          {/* 1. Stage 1 Maintenance Purchase Requests */}
+          <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-[#0B192C]">
+                  Stage 1 Maintenance Purchase Requests Awaiting Audit ({auditStageMprs.length})
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Maintenance Supervisor submits requests to Internal Audit first. Approved items forward to General Manager, then Accountant (Admin-Finance).
+                </p>
+              </div>
+              {user.role !== 'Auditor' && (
+                <span className="text-[11px] font-medium text-amber-800">
+                  Read-only: Only the Auditor role can approve Stage 1 Maintenance PRs or verify utility/repair records.
+                </span>
+              )}
+            </div>
+
+            {auditStageMprs.length === 0 ? (
+              <div className="border border-slate-200 rounded p-5 text-center text-xs text-slate-500">
+                No Maintenance Purchase Requests awaiting Stage 1 Auditor approval.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {auditStageMprs.map((mpr) => (
+                  <div
+                    key={mpr.id}
+                    className="border border-amber-200 bg-amber-50/30 rounded-lg p-4 space-y-2.5 text-xs"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <p className="font-mono font-bold text-sm text-[#0B192C]">
+                          {mpr.mprRef} · {mpr.itemName} ({mpr.quantity} {mpr.unit})
+                        </p>
+                        <p className="text-slate-600 mt-0.5">
+                          Category: {mpr.category} · Urgency: <strong>{mpr.urgency}</strong> · Needed:{' '}
+                          <span className="font-mono">{mpr.dateNeeded}</span>
+                          {mpr.vendorName ? ` · Vendor: ${mpr.vendorName}` : ''}
+                        </p>
+                        <p className="text-slate-600 mt-0.5">
+                          Submitted by <strong>{mpr.requestedByName}</strong> · Reason: {mpr.reason}
+                        </p>
+                      </div>
+                      <div className="text-right font-mono tabular-nums">
+                        <p className="text-base font-bold text-[#0B192C]">
+                          {formatNgn(mpr.estimatedTotalNgn)}
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          {formatNgn(mpr.estimatedUnitCostNgn)} / {mpr.unit}
+                        </p>
+                      </div>
+                    </div>
+
+                    {user.role === 'Auditor' && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <input
+                          type="text"
+                          value={mprComments[mpr.id] || ''}
+                          onChange={(e) =>
+                            setMprComments((prev) => ({ ...prev, [mpr.id]: e.target.value }))
+                          }
+                          placeholder="Audit verification comment (mandatory on rejection)..."
+                          className="flex-1 min-w-[240px] h-9 px-2.5 border border-slate-300 rounded bg-white"
+                        />
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleReviewMaintenanceMpr(mpr, 'Approve')}
+                          className="h-9 px-3.5 bg-emerald-700 hover:bg-emerald-800 text-white font-semibold rounded cursor-pointer whitespace-nowrap"
+                        >
+                          Approve &amp; Forward to GM
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleReviewMaintenanceMpr(mpr, 'Reject')}
+                          className="h-9 px-3.5 border border-rose-300 text-rose-700 hover:bg-rose-50 font-semibold rounded cursor-pointer whitespace-nowrap"
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 2. Unverified Electricity, Cooking Gas & Generator Fuel Logs */}
+          <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+            <div>
+              <h3 className="text-sm font-semibold text-[#0B192C]">
+                Utilities &amp; Fuel Logs Awaiting Audit Verification ({unverifiedUtilities.length})
+              </h3>
+              <p className="text-xs text-slate-500">
+                Verify meter readings, cooking gas receipts/consumption, and generator fuel logs documented by the Maintenance Supervisor.
+              </p>
+            </div>
+
+            {unverifiedUtilities.length === 0 ? (
+              <div className="border border-slate-200 rounded p-5 text-center text-xs text-slate-500">
+                All logged utility and fuel entries are verified by Audit.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-200 border border-slate-200 rounded">
+                {unverifiedUtilities.map((ut) => (
+                  <div key={ut.id} className="p-3.5 text-xs space-y-2">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <p className="font-semibold text-[#0B192C]">
+                          <span className="font-mono text-slate-500 mr-2">{ut.logRef}</span>
+                          {ut.category} · {ut.entryType} ({ut.meterOrTankLabel})
+                        </p>
+                        <p className="text-slate-600 mt-0.5 font-mono tabular-nums">
+                          Date: {ut.logDate} · Open: {ut.openingReading} → Close: {ut.closingReading} · Qty:{' '}
+                          <strong>
+                            {ut.quantityDelta} {ut.unit}
+                          </strong>
+                          {ut.runtimeHours ? ` · Runtime: ${ut.runtimeHours}h` : ''}
+                        </p>
+                        <p className="text-slate-500 mt-0.5">
+                          Logged by {ut.recordedByName}
+                          {ut.supplierOrSource ? ` · Source: ${ut.supplierOrSource}` : ''}
+                          {ut.invoiceOrMeterRef ? ` · Ref: ${ut.invoiceOrMeterRef}` : ''}
+                          {ut.notes ? ` · ${ut.notes}` : ''}
+                        </p>
+                      </div>
+                      <div className="text-right font-mono tabular-nums">
+                        <p className="font-bold text-[#0B192C]">{formatNgn(ut.totalCostNgn)}</p>
+                        <p className="text-[11px] text-slate-500">
+                          {formatNgn(ut.unitCostNgn)} / {ut.unit}
+                        </p>
+                      </div>
+                    </div>
+
+                    {user.role === 'Auditor' && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          value={utilityComments[ut.id] || ''}
+                          onChange={(e) =>
+                            setUtilityComments((prev) => ({ ...prev, [ut.id]: e.target.value }))
+                          }
+                          placeholder="Optional audit verification note (meter check, invoice match)..."
+                          className="flex-1 min-w-[220px] h-8 px-2.5 border border-slate-300 rounded bg-white"
+                        />
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleVerifyUtility(ut)}
+                          className="h-8 px-3 bg-[#0B192C] hover:bg-[#132844] text-white font-semibold rounded cursor-pointer whitespace-nowrap"
+                        >
+                          Verify Utility Entry
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 3. Completed Facility Repairs Awaiting Audit Closeout */}
+          <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+            <div>
+              <h3 className="text-sm font-semibold text-[#0B192C]">
+                Completed Facility Repairs Awaiting Audit Sign-Off ({repairsAwaitingAudit.length})
+              </h3>
+              <p className="text-xs text-slate-500">
+                Inspect completed maintenance works and parts/labor charges before final audit closeout.
+              </p>
+            </div>
+
+            {repairsAwaitingAudit.length === 0 ? (
+              <div className="border border-slate-200 rounded p-5 text-center text-xs text-slate-500">
+                No completed maintenance repair records awaiting Audit verification.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-200 border border-slate-200 rounded">
+                {repairsAwaitingAudit.map((rep) => (
+                  <div key={rep.id} className="p-3.5 text-xs space-y-2">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <p className="font-semibold text-[#0B192C]">
+                          <span className="font-mono text-slate-500 mr-2">{rep.repairRef}</span>
+                          {rep.assetOrLocation} · {rep.category} ({rep.priority})
+                        </p>
+                        <p className="text-slate-600 mt-0.5">Issue: {rep.issueDescription}</p>
+                        <p className="text-slate-600 mt-0.5">
+                          Action Taken: {rep.actionTaken || '—'} · Technician: {rep.technicianName || 'In-house'}
+                        </p>
+                      </div>
+                      <div className="text-right font-mono tabular-nums">
+                        <p className="font-bold text-[#0B192C]">{formatNgn(rep.totalCostNgn)}</p>
+                        <p className="text-[11px] text-slate-500">
+                          Parts {formatNgn(rep.partsCostNgn)} · Labor {formatNgn(rep.laborCostNgn)}
+                        </p>
+                      </div>
+                    </div>
+
+                    {user.role === 'Auditor' && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          value={repairComments[rep.id] || ''}
+                          onChange={(e) =>
+                            setRepairComments((prev) => ({ ...prev, [rep.id]: e.target.value }))
+                          }
+                          placeholder="Audit inspection comment..."
+                          className="flex-1 min-w-[220px] h-8 px-2.5 border border-slate-300 rounded bg-white"
+                        />
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleVerifyRepair(rep)}
+                          className="h-8 px-3 bg-emerald-700 hover:bg-emerald-800 text-white font-semibold rounded cursor-pointer whitespace-nowrap"
+                        >
+                          Verify &amp; Close Repair
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : auditSection === 'grn_voids' ? (
         <div className="space-y-6">
           <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
