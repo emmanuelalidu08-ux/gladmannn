@@ -92,6 +92,14 @@ const USER_GROUP_ACCOUNTS: Array<{
     station: 'Housekeeping & Room Turnover Unit',
   },
   {
+    staffCode: 'GLM-SV-08',
+    name: 'Engr. Tunde Bakare',
+    userGroup: 'Supervisor',
+    supervisorUnit: 'Maintenance & Utilities',
+    email: 'maintenance.sup@gladmannhotel.ng',
+    station: 'Electricity, Cooking Gas, Generator Fuel & Repairs',
+  },
+  {
     staffCode: 'GLM-RC-01',
     name: 'Chinedu Eze',
     userGroup: 'Receptionist',

@@ -46,10 +46,9 @@ async function startServer() {
   app.set('trust proxy', true);
   app.disable('x-powered-by');
 
-  // Fintech-grade HTTP security headers (iframe-safe SAMEORIGIN)
+  // Fintech-grade HTTP security headers (iframe-compatible via proxy CSP frame-ancestors)
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     if (req.path.startsWith('/api') && req.path !== '/api/events') {
