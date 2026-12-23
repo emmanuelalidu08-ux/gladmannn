@@ -1,13 +1,15 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
+const env = import.meta.env ?? {};
+
 export const SUPABASE_STORAGE_BUCKET: string =
-  import.meta.env.VITE_SUPABASE_STORAGE_BUCKET || 'department-photos';
+  env.VITE_SUPABASE_STORAGE_BUCKET || 'department-photos';
 
 export const SUPABASE_PHOTOS_TABLE: string =
-  import.meta.env.VITE_SUPABASE_PHOTOS_TABLE || 'department_photos';
+  env.VITE_SUPABASE_PHOTOS_TABLE || 'department_photos';
 
-const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL || '').trim();
-const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
+const supabaseUrl = (env.VITE_SUPABASE_URL || '').trim();
+const supabaseAnonKey = (env.VITE_SUPABASE_ANON_KEY || '').trim();
 
 let cachedClient: SupabaseClient | null = null;
 
