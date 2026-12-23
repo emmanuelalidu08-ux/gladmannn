@@ -10,6 +10,7 @@ import {
   CalendarDays,
   ClipboardList,
   ExternalLink,
+  Image as ImageIcon,
   KeyRound,
   Landmark,
   LogOut,
@@ -56,6 +57,7 @@ import {
   UsersView,
 } from './management/OperationsViews';
 import { MaintenanceView } from './management/MaintenanceView';
+import { DepartmentAttachmentsView } from './management/DepartmentAttachmentsView';
 
 interface ManagementPortalProps {
   user: StaffUser;
@@ -194,6 +196,20 @@ const NAV_ITEMS: NavItem[] = [
     label: 'RFID Keycard Control',
     icon: KeyRound,
     roles: ['Super Administrator', 'Administrator'],
+  },
+  {
+    id: 'attachments',
+    label: 'Image Attachments',
+    icon: ImageIcon,
+    roles: [
+      'Super Administrator',
+      'Managing Director',
+      'General Manager',
+      'Auditor',
+      'Administrator',
+      'Supervisor',
+    ],
+    supervisorUnits: ['Finance & Accounts'],
   },
   {
     id: 'finance',
@@ -784,6 +800,14 @@ export const ManagementPortal: React.FC<ManagementPortalProps> = ({
               )}
               {activeItem?.id === 'rfid' && (
                 <RfidView state={state} user={user} onRefresh={fetchState} />
+              )}
+              {activeItem?.id === 'attachments' && (
+                <DepartmentAttachmentsView
+                  state={state}
+                  user={user}
+                  readOnly={user.role === 'Managing Director'}
+                  onRefresh={fetchState}
+                />
               )}
               {activeItem?.id === 'finance' && (
                 <FinanceView state={state} user={user} onRefresh={fetchState} />

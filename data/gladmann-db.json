@@ -17,7 +17,10 @@
       "mfaSecretEncrypted": "enc:v1:e71HEBGklxY-lCU5:i51W9EHDtVk5-RptCmz_QQ:cXXSciHpRlwHMtis5_ij_9AWrXmEvZf1malpFZ_FIHcKAv8qhyuKkQ",
       "failedLoginCount": 0,
       "lockedUntil": null,
-      "lastLoginAt": "2026-11-19T17:45:27.823Z"
+      "lastLoginAt": "2026-11-19T17:45:27.823Z",
+      "networkRestrictionMode": "Unrestricted",
+      "allowedStaticIps": [],
+      "allowedLanCidrs": []
     },
     {
       "id": "stf_fin1",
@@ -33,7 +36,10 @@
       "passwordHash": "7627db3b11ed38f4cbf11ab8faec7713:43c908124e8cc1c5a22fe67acaea2a53dfae70818d248c9986f927e2e65db88bb50a7463bb46bfcd28520915eab7ba774ca2b127321faef605e3dbc3bbd6ef43",
       "branchId": "br_vi",
       "mfaEnabled": true,
-      "mfaSecretEncrypted": "enc:v1:MgEYBxAz7rZl3_Fr:p4MvQJ9nV9PGi0F5qKD_Wg:xPG-WdZd17K8VlDX8wGNUmv9nGr57t51NkAyJgIhwpTlStaLPtzzEg"
+      "mfaSecretEncrypted": "enc:v1:MgEYBxAz7rZl3_Fr:p4MvQJ9nV9PGi0F5qKD_Wg:xPG-WdZd17K8VlDX8wGNUmv9nGr57t51NkAyJgIhwpTlStaLPtzzEg",
+      "networkRestrictionMode": "Unrestricted",
+      "allowedStaticIps": [],
+      "allowedLanCidrs": []
     },
     {
       "id": "stf_ad2",
@@ -49,7 +55,10 @@
       "passwordHash": "7627db3b11ed38f4cbf11ab8faec7713:43c908124e8cc1c5a22fe67acaea2a53dfae70818d248c9986f927e2e65db88bb50a7463bb46bfcd28520915eab7ba774ca2b127321faef605e3dbc3bbd6ef43",
       "branchId": "br_vi",
       "mfaEnabled": true,
-      "mfaSecretEncrypted": "enc:v1:_FUaSMMrkAjOn6Th:yVb5lnBAazhsA_egfOlmUw:r_qCCD7JshGE5LwfmsBPcGHLqQxwdJmWJn1mjBY15s3ZSafM3COsdw"
+      "mfaSecretEncrypted": "enc:v1:_FUaSMMrkAjOn6Th:yVb5lnBAazhsA_egfOlmUw:r_qCCD7JshGE5LwfmsBPcGHLqQxwdJmWJn1mjBY15s3ZSafM3COsdw",
+      "networkRestrictionMode": "Unrestricted",
+      "allowedStaticIps": [],
+      "allowedLanCidrs": []
     },
     {
       "id": "stf_aud1",
@@ -68,7 +77,10 @@
       "mfaSecretEncrypted": "enc:v1:n0opopOxnxxESjAK:p5OXcD399nqCSByhe4Nd5Q:WvdERlRDooYaxNXhG_iPCKiGlPgnylgIEq5SqkcFtQ6JinZsbYlXpQ",
       "failedLoginCount": 0,
       "lockedUntil": null,
-      "lastLoginAt": "2026-11-19T17:45:28.053Z"
+      "lastLoginAt": "2026-11-19T17:45:28.053Z",
+      "networkRestrictionMode": "Unrestricted",
+      "allowedStaticIps": [],
+      "allowedLanCidrs": []
     },
     {
       "id": "stf_hk1",
@@ -84,7 +96,10 @@
       "passwordHash": "7627db3b11ed38f4cbf11ab8faec7713:43c908124e8cc1c5a22fe67acaea2a53dfae70818d248c9986f927e2e65db88bb50a7463bb46bfcd28520915eab7ba774ca2b127321faef605e3dbc3bbd6ef43",
       "branchId": "br_vi",
       "mfaEnabled": true,
-      "mfaSecretEncrypted": "enc:v1:vuV_8N2VJMtuDAUg:6FlRayG3oXqzLim8L6JvqQ:Gtv1spXUfhCGJeW-_jE8W23_LXQK9lf59OEJoizsmS0_2IXrUTsG8A"
+      "mfaSecretEncrypted": "enc:v1:vuV_8N2VJMtuDAUg:6FlRayG3oXqzLim8L6JvqQ:Gtv1spXUfhCGJeW-_jE8W23_LXQK9lf59OEJoizsmS0_2IXrUTsG8A",
+      "networkRestrictionMode": "Unrestricted",
+      "allowedStaticIps": [],
+      "allowedLanCidrs": []
     },
     {
       "id": "stf_lnd1",
@@ -101,7 +116,10 @@
       "passwordHash": "7627db3b11ed38f4cbf11ab8faec7713:43c908124e8cc1c5a22fe67acaea2a53dfae70818d248c9986f927e2e65db88bb50a7463bb46bfcd28520915eab7ba774ca2b127321faef605e3dbc3bbd6ef43",
       "branchId": "br_vi",
       "mfaEnabled": true,
-      "mfaSecretEncrypted": "enc:v1:BuHr2eV4dE8wN9Vr:nz7ADfhX-WXoBF8tK7YbtA:nwd_NflokNxMgreQSEmoY_0qUl5vx12BZ2m_HaerZ_guTZsG2XUPeg"
+      "mfaSecretEncrypted": "enc:v1:BuHr2eV4dE8wN9Vr:nz7ADfhX-WXoBF8tK7YbtA:nwd_NflokNxMgreQSEmoY_0qUl5vx12BZ2m_HaerZ_guTZsG2XUPeg",
+      "networkRestrictionMode": "Unrestricted",
+      "allowedStaticIps": [],
+      "allowedLanCidrs": []
     },
     {
       "id": "stf_pos_sup",
@@ -118,7 +136,10 @@
       "passwordHash": "7627db3b11ed38f4cbf11ab8faec7713:43c908124e8cc1c5a22fe67acaea2a53dfae70818d248c9986f927e2e65db88bb50a7463bb46bfcd28520915eab7ba774ca2b127321faef605e3dbc3bbd6ef43",
       "branchId": "br_vi",
       "mfaEnabled": true,
-      "mfaSecretEncrypted": "enc:v1:b2K5qxlSHUd3ck2k:SqLwq8x7WMLCSxPexvN4DA:u8ufXSvOInNNg7YXtNqtAWIyR5smxJ4vWgv_xMvPvVQr_LNrw0GFDQ"
+      "mfaSecretEncrypted": "enc:v1:b2K5qxlSHUd3ck2k:SqLwq8x7WMLCSxPexvN4DA:u8ufXSvOInNNg7YXtNqtAWIyR5smxJ4vWgv_xMvPvVQr_LNrw0GFDQ",
+      "networkRestrictionMode": "Unrestricted",
+      "allowedStaticIps": [],
+      "allowedLanCidrs": []
     },
     {
       "id": "stf_fd_sup",
@@ -138,7 +159,10 @@
       "mfaSecretEncrypted": "enc:v1:djxcrGYDZneCBvMc:R3qZ7P007Ef3PpPHec7VHg:pMw5Z8GUk4F2V5xwpzBjbl5tUClYfTHNtHsJ2izyiAA4vQK2uO86tw",
       "failedLoginCount": 0,
       "lockedUntil": null,
-      "lastLoginAt": "2026-11-19T17:45:28.130Z"
+      "lastLoginAt": "2026-11-19T17:45:28.130Z",
+      "networkRestrictionMode": "Unrestricted",
+      "allowedStaticIps": [],
+      "allowedLanCidrs": []
     },
     {
       "id": "stf_fd1",
@@ -156,7 +180,10 @@
       "mfaEnabled": false,
       "failedLoginCount": 0,
       "lockedUntil": null,
-      "lastLoginAt": "2026-11-24T14:27:58.824Z"
+      "lastLoginAt": "2026-11-24T14:27:58.824Z",
+      "networkRestrictionMode": "Unrestricted",
+      "allowedStaticIps": [],
+      "allowedLanCidrs": []
     },
     {
       "id": "stf_fd2",
@@ -171,7 +198,10 @@
       "active": true,
       "passwordHash": "7627db3b11ed38f4cbf11ab8faec7713:43c908124e8cc1c5a22fe67acaea2a53dfae70818d248c9986f927e2e65db88bb50a7463bb46bfcd28520915eab7ba774ca2b127321faef605e3dbc3bbd6ef43",
       "branchId": "br_vi",
-      "mfaEnabled": false
+      "mfaEnabled": false,
+      "networkRestrictionMode": "Unrestricted",
+      "allowedStaticIps": [],
+      "allowedLanCidrs": []
     },
     {
       "id": "stf_pos1",
@@ -186,7 +216,10 @@
       "active": true,
       "passwordHash": "7627db3b11ed38f4cbf11ab8faec7713:43c908124e8cc1c5a22fe67acaea2a53dfae70818d248c9986f927e2e65db88bb50a7463bb46bfcd28520915eab7ba774ca2b127321faef605e3dbc3bbd6ef43",
       "branchId": "br_vi",
-      "mfaEnabled": false
+      "mfaEnabled": false,
+      "networkRestrictionMode": "Unrestricted",
+      "allowedStaticIps": [],
+      "allowedLanCidrs": []
     },
     {
       "id": "stf_pos2",
@@ -201,7 +234,10 @@
       "active": true,
       "passwordHash": "7627db3b11ed38f4cbf11ab8faec7713:43c908124e8cc1c5a22fe67acaea2a53dfae70818d248c9986f927e2e65db88bb50a7463bb46bfcd28520915eab7ba774ca2b127321faef605e3dbc3bbd6ef43",
       "branchId": "br_vi",
-      "mfaEnabled": false
+      "mfaEnabled": false,
+      "networkRestrictionMode": "Unrestricted",
+      "allowedStaticIps": [],
+      "allowedLanCidrs": []
     },
     {
       "id": "stf_inv1",
@@ -215,7 +251,10 @@
       "active": true,
       "passwordHash": "7627db3b11ed38f4cbf11ab8faec7713:43c908124e8cc1c5a22fe67acaea2a53dfae70818d248c9986f927e2e65db88bb50a7463bb46bfcd28520915eab7ba774ca2b127321faef605e3dbc3bbd6ef43",
       "branchId": "br_vi",
-      "mfaEnabled": false
+      "mfaEnabled": false,
+      "networkRestrictionMode": "Unrestricted",
+      "allowedStaticIps": [],
+      "allowedLanCidrs": []
     },
     {
       "id": "stf_cc1",
@@ -233,7 +272,10 @@
       "mfaSecretEncrypted": "enc:v1:LJ7wn_pI8LpngxB7:1G44zYYXt6odPqwx6quloA:8EXIMMd3siKzHvGzSX7fJRiHKH6p4LIOLNBQoIw-eXViMOVTQrmYsQ",
       "failedLoginCount": 0,
       "lockedUntil": null,
-      "lastLoginAt": "2026-11-29T01:19:33.223Z"
+      "lastLoginAt": "2026-11-29T01:19:33.223Z",
+      "networkRestrictionMode": "Unrestricted",
+      "allowedStaticIps": [],
+      "allowedLanCidrs": []
     },
     {
       "id": "stf_md1",
@@ -258,7 +300,10 @@
       "passwordUpdatedAt": "2026-11-18T09:00:00+01:00",
       "failedLoginCount": 0,
       "lockedUntil": null,
-      "lastLoginAt": "2026-11-19T17:45:27.897Z"
+      "lastLoginAt": "2026-11-19T17:45:27.897Z",
+      "networkRestrictionMode": "Unrestricted",
+      "allowedStaticIps": [],
+      "allowedLanCidrs": []
     },
     {
       "id": "stf_gm1",
@@ -283,7 +328,10 @@
       "passwordUpdatedAt": "2026-11-18T09:00:00+01:00",
       "failedLoginCount": 0,
       "lockedUntil": null,
-      "lastLoginAt": "2026-11-19T17:45:27.980Z"
+      "lastLoginAt": "2026-11-19T17:45:27.980Z",
+      "networkRestrictionMode": "Unrestricted",
+      "allowedStaticIps": [],
+      "allowedLanCidrs": []
     },
     {
       "id": "stf_abj_sup1",
@@ -300,7 +348,10 @@
       "mfaEnabled": true,
       "mfaSecretEncrypted": "enc:v1:xCN2Hj1HF6scRGOn:-HN8ZQPnnaYTJhxcnPolWw:cu1acnlyBiawfo83cMF8xr1hmUaJbTVKcybzq-gstr3RLy0nye1mqw",
       "active": true,
-      "passwordHash": "244a5644ef1a97f986dac8a29314a975:b4f258178d3f7d0e4f45c443feb1decaf591dc94b09a76e7aa75a170a32d46ea6804eb43195d3e768152a03077247133611db1875a9b13ff7801e85fc965016b"
+      "passwordHash": "244a5644ef1a97f986dac8a29314a975:b4f258178d3f7d0e4f45c443feb1decaf591dc94b09a76e7aa75a170a32d46ea6804eb43195d3e768152a03077247133611db1875a9b13ff7801e85fc965016b",
+      "networkRestrictionMode": "Unrestricted",
+      "allowedStaticIps": [],
+      "allowedLanCidrs": []
     },
     {
       "id": "stf_abj_rc1",
@@ -315,7 +366,10 @@
       "branchId": "br_abj",
       "mfaEnabled": false,
       "active": true,
-      "passwordHash": "244a5644ef1a97f986dac8a29314a975:b4f258178d3f7d0e4f45c443feb1decaf591dc94b09a76e7aa75a170a32d46ea6804eb43195d3e768152a03077247133611db1875a9b13ff7801e85fc965016b"
+      "passwordHash": "244a5644ef1a97f986dac8a29314a975:b4f258178d3f7d0e4f45c443feb1decaf591dc94b09a76e7aa75a170a32d46ea6804eb43195d3e768152a03077247133611db1875a9b13ff7801e85fc965016b",
+      "networkRestrictionMode": "Unrestricted",
+      "allowedStaticIps": [],
+      "allowedLanCidrs": []
     },
     {
       "id": "stf_abj_wt1",
@@ -330,7 +384,30 @@
       "branchId": "br_abj",
       "mfaEnabled": false,
       "active": true,
-      "passwordHash": "244a5644ef1a97f986dac8a29314a975:b4f258178d3f7d0e4f45c443feb1decaf591dc94b09a76e7aa75a170a32d46ea6804eb43195d3e768152a03077247133611db1875a9b13ff7801e85fc965016b"
+      "passwordHash": "244a5644ef1a97f986dac8a29314a975:b4f258178d3f7d0e4f45c443feb1decaf591dc94b09a76e7aa75a170a32d46ea6804eb43195d3e768152a03077247133611db1875a9b13ff7801e85fc965016b",
+      "networkRestrictionMode": "Unrestricted",
+      "allowedStaticIps": [],
+      "allowedLanCidrs": []
+    },
+    {
+      "id": "stf_sup_mnt",
+      "staffCode": "GLM-SV-08",
+      "name": "Engr. Tunde Bakare",
+      "email": "maintenance.sup@gladmannhotel.ng",
+      "role": "Supervisor",
+      "department": "Maintenance",
+      "supervisorUnit": "Maintenance & Utilities",
+      "assignedUnit": "Maintenance & Utilities",
+      "shiftAssignment": "24h Shift (07:30 - 07:30 WAT)",
+      "branchId": "br_vi",
+      "mfaEnabled": true,
+      "mfaSecretEncrypted": "enc:v1:ufk0pXCeSlTqdUAN:pXIf3KFFgSpTF3pFiLct1w:rUQ4rF79eUP16JLU9NiwfVsVe1NLtHWSCV1N30TOOT3IjKDswJG6ng",
+      "active": true,
+      "passwordHash": "1e1b82dfe567363a3a68de7d9c2a934e:b26bac40c6c70f740b7b717b273ff110b0cac1dca69bf5419c7edbfae1e472b14f8b9724820adf2c041b0b024c7ce190cfaec2c717895b9fba4f9245a66bcb0d",
+      "passwordUpdatedAt": "2026-12-22T09:00:00+01:00",
+      "networkRestrictionMode": "Unrestricted",
+      "allowedStaticIps": [],
+      "allowedLanCidrs": []
     }
   ],
   "categories": [
@@ -5535,7 +5612,10 @@
     "marketList": 2,
     "purchaseReq": 4,
     "notification": 5,
-    "roomChange": 1
+    "roomChange": 1,
+    "utilityLog": 6,
+    "repair": 4,
+    "maintenancePr": 4
   },
   "branches": [
     {
@@ -5557,7 +5637,8 @@
         "Inventory",
         "Finance",
         "Events/Hall",
-        "Other Services"
+        "Other Services",
+        "Maintenance"
       ],
       "hallCount": 2,
       "pendingExtensionRule": "Enforce 2PM Cutoff Until Approved",
@@ -5582,7 +5663,8 @@
         "Inventory",
         "Finance",
         "Events/Hall",
-        "Other Services"
+        "Other Services",
+        "Maintenance"
       ],
       "hallCount": 1,
       "pendingExtensionRule": "Hold Keycard Until Reviewed",
@@ -7436,6 +7518,58 @@
       "resourceId": "pr_3",
       "readByStaffIds": [],
       "createdAt": "2026-11-23T12:10:00+01:00"
+    },
+    {
+      "id": "ntf_mnt_1",
+      "notifRef": "NTF-2611-04",
+      "branchId": "br_vi",
+      "category": "Maintenance",
+      "title": "Maintenance Purchase MPR-2611-01 Awaiting Auditor Review",
+      "message": "Engr. Tunde Bakare requested 3,000 Liters Diesel Bulk (₦3,540,000) for standby power.",
+      "targetRoles": [
+        "Auditor"
+      ],
+      "targetDepartment": "Maintenance",
+      "targetTab": "maintenance",
+      "resourceType": "MaintenancePurchaseRequest",
+      "resourceId": "mpr_1",
+      "readByStaffIds": [],
+      "createdAt": "2026-12-23T08:30:00+01:00"
+    },
+    {
+      "id": "ntf_mnt_2",
+      "notifRef": "NTF-2611-05",
+      "branchId": "br_vi",
+      "category": "Maintenance",
+      "title": "MPR-2611-02 Cleared Auditor — Forwarded to General Manager",
+      "message": "300 kg Bulk Cooking Gas refill (₦375,000) reviewed by Auditor; awaiting GM authorization.",
+      "targetRoles": [
+        "General Manager"
+      ],
+      "targetDepartment": "Maintenance",
+      "targetTab": "maintenance",
+      "resourceType": "MaintenancePurchaseRequest",
+      "resourceId": "mpr_2",
+      "readByStaffIds": [],
+      "createdAt": "2026-12-23T09:10:00+01:00"
+    },
+    {
+      "id": "ntf_mnt_3",
+      "notifRef": "NTF-2611-06",
+      "branchId": "br_vi",
+      "category": "Maintenance",
+      "title": "MPR-2611-03 Approved by GM — Forwarded to Accountant",
+      "message": "Chiller Capacitor & R410A Refrigerant (₦380,000) cleared Auditor & GM; awaiting Accountant approval.",
+      "targetRoles": [
+        "Administrator",
+        "Supervisor"
+      ],
+      "targetDepartment": "Maintenance",
+      "targetTab": "maintenance",
+      "resourceType": "MaintenancePurchaseRequest",
+      "resourceId": "mpr_3",
+      "readByStaffIds": [],
+      "createdAt": "2026-12-23T09:40:00+01:00"
     }
   ],
   "roomChanges": [],
@@ -7535,6 +7669,321 @@
           "createdAt": "2026-11-16T12:00:00+01:00"
         }
       ]
+    }
+  ],
+  "utilityLogs": [
+    {
+      "id": "utl_1",
+      "logRef": "UTL-2611-01",
+      "branchId": "br_vi",
+      "category": "Electricity",
+      "entryType": "Reading",
+      "logDate": "2026-12-22",
+      "unit": "kWh",
+      "meterOrTankLabel": "EKEDC Grid + Main Sub-Meter",
+      "openingReading": 41820,
+      "closingReading": 42380,
+      "quantityDelta": 560,
+      "unitCostNgn": 215,
+      "totalCostNgn": 120400,
+      "supplierOrSource": "EKEDC Commercial Feeder B",
+      "invoiceOrMeterRef": "MTR-VI-42380",
+      "notes": "24h hospitality load across main building and chiller plant.",
+      "recordedByStaffId": "stf_sup_mnt",
+      "recordedByName": "Engr. Tunde Bakare",
+      "auditorVerified": true,
+      "auditorVerifiedByName": "Chukwudi Nnamdi",
+      "auditorVerifiedAt": "2026-12-23T07:55:00+01:00",
+      "auditorNote": "Verified against EKEDC AMR meter portal.",
+      "createdAt": "2026-12-22T23:30:00+01:00"
+    },
+    {
+      "id": "utl_2",
+      "logRef": "UTL-2611-02",
+      "branchId": "br_vi",
+      "category": "Cooking Gas",
+      "entryType": "Receipt",
+      "logDate": "2026-12-21",
+      "unit": "kg",
+      "meterOrTankLabel": "Main Kitchen Bulk LPG Skid",
+      "openingReading": 120,
+      "closingReading": 370,
+      "quantityDelta": 250,
+      "unitCostNgn": 1250,
+      "totalCostNgn": 312500,
+      "supplierOrSource": "Lagos CleanGas Energy Ltd",
+      "invoiceOrMeterRef": "LPG-WAY-8841",
+      "notes": "250kg bulk cylinder bank replenishment weighed on arrival.",
+      "recordedByStaffId": "stf_sup_mnt",
+      "recordedByName": "Engr. Tunde Bakare",
+      "auditorVerified": true,
+      "auditorVerifiedByName": "Chukwudi Nnamdi",
+      "auditorVerifiedAt": "2026-12-21T17:10:00+01:00",
+      "auditorNote": "Waybill and pressure gauge scale verified.",
+      "createdAt": "2026-12-21T15:40:00+01:00"
+    },
+    {
+      "id": "utl_3",
+      "logRef": "UTL-2611-03",
+      "branchId": "br_vi",
+      "category": "Cooking Gas",
+      "entryType": "Consumption",
+      "logDate": "2026-12-22",
+      "unit": "kg",
+      "meterOrTankLabel": "Main Kitchen Bulk LPG Skid",
+      "openingReading": 370,
+      "closingReading": 318,
+      "quantityDelta": 52,
+      "unitCostNgn": 1250,
+      "totalCostNgn": 65000,
+      "supplierOrSource": "Main Kitchen & Banquet Burners",
+      "invoiceOrMeterRef": "GAS-LOG-091",
+      "notes": "Includes banquet prep for upcoming corporate summit.",
+      "recordedByStaffId": "stf_sup_mnt",
+      "recordedByName": "Engr. Tunde Bakare",
+      "auditorVerified": false,
+      "createdAt": "2026-12-22T22:15:00+01:00"
+    },
+    {
+      "id": "utl_4",
+      "logRef": "UTL-2611-04",
+      "branchId": "br_vi",
+      "category": "Generator Fuel",
+      "entryType": "Receipt",
+      "logDate": "2026-12-22",
+      "unit": "Liters",
+      "meterOrTankLabel": "500kVA Perkins Tank A",
+      "openingReading": 950,
+      "closingReading": 2950,
+      "quantityDelta": 2000,
+      "unitCostNgn": 1180,
+      "totalCostNgn": 2360000,
+      "supplierOrSource": "Ardova Commercial Diesel Supply",
+      "invoiceOrMeterRef": "AGO-DLV-3319",
+      "notes": "2,000L diesel offloaded; dipstick calibrated pre and post discharge.",
+      "recordedByStaffId": "stf_sup_mnt",
+      "recordedByName": "Engr. Tunde Bakare",
+      "auditorVerified": true,
+      "auditorVerifiedByName": "Chukwudi Nnamdi",
+      "auditorVerifiedAt": "2026-12-22T16:45:00+01:00",
+      "auditorNote": "Dipstick delta confirmed +2,000L matching invoice AGO-DLV-3319.",
+      "createdAt": "2026-12-22T15:20:00+01:00"
+    },
+    {
+      "id": "utl_5",
+      "logRef": "UTL-2611-05",
+      "branchId": "br_vi",
+      "category": "Generator Fuel",
+      "entryType": "Consumption",
+      "logDate": "2026-12-23",
+      "unit": "Liters",
+      "meterOrTankLabel": "500kVA Perkins Tank A",
+      "openingReading": 2950,
+      "closingReading": 2770,
+      "quantityDelta": 180,
+      "runtimeHours": 9.5,
+      "unitCostNgn": 1180,
+      "totalCostNgn": 212400,
+      "supplierOrSource": "Night Grid Outage Standby Run",
+      "invoiceOrMeterRef": "GEN-HR-4129",
+      "notes": "9.5 hours continuous runtime at 18.9 L/hr average load.",
+      "recordedByStaffId": "stf_sup_mnt",
+      "recordedByName": "Engr. Tunde Bakare",
+      "auditorVerified": false,
+      "createdAt": "2026-12-23T07:45:00+01:00"
+    }
+  ],
+  "maintenanceRepairs": [
+    {
+      "id": "rep_1",
+      "repairRef": "REP-2611-01",
+      "branchId": "br_vi",
+      "assetOrLocation": "Presidential Wing Chiller AHU-2",
+      "category": "HVAC & Cooling",
+      "priority": "High",
+      "issueDescription": "Compressor suction pressure drop triggering intermittent warm airflow on 3rd floor.",
+      "actionTaken": "Flushed condenser coils, replaced contactor relay, and rebalanced refrigerant loop.",
+      "technicianName": "Engr. Tunde Bakare & Musa HVAC",
+      "partsCostNgn": 48000,
+      "laborCostNgn": 25000,
+      "totalCostNgn": 73000,
+      "status": "Completed",
+      "reportedByStaffId": "stf_sup_mnt",
+      "reportedByName": "Engr. Tunde Bakare",
+      "createdAt": "2026-12-22T10:15:00+01:00",
+      "completedAt": "2026-12-22T15:30:00+01:00"
+    },
+    {
+      "id": "rep_2",
+      "repairRef": "REP-2611-02",
+      "branchId": "br_vi",
+      "assetOrLocation": "500kVA Perkins Main Generator",
+      "category": "Generator & Power",
+      "priority": "Medium",
+      "issueDescription": "Scheduled 250-hour preventive maintenance and AVR voltage trim.",
+      "actionTaken": "Replaced dual fuel filters, 15W-40 oil service, and stabilized output at 415V 50Hz.",
+      "technicianName": "PowerTech Service Engineers",
+      "partsCostNgn": 85000,
+      "laborCostNgn": 35000,
+      "totalCostNgn": 120000,
+      "status": "Verified by Audit",
+      "reportedByStaffId": "stf_sup_mnt",
+      "reportedByName": "Engr. Tunde Bakare",
+      "auditorVerifiedByName": "Chukwudi Nnamdi",
+      "auditorVerifiedAt": "2026-12-21T18:20:00+01:00",
+      "auditorComment": "Old oil filter cartridges inspected; test load log confirmed.",
+      "createdAt": "2026-12-21T09:30:00+01:00",
+      "completedAt": "2026-12-21T14:40:00+01:00"
+    },
+    {
+      "id": "rep_3",
+      "repairRef": "REP-2611-03",
+      "branchId": "br_vi",
+      "assetOrLocation": "Room 204 Bathroom Mixer",
+      "category": "Plumbing",
+      "priority": "Medium",
+      "issueDescription": "Slow hot water thermostatic response reported during housekeeping inspection.",
+      "actionTaken": "Descaling thermostatic cartridge; replacement check valve ordered.",
+      "technicianName": "Segun Plumbing Team",
+      "partsCostNgn": 18500,
+      "laborCostNgn": 8000,
+      "totalCostNgn": 26500,
+      "status": "In Progress",
+      "reportedByStaffId": "stf_sup_mnt",
+      "reportedByName": "Engr. Tunde Bakare",
+      "createdAt": "2026-12-23T08:10:00+01:00",
+      "completedAt": null
+    }
+  ],
+  "maintenancePurchaseRequests": [
+    {
+      "id": "mpr_1",
+      "mprRef": "MPR-2611-01",
+      "branchId": "br_vi",
+      "category": "Generator Fuel",
+      "itemName": "Automotive Gas Oil (Diesel Bulk)",
+      "unit": "Liters",
+      "quantity": 3000,
+      "estimatedUnitCostNgn": 1180,
+      "estimatedTotalNgn": 3540000,
+      "vendorName": "Ardova Commercial Diesel Supply",
+      "urgency": "Urgent",
+      "reason": "Maintain minimum 5,000L standby reserve ahead of upcoming FinBridge Gala & weekend high occupancy.",
+      "dateNeeded": "2026-12-24",
+      "requestedByStaffId": "stf_sup_mnt",
+      "requestedByName": "Engr. Tunde Bakare",
+      "status": "Pending",
+      "currentStage": "Auditor",
+      "auditTrail": [
+        {
+          "id": "mpra_1",
+          "stage": "Auditor",
+          "action": "Submitted",
+          "actorStaffId": "stf_sup_mnt",
+          "actorName": "Engr. Tunde Bakare",
+          "actorRole": "Supervisor (Maintenance & Utilities)",
+          "comment": "Submitted to Auditor for tank level verification and procurement review.",
+          "createdAt": "2026-12-23T08:30:00+01:00"
+        }
+      ],
+      "createdAt": "2026-12-23T08:30:00+01:00",
+      "updatedAt": "2026-12-23T08:30:00+01:00"
+    },
+    {
+      "id": "mpr_2",
+      "mprRef": "MPR-2611-02",
+      "branchId": "br_vi",
+      "category": "Cooking Gas",
+      "itemName": "Bulk LPG Cooking Gas Refill",
+      "unit": "kg",
+      "quantity": 300,
+      "estimatedUnitCostNgn": 1250,
+      "estimatedTotalNgn": 375000,
+      "vendorName": "Lagos CleanGas Energy Ltd",
+      "urgency": "Normal",
+      "reason": "Replenish kitchen LPG skid for banquet & daily restaurant service.",
+      "dateNeeded": "2026-12-24",
+      "requestedByStaffId": "stf_sup_mnt",
+      "requestedByName": "Engr. Tunde Bakare",
+      "status": "Partially Approved",
+      "currentStage": "General Manager",
+      "auditTrail": [
+        {
+          "id": "mpra_2",
+          "stage": "Auditor",
+          "action": "Submitted",
+          "actorStaffId": "stf_sup_mnt",
+          "actorName": "Engr. Tunde Bakare",
+          "actorRole": "Supervisor (Maintenance & Utilities)",
+          "comment": "LPG tank currently at 318kg; scheduled top-up requested.",
+          "createdAt": "2026-12-23T08:05:00+01:00"
+        },
+        {
+          "id": "mpra_3",
+          "stage": "Auditor",
+          "action": "Approved",
+          "actorStaffId": "stf_aud1",
+          "actorName": "Chukwudi Nnamdi",
+          "actorRole": "Auditor",
+          "comment": "LPG consumption rate (52kg/day) and supplier unit rate verified. Forwarded to GM.",
+          "createdAt": "2026-12-23T09:10:00+01:00"
+        }
+      ],
+      "createdAt": "2026-12-23T08:05:00+01:00",
+      "updatedAt": "2026-12-23T09:10:00+01:00"
+    },
+    {
+      "id": "mpr_3",
+      "mprRef": "MPR-2611-03",
+      "branchId": "br_vi",
+      "category": "Spare Parts & Tools",
+      "itemName": "Chiller Capacitor Bank & R410A Refrigerant",
+      "unit": "sets",
+      "quantity": 4,
+      "estimatedUnitCostNgn": 95000,
+      "estimatedTotalNgn": 380000,
+      "vendorName": "CoolAir Engineering Spares",
+      "urgency": "Urgent",
+      "reason": "Preventive replacement spares for AHU-1 and AHU-2 backup loops.",
+      "dateNeeded": "2026-12-23",
+      "requestedByStaffId": "stf_sup_mnt",
+      "requestedByName": "Engr. Tunde Bakare",
+      "status": "Partially Approved",
+      "currentStage": "Accountant",
+      "auditTrail": [
+        {
+          "id": "mpra_4",
+          "stage": "Auditor",
+          "action": "Submitted",
+          "actorStaffId": "stf_sup_mnt",
+          "actorName": "Engr. Tunde Bakare",
+          "actorRole": "Supervisor (Maintenance & Utilities)",
+          "comment": "Critical HVAC spares needed to prevent wing downtime.",
+          "createdAt": "2026-12-22T14:00:00+01:00"
+        },
+        {
+          "id": "mpra_5",
+          "stage": "Auditor",
+          "action": "Approved",
+          "actorStaffId": "stf_aud1",
+          "actorName": "Chukwudi Nnamdi",
+          "actorRole": "Auditor",
+          "comment": "Spares count and unit price validated against historical invoices.",
+          "createdAt": "2026-12-22T17:30:00+01:00"
+        },
+        {
+          "id": "mpra_6",
+          "stage": "General Manager",
+          "action": "Approved",
+          "actorStaffId": "stf_gm1",
+          "actorName": "Amina Mohammed",
+          "actorRole": "General Manager",
+          "comment": "Operational approval granted. Forwarded to Accountant for payment release.",
+          "createdAt": "2026-12-23T09:40:00+01:00"
+        }
+      ],
+      "createdAt": "2026-12-22T14:00:00+01:00",
+      "updatedAt": "2026-12-23T09:40:00+01:00"
     }
   ]
 }

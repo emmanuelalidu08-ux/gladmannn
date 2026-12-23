@@ -994,6 +994,16 @@ export function getManagementSnapshot(viewer?: StaffUser): ManagementStateSnapsh
     utilityLogs: inBranch(db.utilityLogs || []),
     maintenanceRepairs: inBranch(db.maintenanceRepairs || []),
     maintenancePurchaseRequests: inBranch(db.maintenancePurchaseRequests || []),
+    departmentAttachments:
+      !viewer ||
+      viewer.role === 'Super Administrator' ||
+      viewer.role === 'Managing Director' ||
+      viewer.role === 'General Manager' ||
+      viewer.role === 'Auditor' ||
+      viewer.role === 'Administrator' ||
+      (viewer.role === 'Supervisor' && viewer.supervisorUnit === 'Finance & Accounts')
+        ? inBranch(db.departmentAttachments || [])
+        : [],
     ledgerTransactions: inBranch(db.ledgerTransactions),
     expenses: inBranch(db.expenses),
     approvals: inBranch(db.approvals),
@@ -1054,6 +1064,7 @@ export function getManagementSnapshot(viewer?: StaffUser): ManagementStateSnapsh
       utilityLogs: [],
       maintenanceRepairs: [],
       maintenancePurchaseRequests: [],
+      departmentAttachments: [],
       recipeCostings: [],
       rfidCards: [],
       rfidAccessLogs: [],
@@ -1140,6 +1151,7 @@ export function getManagementSnapshot(viewer?: StaffUser): ManagementStateSnapsh
       isMaintenanceSup || isFinanceSup ? branchFiltered.maintenanceRepairs : [],
     maintenancePurchaseRequests:
       isMaintenanceSup || isFinanceSup ? branchFiltered.maintenancePurchaseRequests : [],
+    departmentAttachments: isFinanceSup ? branchFiltered.departmentAttachments : [],
     ledgerTransactions: isFinanceSup
       ? branchFiltered.ledgerTransactions
       : branchFiltered.ledgerTransactions.filter((tx) => hasDept(tx.department)),

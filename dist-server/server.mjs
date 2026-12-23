@@ -6511,6 +6511,7 @@ function getManagementSnapshot(viewer) {
     utilityLogs: inBranch(db.utilityLogs || []),
     maintenanceRepairs: inBranch(db.maintenanceRepairs || []),
     maintenancePurchaseRequests: inBranch(db.maintenancePurchaseRequests || []),
+    departmentAttachments: !viewer || viewer.role === "Super Administrator" || viewer.role === "Managing Director" || viewer.role === "General Manager" || viewer.role === "Auditor" || viewer.role === "Administrator" || viewer.role === "Supervisor" && viewer.supervisorUnit === "Finance & Accounts" ? inBranch(db.departmentAttachments || []) : [],
     ledgerTransactions: inBranch(db.ledgerTransactions),
     expenses: inBranch(db.expenses),
     approvals: inBranch(db.approvals),
@@ -6556,6 +6557,7 @@ function getManagementSnapshot(viewer) {
       utilityLogs: [],
       maintenanceRepairs: [],
       maintenancePurchaseRequests: [],
+      departmentAttachments: [],
       recipeCostings: [],
       rfidCards: [],
       rfidAccessLogs: [],
@@ -6609,6 +6611,7 @@ function getManagementSnapshot(viewer) {
     utilityLogs: isMaintenanceSup || isFinanceSup ? branchFiltered.utilityLogs : [],
     maintenanceRepairs: isMaintenanceSup || isFinanceSup ? branchFiltered.maintenanceRepairs : [],
     maintenancePurchaseRequests: isMaintenanceSup || isFinanceSup ? branchFiltered.maintenancePurchaseRequests : [],
+    departmentAttachments: isFinanceSup ? branchFiltered.departmentAttachments : [],
     ledgerTransactions: isFinanceSup ? branchFiltered.ledgerTransactions : branchFiltered.ledgerTransactions.filter((tx) => hasDept(tx.department)),
     expenses: isFinanceSup ? branchFiltered.expenses : branchFiltered.expenses.filter((exp) => hasDept(exp.department)),
     approvals: isFinanceSup ? branchFiltered.approvals : branchFiltered.approvals.filter((apr) => hasDept(apr.department)),
@@ -9448,6 +9451,11 @@ function registerExtendedRoutes(router, requireStaff) {
           const nowIso = (/* @__PURE__ */ new Date()).toISOString();
           const logRef = `UTL-2611-${String(seq).padStart(2, "0")}`;
           const branchId = req.staffUser.branchId || "br_vi";
+          const parsedAttachments = sanitizeImageAttachmentsInput(
+            req.body?.attachments,
+            req.staffUser,
+            4
+          );
           const created = {
             id: `utl_${Date.now()}_${seq}`,
             logRef,
@@ -9466,6 +9474,7 @@ function registerExtendedRoutes(router, requireStaff) {
             supplierOrSource: sanitizePlainText(supplierOrSource || "", 120),
             invoiceOrMeterRef: sanitizePlainText(invoiceOrMeterRef || "", 80),
             notes: sanitizePlainText(notes || "", 280),
+            attachments: parsedAttachments,
             recordedByStaffId: req.staffUser.id,
             recordedByName: req.staffUser.name,
             auditorVerified: false,
@@ -9586,6 +9595,11 @@ function registerExtendedRoutes(router, requireStaff) {
             "Awaiting Parts",
             "Completed"
           ].includes(status) ? status : "In Progress";
+          const parsedAttachments = sanitizeImageAttachmentsInput(
+            req.body?.attachments,
+            req.staffUser,
+            6
+          );
           const created = {
             id: `rep_${Date.now()}_${seq}`,
             repairRef: `REP-2611-${String(seq).padStart(2, "0")}`,
@@ -9608,6 +9622,7 @@ function registerExtendedRoutes(router, requireStaff) {
             laborCostNgn: labor,
             totalCostNgn: parts + labor,
             status: validStatus,
+            attachments: parsedAttachments,
             reportedByStaffId: req.staffUser.id,
             reportedByName: req.staffUser.name,
             createdAt: nowIso,
@@ -9689,6 +9704,32 @@ function registerExtendedRoutes(router, requireStaff) {
             target.laborCostNgn = Math.max(0, Math.round(Number(laborCostNgn || 0)));
           }
           target.totalCostNgn = target.partsCostNgn + target.laborCostNgn;
+          const hasAddAtt = Array.isArray(req.body?.addAttachments) && req.body.addAttachments.length > 0;
+          const removeAttId = typeof req.body?.removeAttachmentId === "string" ? req.body.removeAttachmentId.trim() : "";
+          let attachmentSummary = "";
+          if (hasAddAtt || removeAttId) {
+            if (target.status === "Verified by Audit" && req.staffUser.role !== "Auditor" && req.staffUser.role !== "Super Administrator") {
+              throw new Error("Cannot modify image attachments after Audit verification.");
+            }
+            const existing = Array.isArray(target.attachments) ? [...target.attachments] : [];
+            if (removeAttId) {
+              const next = existing.filter((a) => a.id !== removeAttId);
+              if (next.length !== existing.length) {
+                target.attachments = next;
+                attachmentSummary += " Removed 1 photo.";
+              }
+            }
+            if (hasAddAtt) {
+              const currentCount = (target.attachments || []).length;
+              const remaining = Math.max(0, 8 - currentCount);
+              if (remaining <= 0) {
+                throw new Error("Maximum of 8 photo attachments per repair work order reached.");
+              }
+              const added = sanitizeImageAttachmentsInput(req.body.addAttachments, req.staffUser, remaining);
+              target.attachments = [...target.attachments || [], ...added];
+              attachmentSummary += ` Added ${added.length} photo(s).`;
+            }
+          }
           recordSecurityAudit(db, {
             actorStaffId: req.staffUser.id,
             actorName: req.staffUser.name,
@@ -9697,7 +9738,7 @@ function registerExtendedRoutes(router, requireStaff) {
             action: `Repair Work Order ${target.status}`,
             resourceType: "MaintenanceRepairRecord",
             resourceId: target.repairRef,
-            summary: `Updated ${target.repairRef} (${target.assetOrLocation}) to ${target.status}. Total cost \u20A6${target.totalCostNgn.toLocaleString("en-NG")}.`,
+            summary: `Updated ${target.repairRef} (${target.assetOrLocation}) to ${target.status}. Total cost \u20A6${target.totalCostNgn.toLocaleString("en-NG")}.${attachmentSummary}`,
             ipAddress: req.ip
           });
           return target;
@@ -9982,6 +10023,364 @@ function registerExtendedRoutes(router, requireStaff) {
         res.json({ request });
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : "Unable to review maintenance purchase request." });
+      }
+    }
+  );
+  const ALLOWED_IMAGE_DATA_URL_RE = /^data:image\/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+  const MAX_IMAGE_DATA_URL_CHARS = 45e4;
+  function canViewAllDepartmentAttachments(user) {
+    if (user.role === "Super Administrator" || user.role === "Managing Director" || user.role === "General Manager" || user.role === "Auditor" || user.role === "Administrator") {
+      return true;
+    }
+    if (user.role === "Supervisor" && user.supervisorUnit === "Finance & Accounts") {
+      return true;
+    }
+    return false;
+  }
+  function sanitizeSingleFileName(raw) {
+    const cleaned = String(raw || "attachment.jpg").replace(/[/\\:*?"<>|\u0000-\u001F]/g, "_").trim().slice(0, 120);
+    return cleaned || "attachment.jpg";
+  }
+  function sanitizeImageAttachmentsInput(raw, actor, maxCount = 6) {
+    if (raw === void 0 || raw === null) return [];
+    if (!Array.isArray(raw)) {
+      throw new Error("Attachments payload must be an array of images.");
+    }
+    if (raw.length > maxCount) {
+      throw new Error(`A maximum of ${maxCount} image attachment(s) is allowed in this request.`);
+    }
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const out = [];
+    raw.forEach((item, idx) => {
+      if (!item || typeof item !== "object") {
+        throw new Error("Invalid image attachment entry.");
+      }
+      const dataUrl = String(item.dataUrl || "");
+      if (!ALLOWED_IMAGE_DATA_URL_RE.test(dataUrl)) {
+        throw new Error("Only JPEG, PNG, WebP, or GIF image uploads are permitted. SVG and non-image files are blocked.");
+      }
+      if (dataUrl.length > MAX_IMAGE_DATA_URL_CHARS) {
+        throw new Error("One or more images exceed the maximum allowed size (~330 KB encoded). Please compress the image and try again.");
+      }
+      const mimeMatch = /^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,/.exec(dataUrl);
+      const mimeType = mimeMatch ? mimeMatch[1] === "image/jpg" ? "image/jpeg" : mimeMatch[1] : "image/jpeg";
+      out.push({
+        id: `att_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 7)}`,
+        fileName: sanitizeSingleFileName(item.fileName),
+        mimeType,
+        dataUrl,
+        caption: sanitizePlainText(item.caption || "", 200) || void 0,
+        uploadedByStaffId: actor.id,
+        uploadedByName: actor.name,
+        uploadedByRole: actor.role,
+        uploadedAt: nowIso
+      });
+    });
+    return out;
+  }
+  router.get(
+    "/staff/attachments",
+    requireStaff([
+      "Super Administrator",
+      "Managing Director",
+      "General Manager",
+      "Auditor",
+      "Administrator",
+      "Supervisor"
+    ]),
+    (req, res) => {
+      const user = req.staffUser;
+      if (!canViewAllDepartmentAttachments(user)) {
+        res.status(403).json({
+          error: "Only Auditor, Finance, General Manager, Managing Director, and Super Administrator may view cross-department image attachments."
+        });
+        return;
+      }
+      try {
+        const db = getDbSnapshot();
+        const allowedBranches = getAllowedBranchIdsForUser(db, user);
+        const branchOk = (branchId) => !allowedBranches || allowedBranches.has(branchId || "br_vi");
+        const departmentFilter = String(req.query.department || "").trim();
+        const sourceTypeFilter = String(req.query.sourceType || "").trim();
+        const branchFilter = String(req.query.branchId || "").trim();
+        const dateFromRaw = String(req.query.dateFrom || "").trim();
+        const dateToRaw = String(req.query.dateTo || "").trim();
+        const qFilter = String(req.query.q || "").trim().toLowerCase();
+        const fromMs = dateFromRaw ? (/* @__PURE__ */ new Date(`${dateFromRaw}T00:00:00+01:00`)).getTime() : NaN;
+        const toMs = dateToRaw ? (/* @__PURE__ */ new Date(`${dateToRaw}T23:59:59.999+01:00`)).getTime() : NaN;
+        const items = [];
+        for (const rep of db.maintenanceRepairs || []) {
+          if (!branchOk(rep.branchId)) continue;
+          for (const att of rep.attachments || []) {
+            if (!ALLOWED_IMAGE_DATA_URL_RE.test(att.dataUrl)) continue;
+            items.push({
+              id: att.id,
+              sourceType: "Repair",
+              sourceId: rep.id,
+              sourceRef: rep.repairRef,
+              department: "Maintenance",
+              branchId: rep.branchId || "br_vi",
+              title: `${rep.assetOrLocation} (${rep.category})`,
+              caption: att.caption || rep.issueDescription,
+              fileName: att.fileName,
+              mimeType: att.mimeType,
+              dataUrl: att.dataUrl,
+              uploadedByName: att.uploadedByName || rep.reportedByName,
+              uploadedByRole: att.uploadedByRole,
+              uploadedAt: att.uploadedAt || rep.createdAt,
+              status: rep.status
+            });
+          }
+        }
+        for (const utl of db.utilityLogs || []) {
+          if (!branchOk(utl.branchId)) continue;
+          for (const att of utl.attachments || []) {
+            if (!ALLOWED_IMAGE_DATA_URL_RE.test(att.dataUrl)) continue;
+            items.push({
+              id: att.id,
+              sourceType: "Utility Log",
+              sourceId: utl.id,
+              sourceRef: utl.logRef,
+              department: "Maintenance",
+              branchId: utl.branchId || "br_vi",
+              title: `${utl.category} ${utl.entryType} \u2014 ${utl.meterOrTankLabel}`,
+              caption: att.caption || utl.notes || `${utl.quantityDelta} ${utl.unit}`,
+              fileName: att.fileName,
+              mimeType: att.mimeType,
+              dataUrl: att.dataUrl,
+              uploadedByName: att.uploadedByName || utl.recordedByName,
+              uploadedByRole: att.uploadedByRole,
+              uploadedAt: att.uploadedAt || utl.createdAt,
+              status: utl.auditorVerified ? "Verified by Audit" : "Pending Audit"
+            });
+          }
+        }
+        for (const dmg of db.damagedStockReports || []) {
+          if (!branchOk(dmg.branchId)) continue;
+          if (!dmg.evidenceDataUrl || !ALLOWED_IMAGE_DATA_URL_RE.test(dmg.evidenceDataUrl)) continue;
+          const mimeMatch = /^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,/.exec(dmg.evidenceDataUrl);
+          const dmgDept = dmg.department || "Inventory";
+          items.push({
+            id: `dmg_ev_${dmg.id}`,
+            sourceType: "Damaged Stock",
+            sourceId: dmg.id,
+            sourceRef: dmg.reportRef,
+            department: dmgDept,
+            branchId: dmg.branchId || "br_vi",
+            title: `${dmg.itemName} (${dmg.category})`,
+            caption: dmg.reason || `Qty ${dmg.quantity} ${dmg.unit} \xB7 ${dmg.location}`,
+            fileName: sanitizeSingleFileName(dmg.evidenceName || `${dmg.reportRef}.jpg`),
+            mimeType: mimeMatch ? mimeMatch[1] === "image/jpg" ? "image/jpeg" : mimeMatch[1] : "image/jpeg",
+            dataUrl: dmg.evidenceDataUrl,
+            uploadedByName: dmg.reportedByName,
+            uploadedByRole: dmg.location,
+            uploadedAt: dmg.createdAt,
+            status: dmg.status
+          });
+        }
+        for (const rec of db.departmentAttachments || []) {
+          if (!branchOk(rec.branchId)) continue;
+          if (!ALLOWED_IMAGE_DATA_URL_RE.test(rec.dataUrl)) continue;
+          items.push({
+            id: rec.id,
+            sourceType: "Department Record",
+            sourceId: rec.id,
+            sourceRef: rec.sourceRef || rec.attachmentRef,
+            department: rec.department,
+            branchId: rec.branchId || "br_vi",
+            title: rec.title,
+            caption: rec.caption,
+            fileName: rec.fileName,
+            mimeType: rec.mimeType,
+            dataUrl: rec.dataUrl,
+            uploadedByName: rec.uploadedByName,
+            uploadedByRole: rec.uploadedByRole,
+            uploadedAt: rec.uploadedAt,
+            status: "Attached"
+          });
+        }
+        const filtered = items.filter((item) => {
+          if (departmentFilter && departmentFilter !== "All" && item.department !== departmentFilter) {
+            return false;
+          }
+          if (sourceTypeFilter && sourceTypeFilter !== "All" && item.sourceType !== sourceTypeFilter) {
+            return false;
+          }
+          if (branchFilter && branchFilter !== "ALL" && item.branchId !== branchFilter) {
+            return false;
+          }
+          if (!Number.isNaN(fromMs)) {
+            const ts = new Date(item.uploadedAt).getTime();
+            if (Number.isNaN(ts) || ts < fromMs) return false;
+          }
+          if (!Number.isNaN(toMs)) {
+            const ts = new Date(item.uploadedAt).getTime();
+            if (Number.isNaN(ts) || ts > toMs) return false;
+          }
+          if (qFilter) {
+            const hay = [
+              item.sourceRef,
+              item.title,
+              item.caption || "",
+              item.department,
+              item.fileName,
+              item.uploadedByName,
+              item.sourceType,
+              item.status || ""
+            ].join(" ").toLowerCase();
+            if (!hay.includes(qFilter)) return false;
+          }
+          return true;
+        }).sort((a, b) => new Date(b.uploadedAt).getTime() - new Date(a.uploadedAt).getTime());
+        const byDepartment = {};
+        const bySource = {};
+        for (const it of items) {
+          byDepartment[it.department] = (byDepartment[it.department] || 0) + 1;
+          bySource[it.sourceType] = (bySource[it.sourceType] || 0) + 1;
+        }
+        res.json({
+          attachments: filtered,
+          totalCount: filtered.length,
+          allCount: items.length,
+          summary: {
+            byDepartment,
+            bySource
+          }
+        });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : "Unable to load department image attachments."
+        });
+      }
+    }
+  );
+  router.post(
+    "/staff/attachments",
+    requireStaff([
+      "Super Administrator",
+      "Administrator",
+      "General Manager",
+      "Auditor",
+      "Supervisor",
+      "Inventory",
+      "Cost Control",
+      "Receptionist",
+      "Waiter"
+    ]),
+    async (req, res) => {
+      const user = req.staffUser;
+      const allowedDepts = [
+        "Front Desk",
+        "Accommodation",
+        "Restaurant",
+        "Bar",
+        "Laundry",
+        "Events/Hall",
+        "Housekeeping",
+        "Inventory",
+        "Maintenance",
+        "Finance"
+      ];
+      const requestedDept = String(req.body?.department || user.department || "Maintenance");
+      const department = allowedDepts.includes(requestedDept) ? requestedDept : "Maintenance";
+      const title = sanitizePlainText(req.body?.title, 140);
+      const caption = sanitizePlainText(req.body?.caption || "", 260);
+      const sourceRef = sanitizePlainText(req.body?.sourceRef || "", 60);
+      if (!title || title.length < 3) {
+        res.status(400).json({ error: "A short descriptive title is required for the attachment." });
+        return;
+      }
+      try {
+        const parsed = sanitizeImageAttachmentsInput(
+          [
+            {
+              fileName: req.body?.fileName,
+              dataUrl: req.body?.dataUrl,
+              caption
+            }
+          ],
+          user,
+          1
+        );
+        const img = parsed[0];
+        const record = await withTransaction((db) => {
+          if (!Array.isArray(db.departmentAttachments)) db.departmentAttachments = [];
+          if (typeof db.counters.attachment !== "number") {
+            db.counters.attachment = db.departmentAttachments.length + 1;
+          }
+          const seq = db.counters.attachment++;
+          const branchId = user.branchId || "br_vi";
+          const attachmentRef = `ATT-2611-${String(seq).padStart(3, "0")}`;
+          const created = {
+            id: img.id,
+            attachmentRef,
+            branchId,
+            department,
+            sourceRef: sourceRef || void 0,
+            title,
+            caption: caption || void 0,
+            fileName: img.fileName,
+            mimeType: img.mimeType,
+            dataUrl: img.dataUrl,
+            uploadedByStaffId: user.id,
+            uploadedByName: user.name,
+            uploadedByRole: user.role,
+            uploadedAt: img.uploadedAt
+          };
+          db.departmentAttachments.unshift(created);
+          recordSecurityAudit(db, {
+            actorStaffId: user.id,
+            actorName: user.name,
+            actorRole: user.role,
+            branchId,
+            action: "Department Image Attachment Uploaded",
+            resourceType: "DepartmentAttachmentRecord",
+            resourceId: attachmentRef,
+            summary: `${user.name} (${department}) uploaded "${title}" (${img.fileName}).`,
+            ipAddress: req.ip
+          });
+          return created;
+        });
+        res.status(201).json({ attachment: record });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to upload department attachment."
+        });
+      }
+    }
+  );
+  router.delete(
+    "/staff/attachments/:id",
+    requireStaff(["Super Administrator", "Administrator", "Auditor", "Supervisor", "General Manager"]),
+    async (req, res) => {
+      const user = req.staffUser;
+      try {
+        await withTransaction((db) => {
+          const list = db.departmentAttachments || [];
+          const idx = list.findIndex((a) => a.id === req.params.id);
+          if (idx === -1) throw new Error("Department attachment not found.");
+          const target = list[idx];
+          if (user.role !== "Super Administrator" && target.uploadedByStaffId !== user.id) {
+            throw new Error("Only the uploader or Super Administrator may delete this attachment.");
+          }
+          list.splice(idx, 1);
+          recordSecurityAudit(db, {
+            actorStaffId: user.id,
+            actorName: user.name,
+            actorRole: user.role,
+            branchId: target.branchId,
+            action: "Department Image Attachment Deleted",
+            resourceType: "DepartmentAttachmentRecord",
+            resourceId: target.attachmentRef,
+            summary: `${user.name} deleted attachment ${target.attachmentRef} (${target.title}).`,
+            ipAddress: req.ip
+          });
+        });
+        res.json({ ok: true });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to delete attachment."
+        });
       }
     }
   );
@@ -13720,7 +14119,7 @@ data: ${JSON.stringify(data)}
   );
   router.get(
     "/staff/rfid/logs",
-    requireStaff(["Super Administrator", "Administrator", "Auditor"]),
+    requireStaff(["Super Administrator", "Administrator", "Auditor", "Managing Director", "General Manager"]),
     (req, res) => {
       try {
         const snapshot = getManagementSnapshot(req.staffUser);
@@ -15501,7 +15900,7 @@ async function startServer() {
     }
     next();
   });
-  app.use(express2.json({ limit: "2mb" }));
+  app.use(express2.json({ limit: "5mb" }));
   app.use("/api", createApiRouter());
   if (!isProd && fs2.existsSync(path2.resolve(process.cwd(), "index.html"))) {
     const { createServer: createViteServer } = await import("vite");

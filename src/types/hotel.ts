@@ -916,6 +916,53 @@ export interface StaffNotification {
 
 export type UtilityCategory = 'Electricity' | 'Cooking Gas' | 'Generator Fuel';
 
+export interface ImageAttachment {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  dataUrl: string;
+  caption?: string;
+  uploadedByStaffId: string;
+  uploadedByName: string;
+  uploadedByRole?: string;
+  uploadedAt: string;
+}
+
+export interface DepartmentAttachmentRecord {
+  id: string;
+  attachmentRef: string;
+  branchId: string;
+  department: DepartmentName;
+  sourceRef?: string;
+  title: string;
+  caption?: string;
+  fileName: string;
+  mimeType: string;
+  dataUrl: string;
+  uploadedByStaffId: string;
+  uploadedByName: string;
+  uploadedByRole: string;
+  uploadedAt: string;
+}
+
+export interface UnifiedDepartmentAttachment {
+  id: string;
+  sourceType: 'Repair' | 'Damaged Stock' | 'Utility Log' | 'Department Record';
+  sourceId: string;
+  sourceRef: string;
+  department: DepartmentName;
+  branchId: string;
+  title: string;
+  caption?: string;
+  fileName: string;
+  mimeType: string;
+  dataUrl: string;
+  uploadedByName: string;
+  uploadedByRole?: string;
+  uploadedAt: string;
+  status?: string;
+}
+
 export interface UtilityLogEntry {
   id: string;
   logRef: string;
@@ -934,6 +981,7 @@ export interface UtilityLogEntry {
   supplierOrSource?: string;
   invoiceOrMeterRef?: string;
   notes: string;
+  attachments?: ImageAttachment[];
   recordedByStaffId: string;
   recordedByName: string;
   auditorVerified: boolean;
@@ -957,6 +1005,7 @@ export interface MaintenanceRepairRecord {
   laborCostNgn: number;
   totalCostNgn: number;
   status: 'Reported' | 'In Progress' | 'Awaiting Parts' | 'Completed' | 'Verified by Audit';
+  attachments?: ImageAttachment[];
   reportedByStaffId: string;
   reportedByName: string;
   auditorVerifiedByName?: string | null;
@@ -1463,6 +1512,7 @@ export interface ManagementStateSnapshot {
   utilityLogs: UtilityLogEntry[];
   maintenanceRepairs: MaintenanceRepairRecord[];
   maintenancePurchaseRequests: MaintenancePurchaseRequest[];
+  departmentAttachments?: DepartmentAttachmentRecord[];
   ledgerTransactions: LedgerTransaction[];
   expenses: ExpenseRecord[];
   approvals: ApprovalRequest[];

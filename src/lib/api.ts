@@ -839,6 +839,7 @@ export const api = {
     supplierOrSource?: string;
     invoiceOrMeterRef?: string;
     notes?: string;
+    attachments?: Array<{ fileName: string; dataUrl: string; caption?: string }>;
   }) =>
     request<{ entry: UtilityLogEntry }>('/api/staff/maintenance/utilities', {
       method: 'POST',
@@ -861,6 +862,7 @@ export const api = {
     partsCostNgn?: number;
     laborCostNgn?: number;
     status?: 'Reported' | 'In Progress' | 'Awaiting Parts' | 'Completed';
+    attachments?: Array<{ fileName: string; dataUrl: string; caption?: string }>;
   }) =>
     request<{ repair: MaintenanceRepairRecord }>('/api/staff/maintenance/repairs', {
       method: 'POST',
@@ -875,6 +877,8 @@ export const api = {
       partsCostNgn?: number;
       laborCostNgn?: number;
       auditorComment?: string;
+      addAttachments?: Array<{ fileName: string; dataUrl: string; caption?: string }>;
+      removeAttachmentId?: string;
     }
   ) =>
     request<{ repair: MaintenanceRepairRecord }>(`/api/staff/maintenance/repairs/${id}`, {
@@ -909,6 +913,55 @@ export const api = {
         body: JSON.stringify(payload),
       }
     ),
+
+  // Cross-Department Image Attachments Vault
+  getDepartmentAttachments: (params?: {
+    department?: string;
+    sourceType?: string;
+    branchId?: string;
+    dateFrom?: string;
+    dateTo?: string;
+    q?: string;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.department && params.department !== 'All') qs.set('department', params.department);
+    if (params?.sourceType && params.sourceType !== 'All') qs.set('sourceType', params.sourceType);
+    if (params?.branchId && params.branchId !== 'ALL') qs.set('branchId', params.branchId);
+    if (params?.dateFrom) qs.set('dateFrom', params.dateFrom);
+    if (params?.dateTo) qs.set('dateTo', params.dateTo);
+    if (params?.q?.trim()) qs.set('q', params.q.trim());
+    const query = qs.toString();
+    return request<{
+      attachments: import('../types/hotel').UnifiedDepartmentAttachment[];
+      totalCount: number;
+      allCount: number;
+      summary: {
+        byDepartment: Record<string, number>;
+        bySource: Record<string, number>;
+      };
+    }>(`/api/staff/attachments${query ? `?${query}` : ''}`);
+  },
+
+  uploadDepartmentAttachment: (payload: {
+    department: import('../types/hotel').DepartmentName;
+    title: string;
+    caption?: string;
+    sourceRef?: string;
+    fileName: string;
+    dataUrl: string;
+  }) =>
+    request<{ attachment: import('../types/hotel').DepartmentAttachmentRecord }>(
+      '/api/staff/attachments',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  deleteDepartmentAttachment: (id: string) =>
+    request<{ ok: boolean }>(`/api/staff/attachments/${id}`, {
+      method: 'DELETE',
+    }),
 };
 
 export function subscribeToHotelEvents(onSync: () => void): () => void {

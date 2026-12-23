@@ -16,6 +16,8 @@ import {
   ChevronRight,
   ClipboardCheck,
   FileSpreadsheet,
+  Image as ImageIcon,
+  KeyRound,
   Lock,
   Printer,
   ShieldAlert,
@@ -30,6 +32,8 @@ import type {
   ManagementStateSnapshot,
   StaffUser,
 } from '../../types/hotel';
+import { RfidAuditLogPanel } from './RfidAuditLogPanel';
+import { DepartmentAttachmentsView } from './DepartmentAttachmentsView';
 
 interface ExecutiveDashboardsViewProps {
   mode: 'md' | 'gm';
@@ -45,7 +49,10 @@ export const ExecutiveDashboardsView: React.FC<ExecutiveDashboardsViewProps> = (
   onRefresh,
 }) => {
   const todayShift = getLagosShiftDate();
-  const [execTab, setExecTab] = useState<'overview' | 'shift_report' | 'inventory_report'>('overview');
+  const [execTab, setExecTab] = useState<
+    'overview' | 'shift_report' | 'inventory_report' | 'rfid_daily' | 'attachments'
+  >('overview');
+  const [selectedRfidDay, setSelectedRfidDay] = useState<string>('');
   const [selectedBranchId, setSelectedBranchId] = useState<string>('ALL');
   const [timeframe, setTimeframe] = useState<'Daily' | 'Weekly' | 'Monthly'>('Weekly');
   const [expandedDept, setExpandedDept] = useState<string | null>(null);
@@ -112,6 +119,72 @@ export const ExecutiveDashboardsView: React.FC<ExecutiveDashboardsViewProps> = (
   const scopedUtilities = inScope(state.utilityLogs || []);
   const scopedRepairs = inScope(state.maintenanceRepairs || []);
   const scopedMprs = inScope(state.maintenancePurchaseRequests || []);
+  const scopedRfidCards = inScope(state.rfidCards || []);
+  const scopedRfidLogs = inScope(state.rfidAccessLogs || []);
+  const scopedDeptAttachments = inScope(state.departmentAttachments || []);
+
+  const totalAttachmentCount = useMemo(() => {
+    const repPhotos = scopedRepairs.reduce((s, r) => s + (r.attachments?.length || 0), 0);
+    const utlPhotos = scopedUtilities.reduce((s, u) => s + (u.attachments?.length || 0), 0);
+    const dmgPhotos = scopedDamagedStock.filter((d) => Boolean(d.evidenceDataUrl)).length;
+    return repPhotos + utlPhotos + dmgPhotos + scopedDeptAttachments.length;
+  }, [scopedRepairs, scopedUtilities, scopedDamagedStock, scopedDeptAttachments]);
+
+  const rfidDailySummaries = useMemo(() => {
+    const byDay = new Map<
+      string,
+      {
+        day: string;
+        total: number;
+        issued: number;
+        granted: number;
+        denied: number;
+        revokedOrLost: number;
+        autoExpired: number;
+        uniqueRooms: Set<string>;
+      }
+    >();
+
+    for (const log of scopedRfidLogs) {
+      const day = getLagosShiftDateFromIso(log.scannedAt);
+      const existing = byDay.get(day) || {
+        day,
+        total: 0,
+        issued: 0,
+        granted: 0,
+        denied: 0,
+        revokedOrLost: 0,
+        autoExpired: 0,
+        uniqueRooms: new Set<string>(),
+      };
+      existing.total += 1;
+      const ev = log.eventType || 'Door Scan';
+      if (ev === 'Keycard Issued') existing.issued += 1;
+      else if (ev === 'Keycard Revoked' || ev === 'Marked Lost') existing.revokedOrLost += 1;
+      else if (ev === 'Auto-Expired') existing.autoExpired += 1;
+      if (ev === 'Door Scan') {
+        if (log.result === 'Granted') existing.granted += 1;
+        else existing.denied += 1;
+      }
+      if (log.roomNumber) existing.uniqueRooms.add(log.roomNumber);
+      byDay.set(day, existing);
+    }
+
+    return Array.from(byDay.values()).sort((a, b) => b.day.localeCompare(a.day));
+  }, [scopedRfidLogs]);
+
+  const activeRfidCardsCount = useMemo(
+    () => scopedRfidCards.filter((c) => c.status === 'Active').length,
+    [scopedRfidCards]
+  );
+
+  const selectedDayLogs = useMemo(() => {
+    if (!selectedRfidDay) return [];
+    return scopedRfidLogs
+      .filter((log) => getLagosShiftDateFromIso(log.scannedAt) === selectedRfidDay)
+      .sort((a, b) => new Date(b.scannedAt).getTime() - new Date(a.scannedAt).getTime());
+  }, [scopedRfidLogs, selectedRfidDay]);
+
   const scopedReviews = useMemo(() => {
     const all = state.executiveReviews || [];
     if (effectiveBranchId === 'ALL') {
@@ -823,8 +896,295 @@ export const ExecutiveDashboardsView: React.FC<ExecutiveDashboardsViewProps> = (
           >
             Inventory Summary Report ({scopedInventory.length})
           </button>
+          <button
+            type="button"
+            onClick={() => setExecTab('rfid_daily')}
+            className={`pb-1.5 border-b-2 font-semibold transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
+              execTab === 'rfid_daily'
+                ? 'border-[#0B192C] text-[#0B192C]'
+                : 'border-transparent text-slate-500 hover:text-[#0B192C]'
+            }`}
+          >
+            <KeyRound className="w-3.5 h-3.5 text-[#A8802B]" />
+            RFID Daily Log ({scopedRfidLogs.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setExecTab('attachments')}
+            className={`pb-1.5 border-b-2 font-semibold transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
+              execTab === 'attachments'
+                ? 'border-[#0B192C] text-[#0B192C]'
+                : 'border-transparent text-slate-500 hover:text-[#0B192C]'
+            }`}
+          >
+            <ImageIcon className="w-3.5 h-3.5 text-[#A8802B]" />
+            Image Attachments ({totalAttachmentCount})
+          </button>
         </div>
       </div>
+
+      {execTab === 'rfid_daily' && (
+        <div className="space-y-6">
+          {/* Executive RFID Daily Summary Header */}
+          <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <KeyRound className="w-4 h-4 text-[#A8802B]" />
+                  <h3 className="text-sm font-semibold text-[#0B192C]">
+                    RFID Keycard Daily Log Tracking ({mode === 'md' ? 'MD View-Only Oversight' : 'GM Oversight'})
+                  </h3>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Daily grouped keycard activity (WAT 07:30 AM – 07:30 AM operational day) across active branches, plus live filterable access log stream below.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() =>
+                    printDocument({
+                      format: 'invoice',
+                      title: `${mode === 'md' ? 'Managing Director' : 'General Manager'} RFID Keycard Daily Summary`,
+                      docRef: `RFID-DAILY-${todayShift}`,
+                      subtitle: `Active Branch Scope: ${effectiveBranchId === 'ALL' ? 'Consolidated Active Branches' : effectiveBranchId}`,
+                      issuedBy: `${user.name} (${user.role})`,
+                      meta: [
+                        { label: 'Total Events', value: String(scopedRfidLogs.length) },
+                        { label: 'Active Cards', value: String(activeRfidCardsCount) },
+                        { label: 'Days Tracked', value: String(rfidDailySummaries.length) },
+                      ],
+                      columns: [
+                        { header: 'Day (WAT)' },
+                        { header: 'Total Events', align: 'right' },
+                        { header: 'Issued', align: 'right' },
+                        { header: 'Door Granted', align: 'right' },
+                        { header: 'Door Denied', align: 'right' },
+                        { header: 'Revoked/Lost', align: 'right' },
+                        { header: 'Auto-Expired', align: 'right' },
+                        { header: 'Rooms', align: 'right' },
+                      ],
+                      rows: rfidDailySummaries.map((d) => [
+                        d.day,
+                        d.total,
+                        d.issued,
+                        d.granted,
+                        d.denied,
+                        d.revokedOrLost,
+                        d.autoExpired,
+                        d.uniqueRooms.size,
+                      ]),
+                    })
+                  }
+                  className="h-9 px-3 border border-slate-300 bg-white hover:bg-slate-50 rounded font-semibold text-[#0B192C] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Print Daily Summary
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportToExcel(
+                      `gladmann-rfid-daily-summary-${todayShift}`,
+                      'RFID Daily Log',
+                      [
+                        { header: 'Operational Day (WAT)', value: (d) => d.day },
+                        { header: 'Total Events', value: (d) => d.total },
+                        { header: 'Keycards Issued', value: (d) => d.issued },
+                        { header: 'Door Scans Granted', value: (d) => d.granted },
+                        { header: 'Door Scans Denied', value: (d) => d.denied },
+                        { header: 'Revoked / Lost', value: (d) => d.revokedOrLost },
+                        { header: 'Auto-Expired', value: (d) => d.autoExpired },
+                        { header: 'Unique Rooms Accessed', value: (d) => d.uniqueRooms.size },
+                      ],
+                      rfidDailySummaries
+                    )
+                  }
+                  className="h-9 px-3 bg-[#0B192C] hover:bg-[#132844] text-white rounded font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-[#D6B265]" />
+                  Export Excel
+                </button>
+              </div>
+            </div>
+
+            {/* KPI Strip */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 text-xs">
+              <div className="border border-slate-200 rounded p-3 bg-[#F8F9FA]">
+                <p className="text-[11px] text-slate-500">Total Logged Events</p>
+                <p className="text-lg font-bold font-mono tabular-nums text-[#0B192C] mt-0.5">
+                  {scopedRfidLogs.length}
+                </p>
+              </div>
+              <div className="border border-slate-200 rounded p-3 bg-[#F8F9FA]">
+                <p className="text-[11px] text-slate-500">Active Keycards Now</p>
+                <p className="text-lg font-bold font-mono tabular-nums text-emerald-700 mt-0.5">
+                  {activeRfidCardsCount}
+                </p>
+              </div>
+              <div className="border border-slate-200 rounded p-3 bg-[#F8F9FA]">
+                <p className="text-[11px] text-slate-500">Granted Door Scans</p>
+                <p className="text-lg font-bold font-mono tabular-nums text-[#0B192C] mt-0.5">
+                  {scopedRfidLogs.filter((l) => (l.eventType || 'Door Scan') === 'Door Scan' && l.result === 'Granted').length}
+                </p>
+              </div>
+              <div className="border border-slate-200 rounded p-3 bg-[#F8F9FA]">
+                <p className="text-[11px] text-slate-500">Denied Door Scans</p>
+                <p className="text-lg font-bold font-mono tabular-nums text-rose-700 mt-0.5">
+                  {scopedRfidLogs.filter((l) => (l.eventType || 'Door Scan') === 'Door Scan' && l.result !== 'Granted').length}
+                </p>
+              </div>
+              <div className="border border-slate-200 rounded p-3 bg-[#F8F9FA]">
+                <p className="text-[11px] text-slate-500">Revoked / Lost / Expired</p>
+                <p className="text-lg font-bold font-mono tabular-nums text-amber-700 mt-0.5">
+                  {scopedRfidLogs.filter((l) => ['Keycard Revoked', 'Marked Lost', 'Auto-Expired'].includes(l.eventType || '')).length}
+                </p>
+              </div>
+            </div>
+
+            {/* Daily Breakdown Table */}
+            <div className="overflow-x-auto border border-slate-200 rounded">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-left text-slate-500">
+                    <th className="py-2.5 px-3 font-semibold">Operational Day (WAT)</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Total Events</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Issued</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Door Granted</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Door Denied</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Revoked / Lost</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Auto-Expired</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Rooms</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {rfidDailySummaries.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="py-6 text-center text-slate-400">
+                        No RFID keycard activity logged yet for the active branch scope.
+                      </td>
+                    </tr>
+                  ) : (
+                    rfidDailySummaries.map((d) => {
+                      const isSelected = selectedRfidDay === d.day;
+                      return (
+                        <tr
+                          key={d.day}
+                          onClick={() => setSelectedRfidDay(isSelected ? '' : d.day)}
+                          className={`cursor-pointer transition-colors ${
+                            isSelected ? 'bg-[#C59B43]/10' : 'hover:bg-slate-50'
+                          }`}
+                        >
+                          <td className="py-2.5 px-3 font-mono font-semibold text-[#0B192C]">
+                            {d.day}
+                            {d.day === todayShift && (
+                              <span className="ml-2 text-[10px] font-sans font-semibold text-[#A8802B]">
+                                Today
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-[#0B192C]">
+                            {d.total}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-sky-700">
+                            {d.issued}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-700">
+                            {d.granted}
+                          </td>
+                          <td
+                            className={`py-2.5 px-3 text-right font-mono tabular-nums font-semibold ${
+                              d.denied > 0 ? 'text-rose-700' : 'text-slate-400'
+                            }`}
+                          >
+                            {d.denied}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-amber-700">
+                            {d.revokedOrLost}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
+                            {d.autoExpired}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
+                            {d.uniqueRooms.size}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {selectedRfidDay && (
+              <div className="border border-[#C59B43]/40 bg-[#F8F9FA] rounded p-4 space-y-2.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-semibold text-[#0B192C]">
+                    Events on <span className="font-mono">{selectedRfidDay}</span> ({selectedDayLogs.length})
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedRfidDay('')}
+                    className="text-[11px] font-semibold text-slate-600 hover:text-[#0B192C] cursor-pointer"
+                  >
+                    Clear Day Selection
+                  </button>
+                </div>
+                <div className="overflow-x-auto bg-white border border-slate-200 rounded">
+                  <table className="w-full text-[11px]">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-left text-slate-500">
+                        <th className="py-2 px-3 font-semibold">Timestamp (WAT)</th>
+                        <th className="py-2 px-3 font-semibold">Event</th>
+                        <th className="py-2 px-3 font-semibold">Room</th>
+                        <th className="py-2 px-3 font-semibold">Card UID</th>
+                        <th className="py-2 px-3 font-semibold">Guest / Staff</th>
+                        <th className="py-2 px-3 font-semibold">Result</th>
+                        <th className="py-2 px-3 font-semibold">Reason</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {selectedDayLogs.map((log) => (
+                        <tr key={log.id}>
+                          <td className="py-2 px-3 font-mono whitespace-nowrap">{formatLagosDateTime(log.scannedAt)}</td>
+                          <td className="py-2 px-3 font-medium text-[#0B192C]">{log.eventType || 'Door Scan'}</td>
+                          <td className="py-2 px-3 font-mono">{log.roomNumber}</td>
+                          <td className="py-2 px-3 font-mono text-slate-600">{log.cardUid}</td>
+                          <td className="py-2 px-3">
+                            {log.guestName || '—'}
+                            {log.staffName ? ` · Staff: ${log.staffName}` : ''}
+                          </td>
+                          <td
+                            className={`py-2 px-3 font-semibold ${
+                              log.result === 'Granted' ? 'text-emerald-700' : 'text-rose-700'
+                            }`}
+                          >
+                            {log.result}
+                          </td>
+                          <td className="py-2 px-3 text-slate-600">{log.reason || '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Full Live Filterable RFID Audit Log Panel */}
+          <RfidAuditLogPanel state={state} user={user} onRefresh={onRefresh} />
+        </div>
+      )}
+
+      {execTab === 'attachments' && (
+        <DepartmentAttachmentsView
+          state={state}
+          user={user}
+          readOnly={isMdReadOnly}
+          initialBranchId={effectiveBranchId}
+          onRefresh={onRefresh}
+        />
+      )}
 
       {execTab === 'shift_report' && (
         <div className="space-y-6">
@@ -1482,7 +1842,7 @@ export const ExecutiveDashboardsView: React.FC<ExecutiveDashboardsViewProps> = (
       </div>
 
       {/* MD Secondary Controls Strip OR GM Operations Strip */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4 text-xs">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
         <div
           onClick={() => setExecTab('inventory_report')}
           className="bg-white border border-slate-200 rounded-lg p-4 cursor-pointer hover:border-slate-300 transition-colors"
@@ -1524,6 +1884,37 @@ export const ExecutiveDashboardsView: React.FC<ExecutiveDashboardsViewProps> = (
           </p>
           <p className="text-[11px] text-slate-500 mt-1">
             Damaged/Expired write-offs await Auditor sign-off
+          </p>
+        </div>
+        <div
+          onClick={() => setExecTab('rfid_daily')}
+          className="bg-white border border-slate-200 rounded-lg p-4 cursor-pointer hover:border-[#C59B43] transition-colors"
+        >
+          <p className="text-slate-500 font-medium inline-flex items-center gap-1.5">
+            <KeyRound className="w-3.5 h-3.5 text-[#A8802B]" />
+            RFID Keycard Daily Log →
+          </p>
+          <p className="text-lg font-bold font-mono tabular-nums text-[#0B192C] mt-1">
+            {scopedRfidLogs.length} Events · {activeRfidCardsCount} Active
+          </p>
+          <p className="text-[11px] text-slate-500 mt-1">
+            {rfidDailySummaries.length} day(s) tracked ·{' '}
+            {scopedRfidLogs.filter((l) => (l.eventType || 'Door Scan') === 'Door Scan' && l.result !== 'Granted').length} denied
+          </p>
+        </div>
+        <div
+          onClick={() => setExecTab('attachments')}
+          className="bg-white border border-slate-200 rounded-lg p-4 cursor-pointer hover:border-[#C59B43] transition-colors"
+        >
+          <p className="text-slate-500 font-medium inline-flex items-center gap-1.5">
+            <ImageIcon className="w-3.5 h-3.5 text-[#A8802B]" />
+            All-Dept Image Attachments →
+          </p>
+          <p className="text-lg font-bold font-mono tabular-nums text-[#0B192C] mt-1">
+            {totalAttachmentCount} Photo{totalAttachmentCount === 1 ? '' : 's'}
+          </p>
+          <p className="text-[11px] text-slate-500 mt-1">
+            Repairs, Utility Logs, Damaged Stock &amp; Dept Records
           </p>
         </div>
       </div>

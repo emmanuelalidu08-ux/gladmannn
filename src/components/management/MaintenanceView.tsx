@@ -6,16 +6,25 @@ import {
   FileSpreadsheet,
   Flame,
   Fuel,
+  Image as ImageIcon,
   Plus,
   Printer,
   ShieldCheck,
   ShoppingCart,
+  Trash2,
+  Upload,
   Wrench,
+  X,
   Zap,
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { exportToExcel, printDocument } from '../../lib/exportPrint';
 import { formatLagosDateTime, formatNgn, getLagosToday } from '../../lib/format';
+import {
+  isAllowedRasterDataUrl,
+  prepareMultipleImages,
+  type PreparedImageAttachment,
+} from '../../lib/imageUpload';
 import type {
   MaintenancePurchaseRequest,
   MaintenanceRepairRecord,
@@ -24,6 +33,7 @@ import type {
   UtilityCategory,
   UtilityLogEntry,
 } from '../../types/hotel';
+import { ImageLightbox, type LightboxImageItem } from './ImageLightbox';
 
 interface MaintenanceViewProps {
   state: ManagementStateSnapshot;
@@ -179,6 +189,13 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ state, user, o
   });
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [utilAttachments, setUtilAttachments] = useState<PreparedImageAttachment[]>([]);
+  const [repairAttachments, setRepairAttachments] = useState<PreparedImageAttachment[]>([]);
+  const [repairUpdateNewAttachments, setRepairUpdateNewAttachments] = useState<PreparedImageAttachment[]>([]);
+  const [lightboxState, setLightboxState] = useState<{
+    images: LightboxImageItem[];
+    index: number;
+  } | null>(null);
 
   const switchUtilityPreset = (tab: 'electricity' | 'gas' | 'fuel') => {
     setSubTab(tab);
@@ -248,8 +265,14 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ state, user, o
         supplierOrSource: utilForm.supplierOrSource,
         invoiceOrMeterRef: utilForm.invoiceOrMeterRef,
         notes: utilForm.notes,
+        attachments: utilAttachments.map((a) => ({
+          fileName: a.fileName,
+          dataUrl: a.dataUrl,
+          caption: a.caption,
+        })),
       });
       await onRefresh();
+      setUtilAttachments([]);
       setUtilForm((prev) => ({
         ...prev,
         openingReading: res.entry.closingReading,
@@ -289,8 +312,16 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ state, user, o
     setBusy(true);
     setFeedback(null);
     try {
-      const res = await api.createMaintenanceRepair(repairForm);
+      const res = await api.createMaintenanceRepair({
+        ...repairForm,
+        attachments: repairAttachments.map((a) => ({
+          fileName: a.fileName,
+          dataUrl: a.dataUrl,
+          caption: a.caption,
+        })),
+      });
       await onRefresh();
+      setRepairAttachments([]);
       setRepairForm({
         assetOrLocation: '',
         category: 'Electrical',
@@ -302,7 +333,12 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ state, user, o
         laborCostNgn: 0,
         status: 'In Progress',
       });
-      setFeedback({ type: 'ok', text: `Work order ${res.repair.repairRef} logged (${res.repair.assetOrLocation}).` });
+      setFeedback({
+        type: 'ok',
+        text: `Work order ${res.repair.repairRef} logged (${res.repair.assetOrLocation})${
+          res.repair.attachments?.length ? ` with ${res.repair.attachments.length} photo(s)` : ''
+        }.`,
+      });
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Unable to create repair record.' });
     } finally {
@@ -316,8 +352,20 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ state, user, o
     setBusy(true);
     setFeedback(null);
     try {
-      const res = await api.updateMaintenanceRepair(editingRepairId, repairUpdateForm);
+      const res = await api.updateMaintenanceRepair(editingRepairId, {
+        ...repairUpdateForm,
+        ...(repairUpdateNewAttachments.length > 0
+          ? {
+              addAttachments: repairUpdateNewAttachments.map((a) => ({
+                fileName: a.fileName,
+                dataUrl: a.dataUrl,
+                caption: a.caption,
+              })),
+            }
+          : {}),
+      });
       setEditingRepairId(null);
+      setRepairUpdateNewAttachments([]);
       await onRefresh();
       setFeedback({ type: 'ok', text: `Updated ${res.repair.repairRef} to ${res.repair.status}.` });
     } catch (err) {
@@ -325,6 +373,58 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ state, user, o
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleRemoveRepairPhoto = async (rep: MaintenanceRepairRecord, attachmentId: string) => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await api.updateMaintenanceRepair(rep.id, { removeAttachmentId: attachmentId });
+      await onRefresh();
+      setFeedback({ type: 'ok', text: `Removed photo from ${rep.repairRef}.` });
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Unable to remove photo.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openRepairLightbox = (rep: MaintenanceRepairRecord, startIndex = 0) => {
+    const imgs: LightboxImageItem[] = (rep.attachments || [])
+      .filter((a) => isAllowedRasterDataUrl(a.dataUrl))
+      .map((a) => ({
+        id: a.id,
+        dataUrl: a.dataUrl,
+        fileName: a.fileName,
+        title: `${rep.assetOrLocation} (${rep.category})`,
+        caption: a.caption || rep.issueDescription,
+        sourceRef: rep.repairRef,
+        department: 'Maintenance',
+        uploadedByName: a.uploadedByName || rep.reportedByName,
+        uploadedByRole: a.uploadedByRole,
+        uploadedAt: a.uploadedAt || rep.createdAt,
+        status: rep.status,
+      }));
+    if (imgs.length > 0) setLightboxState({ images: imgs, index: startIndex });
+  };
+
+  const openUtilityLightbox = (utl: UtilityLogEntry, startIndex = 0) => {
+    const imgs: LightboxImageItem[] = (utl.attachments || [])
+      .filter((a) => isAllowedRasterDataUrl(a.dataUrl))
+      .map((a) => ({
+        id: a.id,
+        dataUrl: a.dataUrl,
+        fileName: a.fileName,
+        title: `${utl.category} ${utl.entryType} — ${utl.meterOrTankLabel}`,
+        caption: a.caption || utl.notes,
+        sourceRef: utl.logRef,
+        department: 'Maintenance',
+        uploadedByName: a.uploadedByName || utl.recordedByName,
+        uploadedByRole: a.uploadedByRole,
+        uploadedAt: a.uploadedAt || utl.createdAt,
+        status: utl.auditorVerified ? 'Verified by Audit' : 'Pending Audit',
+      }));
+    if (imgs.length > 0) setLightboxState({ images: imgs, index: startIndex });
   };
 
   const handleSubmitMpr = async (e: React.FormEvent) => {
@@ -765,6 +865,62 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ state, user, o
                 />
               </div>
 
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-slate-600">Meter / Receipt Photos (optional, max 4)</label>
+                  <label className="inline-flex items-center gap-1 px-2.5 py-1 border border-slate-300 rounded text-[11px] font-semibold text-[#0B192C] hover:bg-slate-50 cursor-pointer whitespace-nowrap">
+                    <Upload className="w-3 h-3" />
+                    Attach
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,image/gif"
+                      multiple
+                      className="hidden"
+                      onChange={async (e) => {
+                        if (!e.target.files?.length) return;
+                        try {
+                          const added = await prepareMultipleImages(
+                            e.target.files,
+                            4,
+                            utilAttachments.length
+                          );
+                          setUtilAttachments((prev) => [...prev, ...added]);
+                        } catch (err) {
+                          setFeedback({
+                            type: 'err',
+                            text: err instanceof Error ? err.message : 'Invalid image file.',
+                          });
+                        }
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                </div>
+                {utilAttachments.length > 0 && (
+                  <div className="flex flex-wrap gap-2">
+                    {utilAttachments.map((att, idx) => (
+                      <div key={`${att.fileName}_${idx}`} className="relative group">
+                        <img
+                          src={att.dataUrl}
+                          alt={att.fileName}
+                          className="w-12 h-12 object-cover rounded border border-slate-300"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setUtilAttachments((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          aria-label="Remove photo"
+                          className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded bg-rose-600 text-white flex items-center justify-center cursor-pointer"
+                        >
+                          <X className="w-2.5 h-2.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <button
                 type="submit"
                 disabled={busy}
@@ -819,6 +975,16 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ state, user, o
                             {u.supplierOrSource || u.recordedByName}
                             {u.runtimeHours ? ` · ${u.runtimeHours}h runtime` : ''}
                           </span>
+                          {u.attachments && u.attachments.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => openUtilityLightbox(u, 0)}
+                              className="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold text-[#A8802B] hover:underline cursor-pointer"
+                            >
+                              <ImageIcon className="w-3 h-3" />
+                              {u.attachments.length} photo{u.attachments.length === 1 ? '' : 's'}
+                            </button>
+                          )}
                         </td>
                         <td className="py-2.5 px-3 font-medium text-[#0B192C]">{u.entryType}</td>
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
@@ -983,6 +1149,83 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ state, user, o
                   </select>
                 </div>
               </div>
+              <div className="space-y-2 border-t border-slate-100 pt-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <label className="block text-slate-700 font-semibold">Repair Photo Attachments</label>
+                    <p className="text-[10px] text-slate-500">
+                      Fault, before/after or parts photos (max 6). Visible to Audit, Finance, GM, MD &amp; Super Admin.
+                    </p>
+                  </div>
+                  <label className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-slate-300 rounded text-[11px] font-semibold text-[#0B192C] hover:bg-slate-50 cursor-pointer whitespace-nowrap shrink-0">
+                    <Upload className="w-3 h-3" />
+                    Add Photos
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,image/gif"
+                      multiple
+                      className="hidden"
+                      onChange={async (e) => {
+                        if (!e.target.files?.length) return;
+                        try {
+                          const added = await prepareMultipleImages(
+                            e.target.files,
+                            6,
+                            repairAttachments.length
+                          );
+                          setRepairAttachments((prev) => [...prev, ...added]);
+                        } catch (err) {
+                          setFeedback({
+                            type: 'err',
+                            text: err instanceof Error ? err.message : 'Invalid image file.',
+                          });
+                        }
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                </div>
+                {repairAttachments.length > 0 && (
+                  <div className="space-y-1.5">
+                    {repairAttachments.map((att, idx) => (
+                      <div
+                        key={`${att.fileName}_${idx}`}
+                        className="flex items-center gap-2 p-1.5 bg-[#F8F9FA] border border-slate-200 rounded"
+                      >
+                        <img
+                          src={att.dataUrl}
+                          alt={att.fileName}
+                          className="w-10 h-10 object-cover rounded border border-slate-300 shrink-0"
+                        />
+                        <input
+                          type="text"
+                          value={att.caption || ''}
+                          onChange={(e) =>
+                            setRepairAttachments((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, caption: e.target.value } : item
+                              )
+                            )
+                          }
+                          placeholder={`Caption for ${att.fileName}`}
+                          className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded bg-white text-[11px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRepairAttachments((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          title="Remove photo"
+                          className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <button
                 type="submit"
                 disabled={busy}
@@ -1038,6 +1281,44 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ state, user, o
                       </div>
                     </div>
 
+                    {rep.attachments && rep.attachments.length > 0 && (
+                      <div className="pt-1 space-y-1">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 inline-flex items-center gap-1">
+                          <ImageIcon className="w-3 h-3 text-[#A8802B]" />
+                          Attached Photos ({rep.attachments.length})
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          {rep.attachments.map((att, idx) => (
+                            <div key={att.id} className="relative group">
+                              <button
+                                type="button"
+                                onClick={() => openRepairLightbox(rep, idx)}
+                                className="block w-16 h-16 rounded border border-slate-300 overflow-hidden hover:border-[#C59B43] cursor-pointer bg-slate-100"
+                                title={att.caption || att.fileName}
+                              >
+                                <img
+                                  src={att.dataUrl}
+                                  alt={att.caption || att.fileName}
+                                  className="w-full h-full object-cover"
+                                />
+                              </button>
+                              {canLogMaintenance && rep.status !== 'Verified by Audit' && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void handleRemoveRepairPhoto(rep, att.id)}
+                                  title="Remove photo"
+                                  className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded bg-rose-600 text-white hidden group-hover:flex items-center justify-center cursor-pointer"
+                                >
+                                  <X className="w-2.5 h-2.5" />
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     {rep.auditorVerifiedByName && (
                       <p className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-2.5 py-1">
                         Audit Verified by {rep.auditorVerifiedByName} ({formatLagosDateTime(rep.auditorVerifiedAt || null)}):{' '}
@@ -1052,6 +1333,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ state, user, o
                             type="button"
                             onClick={() => {
                               setEditingRepairId(editingRepairId === rep.id ? null : rep.id);
+                              setRepairUpdateNewAttachments([]);
                               setRepairUpdateForm({
                                 status: rep.status === 'Completed' ? 'Completed' : 'In Progress',
                                 actionTaken: rep.actionTaken,
@@ -1128,6 +1410,64 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ state, user, o
                             className="h-8 px-2 border border-slate-300 rounded font-mono"
                           />
                         </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          <label className="inline-flex items-center gap-1.5 px-2.5 py-1 border border-slate-300 bg-white rounded text-[11px] font-semibold text-[#0B192C] hover:bg-slate-50 cursor-pointer whitespace-nowrap">
+                            <Upload className="w-3 h-3" />
+                            Attach Additional Photos (max 8 total)
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp,image/gif"
+                              multiple
+                              className="hidden"
+                              onChange={async (e) => {
+                                if (!e.target.files?.length) return;
+                                try {
+                                  const added = await prepareMultipleImages(
+                                    e.target.files,
+                                    8,
+                                    (rep.attachments?.length || 0) + repairUpdateNewAttachments.length
+                                  );
+                                  setRepairUpdateNewAttachments((prev) => [...prev, ...added]);
+                                } catch (err) {
+                                  setFeedback({
+                                    type: 'err',
+                                    text: err instanceof Error ? err.message : 'Invalid image file.',
+                                  });
+                                }
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
+                          {repairUpdateNewAttachments.length > 0 && (
+                            <span className="text-[11px] text-emerald-700 font-medium">
+                              +{repairUpdateNewAttachments.length} new photo(s) queued to save
+                            </span>
+                          )}
+                        </div>
+                        {repairUpdateNewAttachments.length > 0 && (
+                          <div className="flex flex-wrap gap-2">
+                            {repairUpdateNewAttachments.map((att, idx) => (
+                              <div key={`${att.fileName}_${idx}`} className="relative">
+                                <img
+                                  src={att.dataUrl}
+                                  alt={att.fileName}
+                                  className="w-12 h-12 object-cover rounded border border-slate-300"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setRepairUpdateNewAttachments((prev) =>
+                                      prev.filter((_, i) => i !== idx)
+                                    )
+                                  }
+                                  className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded bg-rose-600 text-white flex items-center justify-center cursor-pointer"
+                                >
+                                  <X className="w-2.5 h-2.5" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                         <div className="flex gap-2">
                           <input
                             type="text"
@@ -1436,6 +1776,14 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ state, user, o
             )}
           </div>
         </div>
+      )}
+
+      {lightboxState && (
+        <ImageLightbox
+          images={lightboxState.images}
+          initialIndex={lightboxState.index}
+          onClose={() => setLightboxState(null)}
+        />
       )}
     </div>
   );

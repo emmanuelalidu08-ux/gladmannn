@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   FileSpreadsheet,
+  Image as ImageIcon,
   Printer,
   RotateCcw,
   ShieldAlert,
@@ -17,6 +18,7 @@ import {
   getLagosShiftDate,
   getLagosShiftDateFromIso,
 } from '../../lib/format';
+import { isAllowedRasterDataUrl } from '../../lib/imageUpload';
 import type {
   AuditFinding,
   DepartmentName,
@@ -31,6 +33,8 @@ import type {
 import { DamagedStockView } from './DamagedStockView';
 import { ShiftRecordsPanel } from './ShiftRecordsPanel';
 import { ShiftSummaryReport } from './ShiftSummaryReport';
+import { ImageLightbox, type LightboxImageItem } from './ImageLightbox';
+import { DepartmentAttachmentsView } from './DepartmentAttachmentsView';
 
 interface AuditDashboardViewProps {
   state: ManagementStateSnapshot;
@@ -91,8 +95,12 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
 }) => {
   const shiftToday = getLagosShiftDate();
   const [auditSection, setAuditSection] = useState<
-    'overview' | 'shift_summaries' | 'damaged_stock' | 'grn_voids' | 'maintenance_audit'
+    'overview' | 'shift_summaries' | 'damaged_stock' | 'grn_voids' | 'maintenance_audit' | 'attachments'
   >('overview');
+  const [auditLightbox, setAuditLightbox] = useState<{
+    images: LightboxImageItem[];
+    index: number;
+  } | null>(null);
   const [expandedFindingId, setExpandedFindingId] = useState<string | null>(null);
   const [expandedLedgerId, setExpandedLedgerId] = useState<string | null>(null);
   const [expandedShiftId, setExpandedShiftId] = useState<string | null>(null);
@@ -983,6 +991,18 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
           >
             Maintenance &amp; Utilities Audit ({pendingMaintenanceCount})
           </button>
+          <button
+            type="button"
+            onClick={() => setAuditSection('attachments')}
+            className={`pb-1.5 border-b-2 font-semibold transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
+              auditSection === 'attachments'
+                ? 'border-[#0B192C] text-[#0B192C]'
+                : 'border-transparent text-slate-500 hover:text-[#0B192C]'
+            }`}
+          >
+            <ImageIcon className="w-3.5 h-3.5 text-[#A8802B]" />
+            Image Attachments Vault
+          </button>
         </div>
       </div>
 
@@ -1024,7 +1044,9 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
         </div>
       )}
 
-      {auditSection === 'maintenance_audit' ? (
+      {auditSection === 'attachments' ? (
+        <DepartmentAttachmentsView state={state} user={user} onRefresh={onRefresh} />
+      ) : auditSection === 'maintenance_audit' ? (
         <div className="space-y-6">
           {/* 1. Stage 1 Maintenance Purchase Requests */}
           <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
@@ -1161,6 +1183,44 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
                       </div>
                     </div>
 
+                    {ut.attachments && ut.attachments.length > 0 && (
+                      <div className="flex flex-wrap gap-2">
+                        {ut.attachments.map((att, idx) => (
+                          <button
+                            key={att.id}
+                            type="button"
+                            onClick={() =>
+                              setAuditLightbox({
+                                images: (ut.attachments || [])
+                                  .filter((a) => isAllowedRasterDataUrl(a.dataUrl))
+                                  .map((a) => ({
+                                    id: a.id,
+                                    dataUrl: a.dataUrl,
+                                    fileName: a.fileName,
+                                    title: `${ut.category} ${ut.entryType} — ${ut.meterOrTankLabel}`,
+                                    caption: a.caption || ut.notes,
+                                    sourceRef: ut.logRef,
+                                    department: 'Maintenance',
+                                    uploadedByName: a.uploadedByName || ut.recordedByName,
+                                    uploadedByRole: a.uploadedByRole,
+                                    uploadedAt: a.uploadedAt || ut.createdAt,
+                                  })),
+                                index: idx,
+                              })
+                            }
+                            className="w-14 h-14 rounded border border-slate-300 overflow-hidden hover:border-[#C59B43] cursor-pointer bg-slate-100"
+                            title={att.caption || att.fileName}
+                          >
+                            <img
+                              src={att.dataUrl}
+                              alt={att.caption || att.fileName}
+                              className="w-full h-full object-cover"
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
                     {user.role === 'Auditor' && (
                       <div className="flex flex-wrap items-center gap-2">
                         <input
@@ -1225,6 +1285,51 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
                         </p>
                       </div>
                     </div>
+
+                    {rep.attachments && rep.attachments.length > 0 && (
+                      <div className="space-y-1">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 inline-flex items-center gap-1">
+                          <ImageIcon className="w-3 h-3 text-[#A8802B]" />
+                          Attached Repair Evidence ({rep.attachments.length})
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          {rep.attachments.map((att, idx) => (
+                            <button
+                              key={att.id}
+                              type="button"
+                              onClick={() =>
+                                setAuditLightbox({
+                                  images: (rep.attachments || [])
+                                    .filter((a) => isAllowedRasterDataUrl(a.dataUrl))
+                                    .map((a) => ({
+                                      id: a.id,
+                                      dataUrl: a.dataUrl,
+                                      fileName: a.fileName,
+                                      title: `${rep.assetOrLocation} (${rep.category})`,
+                                      caption: a.caption || rep.issueDescription,
+                                      sourceRef: rep.repairRef,
+                                      department: 'Maintenance',
+                                      uploadedByName: a.uploadedByName || rep.reportedByName,
+                                      uploadedByRole: a.uploadedByRole,
+                                      uploadedAt: a.uploadedAt || rep.createdAt,
+                                      status: rep.status,
+                                    })),
+                                  index: idx,
+                                })
+                              }
+                              className="w-16 h-16 rounded border border-slate-300 overflow-hidden hover:border-[#C59B43] cursor-pointer bg-slate-100"
+                              title={att.caption || att.fileName}
+                            >
+                              <img
+                                src={att.dataUrl}
+                                alt={att.caption || att.fileName}
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
                     {user.role === 'Auditor' && (
                       <div className="flex flex-wrap items-center gap-2">
@@ -2619,6 +2724,14 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
       </div>
           </>
         )}
+
+      {auditLightbox && (
+        <ImageLightbox
+          images={auditLightbox.images}
+          initialIndex={auditLightbox.index}
+          onClose={() => setAuditLightbox(null)}
+        />
+      )}
     </div>
   );
 };

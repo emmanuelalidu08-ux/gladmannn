@@ -4447,7 +4447,7 @@ export function createApiRouter() {
   // ---------------------------------------------------------------------------
   router.get(
     '/staff/rfid/logs',
-    requireStaff(['Super Administrator', 'Administrator', 'Auditor']),
+    requireStaff(['Super Administrator', 'Administrator', 'Auditor', 'Managing Director', 'General Manager']),
     (req: AuthedRequest, res) => {
       try {
         const snapshot = getManagementSnapshot(req.staffUser!);

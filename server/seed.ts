@@ -7,6 +7,7 @@ import type {
   CorporateAccount,
   CorporatePaymentRecord,
   DamagedStockReport,
+  DepartmentAttachmentRecord,
   EventBooking,
   ExecutiveReportReview,
   ExpenseRecord,
@@ -106,6 +107,7 @@ export interface HotelDatabase {
   utilityLogs: UtilityLogEntry[];
   maintenanceRepairs: MaintenanceRepairRecord[];
   maintenancePurchaseRequests: MaintenancePurchaseRequest[];
+  departmentAttachments?: DepartmentAttachmentRecord[];
   ledgerTransactions: LedgerTransaction[];
   expenses: ExpenseRecord[];
   approvals: ApprovalRequest[];
@@ -155,6 +157,7 @@ export interface HotelDatabase {
     utilityLog?: number;
     repair?: number;
     maintenancePr?: number;
+    attachment?: number;
   };
 }
 
