@@ -1589,3 +1589,115 @@ export interface ManagementStateSnapshot {
     encryptionAlgorithm: string;
   };
 }
+
+export type ExternalSiteCategory =
+  | 'OTA / Booking Channel'
+  | 'Corporate Portal'
+  | 'Webhook Endpoint'
+  | 'CRM & Analytics'
+  | 'Custom Integration';
+
+export type WebhookEventType =
+  | 'reservation.created'
+  | 'guest.checked_in'
+  | 'guest.checked_out'
+  | 'payment.received'
+  | 'void.approved';
+
+export interface ExternalSiteIntegration {
+  id: string;
+  name: string;
+  category: ExternalSiteCategory;
+  siteUrl: string;
+  webhookUrl: string;
+  events: WebhookEventType[];
+  enabled: boolean;
+  notes: string;
+  lastPingStatus?: 'ok' | 'failed' | null;
+  lastPingCode?: number | null;
+  lastPingLatencyMs?: number | null;
+  lastPingAt?: string | null;
+  lastPingMessage?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PaymentGatewaySetting {
+  id: string;
+  provider:
+    | 'Paystack'
+    | 'Flutterwave'
+    | 'Moniepoint POS'
+    | 'Opay Business'
+    | 'Zenith NIBSS'
+    | 'GTBank Terminal';
+  enabled: boolean;
+  mode: 'Test' | 'Live';
+  settlementCurrency: string;
+  envSecretName?: string;
+}
+
+export interface SystemSettingsConfig {
+  general: {
+    appName: string;
+    primaryDomain: string;
+    supportEmail: string;
+    supportPhone: string;
+    timezone: string;
+    currency: string;
+    standardCheckOutTimeWat: string;
+    publicBookingEnabled: boolean;
+    maintenanceMode: boolean;
+    maintenanceMessage: string;
+  };
+  storage: {
+    provider: 'Local Encrypted Store' | 'Supabase Storage' | 'Hybrid';
+    maxUploadSizeMb: number;
+    maxImageDimensionPx: number;
+    allowedMimeTypes: Array<'image/jpeg' | 'image/png' | 'image/webp'>;
+    useSignedUrls: boolean;
+    signedUrlExpirySeconds: number;
+  };
+  email: {
+    senderName: string;
+    fromAddress: string;
+    replyToAddress: string;
+    welcomeEmailEnabled: boolean;
+    deliveryMode: 'Live Send' | 'Queue Only';
+  };
+  paymentGateways: PaymentGatewaySetting[];
+  externalSites: ExternalSiteIntegration[];
+  security: {
+    mfaRequiredForPrivileged: boolean;
+    sessionIdleTimeoutMinutes: number;
+    maxFailedLoginAttempts: number;
+    allowedCorsOrigins: string[];
+  };
+  updatedAt: string;
+  updatedByName: string;
+}
+
+export type EnvVarStatusState = 'configured' | 'placeholder' | 'missing';
+
+export interface EnvVarStatusItem {
+  name: string;
+  category: 'Supabase Storage' | 'Email & Notifications' | 'AI Services' | 'Payments' | 'Core & Security';
+  description: string;
+  required: boolean;
+  status: EnvVarStatusState;
+  fallbackUsed?: string | null;
+}
+
+export interface SystemSettingsPayload {
+  settings: SystemSettingsConfig;
+  envChecklist: EnvVarStatusItem[];
+  supabaseStatus: {
+    configured: boolean;
+    hasUrl: boolean;
+    hasAnonKey: boolean;
+    bucket: string;
+    tableName: string;
+  };
+  emailConfigured: boolean;
+  inboundCallbackBaseUrl: string;
+}

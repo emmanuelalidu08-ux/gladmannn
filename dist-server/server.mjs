@@ -7126,6 +7126,691 @@ async function handleSupabaseFileUpload(input, options) {
   return inserted;
 }
 
+// server/emailNotifications.ts
+import crypto5 from "node:crypto";
+var RESET_TOKEN_TTL_HOURS = 24;
+var MAX_OUTBOX_ATTEMPTS = 3;
+var RETRY_BASE_DELAY_MS = 15e3;
+var workerTimer = null;
+var workerRunning = false;
+function escapeHtml(raw) {
+  return String(raw ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function hashPasswordResetToken(rawToken) {
+  return crypto5.createHash("sha256").update(String(rawToken || "")).digest("hex");
+}
+function timingSafeTokenHashEqual(providedRawToken, storedHashHex) {
+  const providedHex = hashPasswordResetToken(providedRawToken);
+  const a = Buffer.from(providedHex, "hex");
+  const b = Buffer.from(storedHashHex || "", "hex");
+  if (a.length !== b.length || a.length === 0) return false;
+  return crypto5.timingSafeEqual(a, b);
+}
+function resolveSafeAppOrigin(requestOrigin) {
+  const candidates = [process.env.APP_URL, requestOrigin, `http://127.0.0.1:${process.env.PORT || 3e3}`];
+  for (const raw of candidates) {
+    if (!raw || raw === "MY_APP_URL") continue;
+    try {
+      const parsed = new URL(raw.trim());
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        return parsed.origin;
+      }
+    } catch {
+    }
+  }
+  return `http://127.0.0.1:${process.env.PORT || 3e3}`;
+}
+function createPasswordResetToken(staffId, email) {
+  const rawToken = crypto5.randomBytes(32).toString("base64url");
+  const now = /* @__PURE__ */ new Date();
+  const expiresAt = new Date(now.getTime() + RESET_TOKEN_TTL_HOURS * 36e5).toISOString();
+  const record = {
+    id: `prt_${now.getTime()}_${crypto5.randomBytes(4).toString("hex")}`,
+    staffId,
+    email: email.trim().toLowerCase(),
+    tokenHash: hashPasswordResetToken(rawToken),
+    expiresAt,
+    usedAt: null,
+    createdAt: now.toISOString()
+  };
+  return { record, rawToken };
+}
+function enqueueStaffWelcomeEmail(db, params) {
+  if (!Array.isArray(db.passwordResetTokens)) db.passwordResetTokens = [];
+  if (!Array.isArray(db.emailOutbox)) db.emailOutbox = [];
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  for (const t of db.passwordResetTokens) {
+    if (t.staffId === params.staffId && !t.usedAt) {
+      t.usedAt = nowIso;
+    }
+  }
+  const { record: tokenRecord, rawToken } = createPasswordResetToken(params.staffId, params.email);
+  db.passwordResetTokens.unshift(tokenRecord);
+  const branch = db.branches.find((b) => b.id === params.branchId);
+  const branchName = branch ? `${branch.name} (${branch.code})` : params.branchId;
+  const safeOrigin = resolveSafeAppOrigin(params.appOrigin);
+  const job = {
+    id: `emj_${Date.now()}_${crypto5.randomBytes(4).toString("hex")}`,
+    jobType: "staff_welcome_reset",
+    recipientEmail: params.email.trim().toLowerCase(),
+    recipientName: params.name,
+    username: params.username,
+    staffId: params.staffId,
+    staffCode: params.staffCode,
+    role: params.role,
+    branchName,
+    loginUrl: `${safeOrigin}/`,
+    resetUrlBase: `${safeOrigin}/reset-password`,
+    resetTokenId: tokenRecord.id,
+    // Encrypted at rest strictly until delivery completes, then deleted immediately.
+    encryptedResetToken: encryptSensitive(rawToken),
+    status: "Pending",
+    attempts: 0,
+    maxAttempts: MAX_OUTBOX_ATTEMPTS,
+    nextAttemptAt: nowIso,
+    lastError: null,
+    providerMessageId: null,
+    createdAt: nowIso,
+    sentAt: null
+  };
+  db.emailOutbox.unshift(job);
+  return job;
+}
+function buildStaffWelcomeEmail(params) {
+  const ttl = params.expiresInHours ?? RESET_TOKEN_TTL_HOURS;
+  const safeName = escapeHtml(params.recipientName);
+  const safeUsername = params.username ? escapeHtml(params.username) : "";
+  const safeCode = escapeHtml(params.staffCode);
+  const safeRole = escapeHtml(params.role);
+  const safeBranch = escapeHtml(params.branchName);
+  const safeLoginUrl = escapeHtml(params.loginUrl);
+  const safeResetUrl = escapeHtml(params.resetUrl);
+  const subject = `Welcome to Gladmann Hotel HMS \u2014 Set Your Password (${params.staffCode})`;
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(subject)}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#F4F6F8;font-family:Arial,Helvetica,sans-serif;color:#1E293B;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:32px 16px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="600" cellspacing="0" cellpadding="0" style="max-width:600px;width:100%;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:8px;overflow:hidden;">
+          <tr>
+            <td style="background:#0B192C;padding:24px 32px;border-bottom:3px solid #C59B43;">
+              <p style="margin:0;font-size:11px;letter-spacing:2px;text-transform:uppercase;color:#D6B265;font-weight:bold;">
+                Gladmann Hotel Group
+              </p>
+              <h1 style="margin:6px 0 0;font-size:20px;color:#FFFFFF;font-weight:700;">
+                Your Staff Account Is Ready
+              </h1>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:28px 32px;font-size:14px;line-height:1.6;">
+              <p style="margin:0 0 16px;">Hello <strong>${safeName}</strong>,</p>
+              <p style="margin:0 0 16px;">
+                An administrator has provisioned your staff account on the <strong>Gladmann Hotel Management System (HMS)</strong>.
+                For your security, please reset your initial password before signing in for the first time.
+              </p>
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#F8F9FA;border:1px solid #E2E8F0;border-radius:6px;margin:16px 0 24px;">
+                <tr>
+                  <td style="padding:14px 18px;font-size:13px;">
+                    ${safeUsername ? `<p style="margin:0 0 6px;"><strong>Sign-In Username:</strong> <span style="font-family:monospace;">${safeUsername}</span></p>` : ""}
+                    <p style="margin:0 0 6px;"><strong>Staff Code:</strong> <span style="font-family:monospace;">${safeCode}</span></p>
+                    <p style="margin:0 0 6px;"><strong>Role / User Group:</strong> ${safeRole}</p>
+                    <p style="margin:0;"><strong>Branch:</strong> ${safeBranch}</p>
+                  </td>
+                </tr>
+              </table>
+              <table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 0 20px;">
+                <tr>
+                  <td style="background:#0B192C;border-radius:6px;">
+                    <a href="${safeResetUrl}" style="display:inline-block;padding:12px 24px;color:#FFFFFF;text-decoration:none;font-weight:bold;font-size:14px;">
+                      Reset Your Password
+                    </a>
+                  </td>
+                </tr>
+              </table>
+              <p style="margin:0 0 12px;font-size:13px;color:#475569;">
+                After setting your new password, sign in here:<br />
+                <a href="${safeLoginUrl}" style="color:#A8802B;font-weight:bold;text-decoration:underline;">${safeLoginUrl}</a>
+              </p>
+              <p style="margin:16px 0 0;font-size:12px;color:#64748B;border-top:1px solid #E2E8F0;padding-top:16px;">
+                <strong>Security Notice:</strong> This password reset link is single-use and expires in <strong>${ttl} hours</strong>.
+                Never share your password or verification link with anyone. If you did not expect this email, contact IT / Super Administration immediately.
+              </p>
+            </td>
+          </tr>
+          <tr>
+            <td style="background:#F8F9FA;padding:14px 32px;font-size:11px;color:#64748B;text-align:center;border-top:1px solid #E2E8F0;">
+              Gladmann Hotel Management System &bull; Automated Security Notification
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+  const text = [
+    `Hello ${params.recipientName},`,
+    "",
+    "An administrator has created your account on the Gladmann Hotel Management System (HMS).",
+    "For your security, please reset your initial password before signing in.",
+    "",
+    ...params.username ? [`Sign-In Username: ${params.username}`] : [],
+    `Staff Code: ${params.staffCode}`,
+    `Role: ${params.role}`,
+    `Branch: ${params.branchName}`,
+    "",
+    `1. Reset your password (single-use link, expires in ${ttl} hours):`,
+    params.resetUrl,
+    "",
+    "2. Sign in at the HMS login page:",
+    params.loginUrl,
+    "",
+    "Security Notice: Never share your password or this link. If you were not expecting this account, contact your Super Administrator immediately."
+  ].join("\n");
+  return { subject, html, text };
+}
+async function sendEmailViaProvider(params) {
+  const apiKey = (process.env.RESEND_API_KEY || "").trim();
+  const from = (process.env.EMAIL_FROM || "Gladmann Hotel HMS <noreply@gladmannhotel.ng>").trim();
+  const replyTo = (process.env.EMAIL_REPLY_TO || "").trim();
+  if (!apiKey || apiKey === "REPLACE_WITH_RESEND_API_KEY") {
+    return {
+      delivered: false,
+      skipped: true,
+      messageId: "dev-email-skipped",
+      error: "RESEND_API_KEY is not configured; email delivery skipped in this environment."
+    };
+  }
+  try {
+    const res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        from,
+        to: [params.to],
+        ...replyTo ? { reply_to: replyTo } : {},
+        subject: params.subject,
+        html: params.html,
+        text: params.text
+      })
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      return {
+        delivered: false,
+        error: `Email provider returned HTTP ${res.status}${errText ? `: ${errText.slice(0, 140)}` : ""}`
+      };
+    }
+    const body = await res.json().catch(() => ({}));
+    return { delivered: true, messageId: body.id || "resend-ok" };
+  } catch (err) {
+    return {
+      delivered: false,
+      error: err instanceof Error ? err.message.slice(0, 180) : "Network error calling email provider."
+    };
+  }
+}
+async function processEmailOutboxJob(jobId) {
+  const snapshot = getDbSnapshot();
+  const job = (snapshot.emailOutbox || []).find((j) => j.id === jobId);
+  if (!job || job.status !== "Pending") return;
+  const rawToken = job.encryptedResetToken ? decryptSensitive(job.encryptedResetToken) : "";
+  if (!rawToken) {
+    await withTransaction((db) => {
+      const target = (db.emailOutbox || []).find((j) => j.id === jobId);
+      if (!target) return;
+      target.status = "Failed";
+      target.lastError = "Missing reset token payload.";
+      delete target.encryptedResetToken;
+      const staff = db.staff.find((s) => s.id === target.staffId);
+      if (staff) staff.onboardingEmailStatus = "Failed";
+    });
+    return;
+  }
+  const resetUrl = `${job.resetUrlBase}?token=${encodeURIComponent(rawToken)}`;
+  const email = buildStaffWelcomeEmail({
+    recipientName: job.recipientName,
+    username: job.username,
+    staffCode: job.staffCode,
+    role: job.role,
+    branchName: job.branchName,
+    loginUrl: job.loginUrl,
+    resetUrl
+  });
+  const outcome = await sendEmailViaProvider({
+    to: job.recipientEmail,
+    subject: email.subject,
+    html: email.html,
+    text: email.text
+  });
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  await withTransaction((db) => {
+    const target = (db.emailOutbox || []).find((j) => j.id === jobId);
+    if (!target) return;
+    target.attempts += 1;
+    const staff = db.staff.find((s) => s.id === target.staffId);
+    if (outcome.delivered) {
+      target.status = "Sent";
+      target.sentAt = nowIso;
+      target.lastError = null;
+      target.providerMessageId = outcome.messageId || null;
+      delete target.encryptedResetToken;
+      if (staff) staff.onboardingEmailStatus = "Sent";
+      recordSecurityAudit(db, {
+        actorStaffId: "system_email_worker",
+        actorName: "HMS Email Worker",
+        actorRole: "System",
+        branchId: staff?.branchId || "br_vi",
+        action: "Onboarding Email Sent",
+        resourceType: "StaffUser",
+        resourceId: target.staffCode,
+        summary: `Sent welcome & password-reset link email to ${target.recipientEmail} (msgId=${target.providerMessageId}).`
+      });
+      return;
+    }
+    if (outcome.skipped) {
+      target.status = "Failed";
+      target.lastError = outcome.error || "Email provider not configured.";
+      delete target.encryptedResetToken;
+      if (staff) staff.onboardingEmailStatus = "Skipped";
+      return;
+    }
+    if (target.attempts >= target.maxAttempts) {
+      target.status = "Failed";
+      target.lastError = outcome.error || "Max retry attempts reached.";
+      delete target.encryptedResetToken;
+      if (staff) staff.onboardingEmailStatus = "Failed";
+      recordSecurityAudit(db, {
+        actorStaffId: "system_email_worker",
+        actorName: "HMS Email Worker",
+        actorRole: "System",
+        branchId: staff?.branchId || "br_vi",
+        action: "Onboarding Email Failed",
+        resourceType: "StaffUser",
+        resourceId: target.staffCode,
+        summary: `Failed to deliver welcome email to ${target.recipientEmail} after ${target.attempts} attempts.`
+      });
+    } else {
+      const backoffMs = RETRY_BASE_DELAY_MS * Math.pow(3, target.attempts - 1);
+      const jitterMs = Math.floor(Math.random() * 2e3);
+      target.nextAttemptAt = new Date(now + backoffMs + jitterMs).toISOString();
+      target.lastError = outcome.error || "Transient email delivery failure.";
+    }
+  });
+}
+async function processDueEmailOutboxJobs() {
+  if (workerRunning) return;
+  workerRunning = true;
+  try {
+    const nowMs = Date.now();
+    const snapshot = getDbSnapshot();
+    const dueIds = (snapshot.emailOutbox || []).filter((j) => j.status === "Pending" && new Date(j.nextAttemptAt).getTime() <= nowMs).slice(0, 10).map((j) => j.id);
+    for (const id of dueIds) {
+      await processEmailOutboxJob(id);
+    }
+  } catch (err) {
+    console.error("Email outbox worker error:", err);
+  } finally {
+    workerRunning = false;
+  }
+}
+function scheduleOutboxDispatch(jobId) {
+  setImmediate(() => {
+    processEmailOutboxJob(jobId).catch((err) => {
+      console.error("Async welcome email dispatch error:", err);
+    });
+  });
+}
+function startEmailOutboxWorker() {
+  if (workerTimer) return;
+  workerTimer = setInterval(() => {
+    processDueEmailOutboxJobs().catch((err) => {
+      console.error("Scheduled email outbox sweep error:", err);
+    });
+  }, 3e4);
+  workerTimer.unref?.();
+}
+
+// server/systemSettings.ts
+import dns from "node:dns/promises";
+import net2 from "node:net";
+var ALLOWED_EXTERNAL_SITE_CATEGORIES = [
+  "OTA / Booking Channel",
+  "Corporate Portal",
+  "Webhook Endpoint",
+  "CRM & Analytics",
+  "Custom Integration"
+];
+var ALLOWED_WEBHOOK_EVENTS = [
+  "reservation.created",
+  "guest.checked_in",
+  "guest.checked_out",
+  "payment.received",
+  "void.approved"
+];
+var ALLOWED_STORAGE_MIMES = [
+  "image/jpeg",
+  "image/png",
+  "image/webp"
+];
+function createDefaultPaymentGateways() {
+  return [
+    {
+      id: "pg_paystack",
+      provider: "Paystack",
+      enabled: true,
+      mode: "Test",
+      settlementCurrency: "NGN",
+      envSecretName: "PAYSTACK_SECRET_KEY"
+    },
+    {
+      id: "pg_flutterwave",
+      provider: "Flutterwave",
+      enabled: false,
+      mode: "Test",
+      settlementCurrency: "NGN",
+      envSecretName: "FLUTTERWAVE_SECRET_KEY"
+    },
+    {
+      id: "pg_moniepoint",
+      provider: "Moniepoint POS",
+      enabled: true,
+      mode: "Live",
+      settlementCurrency: "NGN"
+    },
+    {
+      id: "pg_opay",
+      provider: "Opay Business",
+      enabled: true,
+      mode: "Live",
+      settlementCurrency: "NGN"
+    },
+    {
+      id: "pg_zenith",
+      provider: "Zenith NIBSS",
+      enabled: true,
+      mode: "Live",
+      settlementCurrency: "NGN"
+    },
+    {
+      id: "pg_gtb",
+      provider: "GTBank Terminal",
+      enabled: true,
+      mode: "Live",
+      settlementCurrency: "NGN"
+    }
+  ];
+}
+function createDefaultSystemSettings() {
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  return {
+    general: {
+      appName: "Gladmann Hotel Management System",
+      primaryDomain: process.env.APP_URL && process.env.APP_URL !== "MY_APP_URL" ? process.env.APP_URL.trim() : "https://gladmannhotel.ng",
+      supportEmail: "it-support@gladmannhotel.ng",
+      supportPhone: "+234 800 GLADMANN",
+      timezone: "Africa/Lagos",
+      currency: "NGN",
+      standardCheckOutTimeWat: "14:00",
+      publicBookingEnabled: true,
+      maintenanceMode: false,
+      maintenanceMessage: ""
+    },
+    storage: {
+      provider: process.env.SUPABASE_URL && process.env.SUPABASE_ANON_KEY ? "Hybrid" : "Local Encrypted Store",
+      maxUploadSizeMb: 5,
+      maxImageDimensionPx: 1280,
+      allowedMimeTypes: ["image/jpeg", "image/png", "image/webp"],
+      useSignedUrls: false,
+      signedUrlExpirySeconds: 3600
+    },
+    email: {
+      senderName: "Gladmann Hotel HMS",
+      fromAddress: "noreply@gladmannhotel.ng",
+      replyToAddress: "it-support@gladmannhotel.ng",
+      welcomeEmailEnabled: true,
+      deliveryMode: process.env.RESEND_API_KEY ? "Live Send" : "Queue Only"
+    },
+    paymentGateways: createDefaultPaymentGateways(),
+    externalSites: [],
+    security: {
+      mfaRequiredForPrivileged: true,
+      sessionIdleTimeoutMinutes: 30,
+      maxFailedLoginAttempts: 5,
+      allowedCorsOrigins: []
+    },
+    updatedAt: nowIso,
+    updatedByName: "System Default"
+  };
+}
+function ensureSystemSettings(raw) {
+  const defaults = createDefaultSystemSettings();
+  if (!raw) return defaults;
+  return {
+    general: {
+      ...defaults.general,
+      ...raw.general || {}
+    },
+    storage: {
+      ...defaults.storage,
+      ...raw.storage || {},
+      allowedMimeTypes: Array.isArray(raw.storage?.allowedMimeTypes) && raw.storage.allowedMimeTypes.length > 0 ? raw.storage.allowedMimeTypes.filter((m) => ALLOWED_STORAGE_MIMES.includes(m)) : defaults.storage.allowedMimeTypes
+    },
+    email: {
+      ...defaults.email,
+      ...raw.email || {}
+    },
+    paymentGateways: Array.isArray(raw.paymentGateways) && raw.paymentGateways.length > 0 ? raw.paymentGateways : defaults.paymentGateways,
+    externalSites: Array.isArray(raw.externalSites) ? raw.externalSites : [],
+    security: {
+      ...defaults.security,
+      ...raw.security || {},
+      allowedCorsOrigins: Array.isArray(raw.security?.allowedCorsOrigins) ? raw.security.allowedCorsOrigins : []
+    },
+    updatedAt: raw.updatedAt || defaults.updatedAt,
+    updatedByName: raw.updatedByName || defaults.updatedByName
+  };
+}
+function classifyEnvValue(raw) {
+  const val = String(raw || "").trim();
+  if (!val) return "missing";
+  if (val.includes("YOUR_PROJECT_REF") || val.includes("YOUR_SUPABASE_ANON_KEY") || val.includes("REPLACE_WITH_") || val === "MY_GEMINI_API_KEY" || val === "MY_APP_URL") {
+    return "placeholder";
+  }
+  return "configured";
+}
+function checkEnvItem(name, category, description, required, fallbackName) {
+  const primaryStatus = classifyEnvValue(process.env[name]);
+  if (primaryStatus !== "missing" || !fallbackName) {
+    return {
+      name,
+      category,
+      description,
+      required,
+      status: primaryStatus,
+      fallbackUsed: null
+    };
+  }
+  const fallbackStatus = classifyEnvValue(process.env[fallbackName]);
+  return {
+    name,
+    category,
+    description,
+    required,
+    status: fallbackStatus,
+    fallbackUsed: fallbackStatus !== "missing" ? fallbackName : null
+  };
+}
+function getEnvironmentIntegrationChecklist() {
+  return [
+    checkEnvItem(
+      "SUPABASE_URL",
+      "Supabase Storage",
+      "Supabase project HTTPS endpoint for storage and metadata inserts.",
+      true,
+      "VITE_SUPABASE_URL"
+    ),
+    checkEnvItem(
+      "SUPABASE_ANON_KEY",
+      "Supabase Storage",
+      "Supabase anon key used by the initialized server client.",
+      true,
+      "VITE_SUPABASE_ANON_KEY"
+    ),
+    checkEnvItem(
+      "SUPABASE_STORAGE_BUCKET",
+      "Supabase Storage",
+      "Target bucket name for uploaded department photos and files.",
+      false,
+      "VITE_SUPABASE_STORAGE_BUCKET"
+    ),
+    checkEnvItem(
+      "SUPABASE_PHOTOS_TABLE",
+      "Supabase Storage",
+      "Database table recording uploaded file URLs, branch IDs, and captions.",
+      false,
+      "VITE_SUPABASE_PHOTOS_TABLE"
+    ),
+    checkEnvItem(
+      "RESEND_API_KEY",
+      "Email & Notifications",
+      "Server-side Resend API key for automated onboarding and password reset emails.",
+      false
+    ),
+    checkEnvItem(
+      "EMAIL_FROM",
+      "Email & Notifications",
+      "Verified sender address used on outbound HMS emails.",
+      false
+    ),
+    checkEnvItem(
+      "EMAIL_REPLY_TO",
+      "Email & Notifications",
+      "Reply-To address for staff and guest email replies.",
+      false
+    ),
+    checkEnvItem(
+      "GEMINI_API_KEY",
+      "AI Services",
+      "Optional server-side API key if AI-powered features are enabled.",
+      false
+    ),
+    checkEnvItem(
+      "PAYSTACK_SECRET_KEY",
+      "Payments",
+      "Server-side Paystack secret key for online payment verification and webhooks.",
+      false
+    ),
+    checkEnvItem(
+      "FLUTTERWAVE_SECRET_KEY",
+      "Payments",
+      "Server-side Flutterwave secret key for online settlement verification.",
+      false
+    ),
+    checkEnvItem(
+      "SESSION_SECRET",
+      "Core & Security",
+      "HMAC-SHA256 secret signing staff session tokens across restarts.",
+      true
+    ),
+    checkEnvItem(
+      "APP_URL",
+      "Core & Security",
+      "Canonical public origin URL used in welcome emails and webhook references.",
+      false
+    ),
+    checkEnvItem(
+      "PORT",
+      "Core & Security",
+      "HTTP listening port (managed automatically by Render / hosting runtime).",
+      false
+    )
+  ];
+}
+function isBlockedIpAddress(ip) {
+  const normalized = ip.toLowerCase();
+  if (normalized === "::1" || normalized === "::" || normalized.startsWith("fe80:") || normalized.startsWith("fc") || normalized.startsWith("fd")) {
+    return true;
+  }
+  const v4Match = normalized.startsWith("::ffff:") ? normalized.slice(7) : normalized;
+  if (net2.isIPv4(v4Match)) {
+    const parts = v4Match.split(".").map(Number);
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+  }
+  return false;
+}
+function validateSafeExternalUrl(rawUrl, requireHttps = true) {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed) return "";
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error("Enter a valid URL starting with https://.");
+  }
+  if (requireHttps && parsed.protocol !== "https:") {
+    throw new Error("Webhook and external integration URLs must use https://.");
+  }
+  if (!requireHttps && parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new Error("URL must use https:// or http://.");
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("Embedded credentials in URLs are not permitted.");
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (hostname === "localhost" || hostname.endsWith(".localhost") || hostname.endsWith(".local") || hostname.endsWith(".internal") || hostname === "metadata.google.internal") {
+    throw new Error("Local, private, and internal hostnames are not permitted.");
+  }
+  if (net2.isIP(hostname) && isBlockedIpAddress(hostname)) {
+    throw new Error("Private, loopback, and link-local IP addresses are not permitted.");
+  }
+  return parsed.toString();
+}
+async function assertSafePublicWebhookTarget(rawUrl) {
+  const validated = validateSafeExternalUrl(rawUrl, true);
+  const parsed = new URL(validated);
+  const hostname = parsed.hostname;
+  if (net2.isIP(hostname)) {
+    if (isBlockedIpAddress(hostname)) {
+      throw new Error("Webhook destination resolves to a blocked internal IP address.");
+    }
+    return parsed;
+  }
+  let addresses;
+  try {
+    addresses = await dns.lookup(hostname, { all: true });
+  } catch {
+    throw new Error(`Could not resolve webhook hostname "${hostname}".`);
+  }
+  if (!addresses.length) {
+    throw new Error(`Webhook hostname "${hostname}" did not resolve to a public IP.`);
+  }
+  for (const entry of addresses) {
+    if (isBlockedIpAddress(entry.address)) {
+      throw new Error("Webhook destination resolves to a blocked private or loopback address.");
+    }
+  }
+  return parsed;
+}
+
 // server/routesExtensions.ts
 function computeCorporateSurcharge(subtotalNgn, surchargeType, surchargePct, surchargeFixedNgn) {
   const cleanSub = Math.max(0, Math.round(subtotalNgn));
@@ -10931,362 +11616,629 @@ function registerExtendedRoutes(router, requireStaff) {
       }
     }
   );
-}
-
-// server/emailNotifications.ts
-import crypto5 from "node:crypto";
-var RESET_TOKEN_TTL_HOURS = 24;
-var MAX_OUTBOX_ATTEMPTS = 3;
-var RETRY_BASE_DELAY_MS = 15e3;
-var workerTimer = null;
-var workerRunning = false;
-function escapeHtml(raw) {
-  return String(raw ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
-}
-function hashPasswordResetToken(rawToken) {
-  return crypto5.createHash("sha256").update(String(rawToken || "")).digest("hex");
-}
-function timingSafeTokenHashEqual(providedRawToken, storedHashHex) {
-  const providedHex = hashPasswordResetToken(providedRawToken);
-  const a = Buffer.from(providedHex, "hex");
-  const b = Buffer.from(storedHashHex || "", "hex");
-  if (a.length !== b.length || a.length === 0) return false;
-  return crypto5.timingSafeEqual(a, b);
-}
-function resolveSafeAppOrigin(requestOrigin) {
-  const candidates = [process.env.APP_URL, requestOrigin, `http://127.0.0.1:${process.env.PORT || 3e3}`];
-  for (const raw of candidates) {
-    if (!raw || raw === "MY_APP_URL") continue;
-    try {
-      const parsed = new URL(raw.trim());
-      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
-        return parsed.origin;
+  const buildSettingsPayload = (db, req) => {
+    const settings = ensureSystemSettings(db.systemSettings);
+    const supabaseStatus = getSupabaseConfig();
+    const envChecklist = getEnvironmentIntegrationChecklist();
+    const resendItem = envChecklist.find((i) => i.name === "RESEND_API_KEY");
+    return {
+      settings,
+      envChecklist,
+      supabaseStatus,
+      emailConfigured: resendItem?.status === "configured",
+      inboundCallbackBaseUrl: resolveSafeAppOrigin(req.headers.origin)
+    };
+  };
+  router.get(
+    "/staff/settings",
+    requireStaff(["Super Administrator"]),
+    (req, res) => {
+      const db = getDbSnapshot();
+      res.json(buildSettingsPayload(db, req));
+    }
+  );
+  router.patch(
+    "/staff/settings",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      const body = req.body ?? {};
+      try {
+        const updatedDbSettings = await withTransaction((db) => {
+          const current = ensureSystemSettings(db.systemSettings);
+          const next = {
+            ...current,
+            general: { ...current.general },
+            storage: { ...current.storage },
+            email: { ...current.email },
+            security: { ...current.security },
+            paymentGateways: current.paymentGateways.map((g) => ({ ...g })),
+            externalSites: current.externalSites.map((s) => ({ ...s }))
+          };
+          if (body.general && typeof body.general === "object") {
+            const g = body.general;
+            if (g.appName !== void 0) {
+              const name = sanitizePlainText(g.appName, 120);
+              if (name.length < 3) throw new Error("Application name must be at least 3 characters.");
+              next.general.appName = name;
+            }
+            if (g.primaryDomain !== void 0) {
+              const domain = String(g.primaryDomain || "").trim();
+              next.general.primaryDomain = domain ? validateSafeExternalUrl(domain, false) : "";
+            }
+            if (g.supportEmail !== void 0) {
+              const email = String(g.supportEmail || "").trim().toLowerCase();
+              if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+                throw new Error("Enter a valid support email address.");
+              }
+              next.general.supportEmail = email;
+            }
+            if (g.supportPhone !== void 0) {
+              next.general.supportPhone = sanitizePlainText(g.supportPhone, 40);
+            }
+            if (g.timezone !== void 0) {
+              const tz = sanitizePlainText(g.timezone, 64);
+              if (tz) next.general.timezone = tz;
+            }
+            if (g.currency !== void 0) {
+              const cur = sanitizePlainText(g.currency, 8).toUpperCase();
+              if (cur) next.general.currency = cur;
+            }
+            if (g.standardCheckOutTimeWat !== void 0) {
+              const t = String(g.standardCheckOutTimeWat || "").trim();
+              if (!/^\d{2}:\d{2}$/.test(t)) {
+                throw new Error("Check-out time must be formatted as HH:MM (24-hour WAT).");
+              }
+              next.general.standardCheckOutTimeWat = t;
+              db.securityPolicy.automatedCheckoutTimeWat = t;
+            }
+            if (typeof g.publicBookingEnabled === "boolean") {
+              next.general.publicBookingEnabled = g.publicBookingEnabled;
+            }
+            if (typeof g.maintenanceMode === "boolean") {
+              next.general.maintenanceMode = g.maintenanceMode;
+            }
+            if (g.maintenanceMessage !== void 0) {
+              next.general.maintenanceMessage = sanitizePlainText(g.maintenanceMessage, 240);
+            }
+          }
+          if (body.storage && typeof body.storage === "object") {
+            const st = body.storage;
+            if (st.provider === "Local Encrypted Store" || st.provider === "Supabase Storage" || st.provider === "Hybrid") {
+              next.storage.provider = st.provider;
+            }
+            if (st.maxUploadSizeMb !== void 0) {
+              const n = Number(st.maxUploadSizeMb);
+              if (!Number.isFinite(n) || n < 1 || n > 10) {
+                throw new Error("Max upload size must be between 1 and 10 MB.");
+              }
+              next.storage.maxUploadSizeMb = Math.round(n);
+            }
+            if (st.maxImageDimensionPx !== void 0) {
+              const px = Number(st.maxImageDimensionPx);
+              if (!Number.isFinite(px) || px < 400 || px > 4096) {
+                throw new Error("Max image dimension must be between 400 and 4096 pixels.");
+              }
+              next.storage.maxImageDimensionPx = Math.round(px);
+            }
+            if (Array.isArray(st.allowedMimeTypes)) {
+              const filtered = st.allowedMimeTypes.filter(
+                (m) => ALLOWED_STORAGE_MIMES.includes(m)
+              );
+              if (filtered.length === 0) {
+                throw new Error("At least one image MIME type (JPEG, PNG, or WebP) must remain enabled.");
+              }
+              next.storage.allowedMimeTypes = Array.from(new Set(filtered));
+            }
+            if (typeof st.useSignedUrls === "boolean") {
+              next.storage.useSignedUrls = st.useSignedUrls;
+            }
+            if (st.signedUrlExpirySeconds !== void 0) {
+              const exp = Number(st.signedUrlExpirySeconds);
+              if (!Number.isFinite(exp) || exp < 60 || exp > 86400) {
+                throw new Error("Signed URL expiry must be between 60 and 86,400 seconds.");
+              }
+              next.storage.signedUrlExpirySeconds = Math.round(exp);
+            }
+          }
+          if (body.email && typeof body.email === "object") {
+            const em = body.email;
+            if (em.senderName !== void 0) {
+              next.email.senderName = sanitizePlainText(em.senderName, 80) || "Gladmann Hotel HMS";
+            }
+            if (em.fromAddress !== void 0) {
+              const addr = String(em.fromAddress || "").trim().toLowerCase();
+              if (addr && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(addr)) {
+                throw new Error("Enter a valid From email address.");
+              }
+              next.email.fromAddress = addr;
+            }
+            if (em.replyToAddress !== void 0) {
+              const addr = String(em.replyToAddress || "").trim().toLowerCase();
+              if (addr && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(addr)) {
+                throw new Error("Enter a valid Reply-To email address.");
+              }
+              next.email.replyToAddress = addr;
+            }
+            if (typeof em.welcomeEmailEnabled === "boolean") {
+              next.email.welcomeEmailEnabled = em.welcomeEmailEnabled;
+            }
+            if (em.deliveryMode === "Live Send" || em.deliveryMode === "Queue Only") {
+              next.email.deliveryMode = em.deliveryMode;
+            }
+          }
+          if (Array.isArray(body.paymentGateways)) {
+            const incomingById = /* @__PURE__ */ new Map();
+            for (const g of body.paymentGateways) {
+              if (g && typeof g.id === "string") incomingById.set(g.id, g);
+            }
+            next.paymentGateways = next.paymentGateways.map((existing) => {
+              const patch = incomingById.get(existing.id);
+              if (!patch) return existing;
+              return {
+                ...existing,
+                enabled: typeof patch.enabled === "boolean" ? patch.enabled : existing.enabled,
+                mode: patch.mode === "Live" || patch.mode === "Test" ? patch.mode : existing.mode,
+                settlementCurrency: patch.settlementCurrency !== void 0 ? sanitizePlainText(patch.settlementCurrency, 8).toUpperCase() || existing.settlementCurrency : existing.settlementCurrency
+              };
+            });
+          }
+          if (body.security && typeof body.security === "object") {
+            const sec = body.security;
+            if (typeof sec.mfaRequiredForPrivileged === "boolean") {
+              next.security.mfaRequiredForPrivileged = sec.mfaRequiredForPrivileged;
+              db.securityPolicy.mfaRequiredForPrivileged = sec.mfaRequiredForPrivileged;
+            }
+            if (sec.sessionIdleTimeoutMinutes !== void 0) {
+              const mins = Number(sec.sessionIdleTimeoutMinutes);
+              if (!Number.isFinite(mins) || mins < 5 || mins > 480) {
+                throw new Error("Session idle timeout must be between 5 and 480 minutes.");
+              }
+              next.security.sessionIdleTimeoutMinutes = Math.round(mins);
+              db.securityPolicy.sessionIdleTimeoutMinutes = Math.round(mins);
+            }
+            if (sec.maxFailedLoginAttempts !== void 0) {
+              const attempts = Number(sec.maxFailedLoginAttempts);
+              if (!Number.isFinite(attempts) || attempts < 3 || attempts > 15) {
+                throw new Error("Max failed login attempts must be between 3 and 15.");
+              }
+              next.security.maxFailedLoginAttempts = Math.round(attempts);
+              db.securityPolicy.maxFailedLoginAttempts = Math.round(attempts);
+            }
+            if (Array.isArray(sec.allowedCorsOrigins)) {
+              const validated = [];
+              for (const rawOrigin of sec.allowedCorsOrigins.slice(0, 20)) {
+                const str = String(rawOrigin || "").trim();
+                if (!str) continue;
+                const cleanUrl = new URL(validateSafeExternalUrl(str, false));
+                validated.push(cleanUrl.origin);
+              }
+              next.security.allowedCorsOrigins = Array.from(new Set(validated));
+            }
+          }
+          next.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+          next.updatedByName = actor.name;
+          db.systemSettings = next;
+          recordSecurityAudit(db, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: actor.branchId || "br_vi",
+            action: "System Settings Updated",
+            resourceType: "SystemSettingsConfig",
+            resourceId: "global",
+            summary: `${actor.name} updated system settings sections: ${Object.keys(body).join(", ") || "none"}.`,
+            ipAddress: req.ip
+          });
+          return next;
+        });
+        const payload = buildSettingsPayload(getDbSnapshot(), req);
+        res.json({ ...payload, settings: updatedDbSettings });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to save system settings."
+        });
       }
-    } catch {
     }
-  }
-  return `http://127.0.0.1:${process.env.PORT || 3e3}`;
-}
-function createPasswordResetToken(staffId, email) {
-  const rawToken = crypto5.randomBytes(32).toString("base64url");
-  const now = /* @__PURE__ */ new Date();
-  const expiresAt = new Date(now.getTime() + RESET_TOKEN_TTL_HOURS * 36e5).toISOString();
-  const record = {
-    id: `prt_${now.getTime()}_${crypto5.randomBytes(4).toString("hex")}`,
-    staffId,
-    email: email.trim().toLowerCase(),
-    tokenHash: hashPasswordResetToken(rawToken),
-    expiresAt,
-    usedAt: null,
-    createdAt: now.toISOString()
-  };
-  return { record, rawToken };
-}
-function enqueueStaffWelcomeEmail(db, params) {
-  if (!Array.isArray(db.passwordResetTokens)) db.passwordResetTokens = [];
-  if (!Array.isArray(db.emailOutbox)) db.emailOutbox = [];
-  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  for (const t of db.passwordResetTokens) {
-    if (t.staffId === params.staffId && !t.usedAt) {
-      t.usedAt = nowIso;
+  );
+  router.post(
+    "/staff/settings/external-sites",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      const body = req.body ?? {};
+      const name = sanitizePlainText(body.name, 100);
+      const categoryRaw = String(body.category || "Custom Integration");
+      const category = ALLOWED_EXTERNAL_SITE_CATEGORIES.includes(categoryRaw) ? categoryRaw : "Custom Integration";
+      if (name.length < 2) {
+        res.status(400).json({ error: "Provide a name for the external site or webhook integration." });
+        return;
+      }
+      try {
+        const siteUrl = body.siteUrl ? validateSafeExternalUrl(String(body.siteUrl), false) : "";
+        const webhookUrl = body.webhookUrl ? validateSafeExternalUrl(String(body.webhookUrl), true) : "";
+        if (!siteUrl && !webhookUrl) {
+          throw new Error("Provide at least a Site URL or an HTTPS Webhook URL.");
+        }
+        const eventsRaw = Array.isArray(body.events) ? body.events : [];
+        const events = Array.from(
+          new Set(
+            eventsRaw.filter(
+              (e) => ALLOWED_WEBHOOK_EVENTS.includes(e)
+            )
+          )
+        );
+        const notes = sanitizePlainText(body.notes || "", 260);
+        const enabled = body.enabled !== false;
+        const created = await withTransaction((db) => {
+          const settings = ensureSystemSettings(db.systemSettings);
+          const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+          const entry = {
+            id: `ext_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            name,
+            category,
+            siteUrl,
+            webhookUrl,
+            events,
+            enabled,
+            notes,
+            lastPingStatus: null,
+            lastPingCode: null,
+            lastPingLatencyMs: null,
+            lastPingAt: null,
+            lastPingMessage: null,
+            createdAt: nowIso,
+            updatedAt: nowIso
+          };
+          settings.externalSites.unshift(entry);
+          settings.updatedAt = nowIso;
+          settings.updatedByName = actor.name;
+          db.systemSettings = settings;
+          recordSecurityAudit(db, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: actor.branchId || "br_vi",
+            action: "External Site Integration Added",
+            resourceType: "ExternalSiteIntegration",
+            resourceId: entry.id,
+            summary: `${actor.name} added external site integration "${entry.name}" (${entry.category}).`,
+            ipAddress: req.ip
+          });
+          return entry;
+        });
+        res.status(201).json({ site: created, ...buildSettingsPayload(getDbSnapshot(), req) });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to add external site integration."
+        });
+      }
     }
-  }
-  const { record: tokenRecord, rawToken } = createPasswordResetToken(params.staffId, params.email);
-  db.passwordResetTokens.unshift(tokenRecord);
-  const branch = db.branches.find((b) => b.id === params.branchId);
-  const branchName = branch ? `${branch.name} (${branch.code})` : params.branchId;
-  const safeOrigin = resolveSafeAppOrigin(params.appOrigin);
-  const job = {
-    id: `emj_${Date.now()}_${crypto5.randomBytes(4).toString("hex")}`,
-    jobType: "staff_welcome_reset",
-    recipientEmail: params.email.trim().toLowerCase(),
-    recipientName: params.name,
-    username: params.username,
-    staffId: params.staffId,
-    staffCode: params.staffCode,
-    role: params.role,
-    branchName,
-    loginUrl: `${safeOrigin}/`,
-    resetUrlBase: `${safeOrigin}/reset-password`,
-    resetTokenId: tokenRecord.id,
-    // Encrypted at rest strictly until delivery completes, then deleted immediately.
-    encryptedResetToken: encryptSensitive(rawToken),
-    status: "Pending",
-    attempts: 0,
-    maxAttempts: MAX_OUTBOX_ATTEMPTS,
-    nextAttemptAt: nowIso,
-    lastError: null,
-    providerMessageId: null,
-    createdAt: nowIso,
-    sentAt: null
-  };
-  db.emailOutbox.unshift(job);
-  return job;
-}
-function buildStaffWelcomeEmail(params) {
-  const ttl = params.expiresInHours ?? RESET_TOKEN_TTL_HOURS;
-  const safeName = escapeHtml(params.recipientName);
-  const safeUsername = params.username ? escapeHtml(params.username) : "";
-  const safeCode = escapeHtml(params.staffCode);
-  const safeRole = escapeHtml(params.role);
-  const safeBranch = escapeHtml(params.branchName);
-  const safeLoginUrl = escapeHtml(params.loginUrl);
-  const safeResetUrl = escapeHtml(params.resetUrl);
-  const subject = `Welcome to Gladmann Hotel HMS \u2014 Set Your Password (${params.staffCode})`;
-  const html = `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${escapeHtml(subject)}</title>
-</head>
-<body style="margin:0;padding:0;background-color:#F4F6F8;font-family:Arial,Helvetica,sans-serif;color:#1E293B;">
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:32px 16px;">
-    <tr>
-      <td align="center">
-        <table role="presentation" width="600" cellspacing="0" cellpadding="0" style="max-width:600px;width:100%;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:8px;overflow:hidden;">
-          <tr>
-            <td style="background:#0B192C;padding:24px 32px;border-bottom:3px solid #C59B43;">
-              <p style="margin:0;font-size:11px;letter-spacing:2px;text-transform:uppercase;color:#D6B265;font-weight:bold;">
-                Gladmann Hotel Group
-              </p>
-              <h1 style="margin:6px 0 0;font-size:20px;color:#FFFFFF;font-weight:700;">
-                Your Staff Account Is Ready
-              </h1>
-            </td>
-          </tr>
-          <tr>
-            <td style="padding:28px 32px;font-size:14px;line-height:1.6;">
-              <p style="margin:0 0 16px;">Hello <strong>${safeName}</strong>,</p>
-              <p style="margin:0 0 16px;">
-                An administrator has provisioned your staff account on the <strong>Gladmann Hotel Management System (HMS)</strong>.
-                For your security, please reset your initial password before signing in for the first time.
-              </p>
-              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#F8F9FA;border:1px solid #E2E8F0;border-radius:6px;margin:16px 0 24px;">
-                <tr>
-                  <td style="padding:14px 18px;font-size:13px;">
-                    ${safeUsername ? `<p style="margin:0 0 6px;"><strong>Sign-In Username:</strong> <span style="font-family:monospace;">${safeUsername}</span></p>` : ""}
-                    <p style="margin:0 0 6px;"><strong>Staff Code:</strong> <span style="font-family:monospace;">${safeCode}</span></p>
-                    <p style="margin:0 0 6px;"><strong>Role / User Group:</strong> ${safeRole}</p>
-                    <p style="margin:0;"><strong>Branch:</strong> ${safeBranch}</p>
-                  </td>
-                </tr>
-              </table>
-              <table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 0 20px;">
-                <tr>
-                  <td style="background:#0B192C;border-radius:6px;">
-                    <a href="${safeResetUrl}" style="display:inline-block;padding:12px 24px;color:#FFFFFF;text-decoration:none;font-weight:bold;font-size:14px;">
-                      Reset Your Password
-                    </a>
-                  </td>
-                </tr>
-              </table>
-              <p style="margin:0 0 12px;font-size:13px;color:#475569;">
-                After setting your new password, sign in here:<br />
-                <a href="${safeLoginUrl}" style="color:#A8802B;font-weight:bold;text-decoration:underline;">${safeLoginUrl}</a>
-              </p>
-              <p style="margin:16px 0 0;font-size:12px;color:#64748B;border-top:1px solid #E2E8F0;padding-top:16px;">
-                <strong>Security Notice:</strong> This password reset link is single-use and expires in <strong>${ttl} hours</strong>.
-                Never share your password or verification link with anyone. If you did not expect this email, contact IT / Super Administration immediately.
-              </p>
-            </td>
-          </tr>
-          <tr>
-            <td style="background:#F8F9FA;padding:14px 32px;font-size:11px;color:#64748B;text-align:center;border-top:1px solid #E2E8F0;">
-              Gladmann Hotel Management System &bull; Automated Security Notification
-            </td>
-          </tr>
-        </table>
-      </td>
-    </tr>
-  </table>
-</body>
-</html>`;
-  const text = [
-    `Hello ${params.recipientName},`,
-    "",
-    "An administrator has created your account on the Gladmann Hotel Management System (HMS).",
-    "For your security, please reset your initial password before signing in.",
-    "",
-    ...params.username ? [`Sign-In Username: ${params.username}`] : [],
-    `Staff Code: ${params.staffCode}`,
-    `Role: ${params.role}`,
-    `Branch: ${params.branchName}`,
-    "",
-    `1. Reset your password (single-use link, expires in ${ttl} hours):`,
-    params.resetUrl,
-    "",
-    "2. Sign in at the HMS login page:",
-    params.loginUrl,
-    "",
-    "Security Notice: Never share your password or this link. If you were not expecting this account, contact your Super Administrator immediately."
-  ].join("\n");
-  return { subject, html, text };
-}
-async function sendEmailViaProvider(params) {
-  const apiKey = (process.env.RESEND_API_KEY || "").trim();
-  const from = (process.env.EMAIL_FROM || "Gladmann Hotel HMS <noreply@gladmannhotel.ng>").trim();
-  const replyTo = (process.env.EMAIL_REPLY_TO || "").trim();
-  if (!apiKey || apiKey === "REPLACE_WITH_RESEND_API_KEY") {
-    return {
-      delivered: false,
-      skipped: true,
-      messageId: "dev-email-skipped",
-      error: "RESEND_API_KEY is not configured; email delivery skipped in this environment."
-    };
-  }
-  try {
-    const res = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        from,
-        to: [params.to],
-        ...replyTo ? { reply_to: replyTo } : {},
-        subject: params.subject,
-        html: params.html,
-        text: params.text
-      })
-    });
-    if (!res.ok) {
-      const errText = await res.text().catch(() => "");
-      return {
-        delivered: false,
-        error: `Email provider returned HTTP ${res.status}${errText ? `: ${errText.slice(0, 140)}` : ""}`
-      };
+  );
+  router.patch(
+    "/staff/settings/external-sites/:id",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      const body = req.body ?? {};
+      try {
+        const updated = await withTransaction((db) => {
+          const settings = ensureSystemSettings(db.systemSettings);
+          const idx = settings.externalSites.findIndex((s) => s.id === req.params.id);
+          if (idx === -1) throw new Error("External site integration not found.");
+          const existing = settings.externalSites[idx];
+          const nextSiteUrl = body.siteUrl !== void 0 ? String(body.siteUrl || "").trim() ? validateSafeExternalUrl(String(body.siteUrl), false) : "" : existing.siteUrl;
+          const nextWebhookUrl = body.webhookUrl !== void 0 ? String(body.webhookUrl || "").trim() ? validateSafeExternalUrl(String(body.webhookUrl), true) : "" : existing.webhookUrl;
+          if (!nextSiteUrl && !nextWebhookUrl) {
+            throw new Error("Integration must retain either a Site URL or an HTTPS Webhook URL.");
+          }
+          const categoryRaw = body.category;
+          const nextCategory = categoryRaw && ALLOWED_EXTERNAL_SITE_CATEGORIES.includes(categoryRaw) ? categoryRaw : existing.category;
+          const nextEvents = Array.isArray(body.events) ? Array.from(
+            new Set(
+              body.events.filter(
+                (e) => ALLOWED_WEBHOOK_EVENTS.includes(e)
+              )
+            )
+          ) : existing.events;
+          const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+          const next = {
+            ...existing,
+            name: body.name !== void 0 ? sanitizePlainText(body.name, 100) || existing.name : existing.name,
+            category: nextCategory,
+            siteUrl: nextSiteUrl,
+            webhookUrl: nextWebhookUrl,
+            events: nextEvents,
+            enabled: typeof body.enabled === "boolean" ? body.enabled : existing.enabled,
+            notes: body.notes !== void 0 ? sanitizePlainText(body.notes, 260) : existing.notes,
+            updatedAt: nowIso
+          };
+          settings.externalSites[idx] = next;
+          settings.updatedAt = nowIso;
+          settings.updatedByName = actor.name;
+          db.systemSettings = settings;
+          recordSecurityAudit(db, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: actor.branchId || "br_vi",
+            action: "External Site Integration Updated",
+            resourceType: "ExternalSiteIntegration",
+            resourceId: next.id,
+            summary: `${actor.name} updated external site "${next.name}" (enabled=${next.enabled}).`,
+            ipAddress: req.ip
+          });
+          return next;
+        });
+        res.json({ site: updated, ...buildSettingsPayload(getDbSnapshot(), req) });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to update external site integration."
+        });
+      }
     }
-    const body = await res.json().catch(() => ({}));
-    return { delivered: true, messageId: body.id || "resend-ok" };
-  } catch (err) {
-    return {
-      delivered: false,
-      error: err instanceof Error ? err.message.slice(0, 180) : "Network error calling email provider."
-    };
-  }
-}
-async function processEmailOutboxJob(jobId) {
-  const snapshot = getDbSnapshot();
-  const job = (snapshot.emailOutbox || []).find((j) => j.id === jobId);
-  if (!job || job.status !== "Pending") return;
-  const rawToken = job.encryptedResetToken ? decryptSensitive(job.encryptedResetToken) : "";
-  if (!rawToken) {
-    await withTransaction((db) => {
-      const target = (db.emailOutbox || []).find((j) => j.id === jobId);
-      if (!target) return;
-      target.status = "Failed";
-      target.lastError = "Missing reset token payload.";
-      delete target.encryptedResetToken;
-      const staff = db.staff.find((s) => s.id === target.staffId);
-      if (staff) staff.onboardingEmailStatus = "Failed";
-    });
-    return;
-  }
-  const resetUrl = `${job.resetUrlBase}?token=${encodeURIComponent(rawToken)}`;
-  const email = buildStaffWelcomeEmail({
-    recipientName: job.recipientName,
-    username: job.username,
-    staffCode: job.staffCode,
-    role: job.role,
-    branchName: job.branchName,
-    loginUrl: job.loginUrl,
-    resetUrl
-  });
-  const outcome = await sendEmailViaProvider({
-    to: job.recipientEmail,
-    subject: email.subject,
-    html: email.html,
-    text: email.text
-  });
-  const now = Date.now();
-  const nowIso = new Date(now).toISOString();
-  await withTransaction((db) => {
-    const target = (db.emailOutbox || []).find((j) => j.id === jobId);
-    if (!target) return;
-    target.attempts += 1;
-    const staff = db.staff.find((s) => s.id === target.staffId);
-    if (outcome.delivered) {
-      target.status = "Sent";
-      target.sentAt = nowIso;
-      target.lastError = null;
-      target.providerMessageId = outcome.messageId || null;
-      delete target.encryptedResetToken;
-      if (staff) staff.onboardingEmailStatus = "Sent";
-      recordSecurityAudit(db, {
-        actorStaffId: "system_email_worker",
-        actorName: "HMS Email Worker",
-        actorRole: "System",
-        branchId: staff?.branchId || "br_vi",
-        action: "Onboarding Email Sent",
-        resourceType: "StaffUser",
-        resourceId: target.staffCode,
-        summary: `Sent welcome & password-reset link email to ${target.recipientEmail} (msgId=${target.providerMessageId}).`
+  );
+  router.delete(
+    "/staff/settings/external-sites/:id",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      try {
+        await withTransaction((db) => {
+          const settings = ensureSystemSettings(db.systemSettings);
+          const idx = settings.externalSites.findIndex((s) => s.id === req.params.id);
+          if (idx === -1) throw new Error("External site integration not found.");
+          const [removed] = settings.externalSites.splice(idx, 1);
+          settings.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+          settings.updatedByName = actor.name;
+          db.systemSettings = settings;
+          recordSecurityAudit(db, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: actor.branchId || "br_vi",
+            action: "External Site Integration Removed",
+            resourceType: "ExternalSiteIntegration",
+            resourceId: removed.id,
+            summary: `${actor.name} removed external site integration "${removed.name}".`,
+            ipAddress: req.ip
+          });
+        });
+        res.json({ ok: true, ...buildSettingsPayload(getDbSnapshot(), req) });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to delete external site integration."
+        });
+      }
+    }
+  );
+  router.post(
+    "/staff/settings/test-supabase",
+    requireStaff(["Super Administrator"]),
+    async (_req, res) => {
+      const cfg = getSupabaseConfig();
+      const client = getSupabaseClient();
+      if (!cfg.configured || !client) {
+        res.status(503).json({
+          ok: false,
+          configured: false,
+          bucket: cfg.bucket,
+          tableName: cfg.tableName,
+          message: "Supabase environment variables (SUPABASE_URL and SUPABASE_ANON_KEY) are not configured on the server."
+        });
+        return;
+      }
+      const startMs = Date.now();
+      let storageOk = false;
+      let storageMessage = "";
+      let tableOk = false;
+      let tableMessage = "";
+      try {
+        const { error: storageErr } = await client.storage.from(cfg.bucket).list("", { limit: 1 });
+        if (storageErr) {
+          storageMessage = storageErr.message;
+        } else {
+          storageOk = true;
+          storageMessage = `Bucket "${cfg.bucket}" reachable.`;
+        }
+      } catch (err) {
+        storageMessage = err instanceof Error ? err.message : "Storage probe failed.";
+      }
+      try {
+        const { error: tableErr } = await client.from(cfg.tableName).select("id").limit(1);
+        if (tableErr) {
+          tableMessage = tableErr.message;
+        } else {
+          tableOk = true;
+          tableMessage = `Table "${cfg.tableName}" reachable.`;
+        }
+      } catch (err) {
+        tableMessage = err instanceof Error ? err.message : "Database table probe failed.";
+      }
+      res.json({
+        ok: storageOk && tableOk,
+        configured: true,
+        latencyMs: Date.now() - startMs,
+        bucket: cfg.bucket,
+        tableName: cfg.tableName,
+        storageOk,
+        storageMessage,
+        tableOk,
+        tableMessage
       });
-      return;
     }
-    if (outcome.skipped) {
-      target.status = "Failed";
-      target.lastError = outcome.error || "Email provider not configured.";
-      delete target.encryptedResetToken;
-      if (staff) staff.onboardingEmailStatus = "Skipped";
-      return;
-    }
-    if (target.attempts >= target.maxAttempts) {
-      target.status = "Failed";
-      target.lastError = outcome.error || "Max retry attempts reached.";
-      delete target.encryptedResetToken;
-      if (staff) staff.onboardingEmailStatus = "Failed";
-      recordSecurityAudit(db, {
-        actorStaffId: "system_email_worker",
-        actorName: "HMS Email Worker",
-        actorRole: "System",
-        branchId: staff?.branchId || "br_vi",
-        action: "Onboarding Email Failed",
-        resourceType: "StaffUser",
-        resourceId: target.staffCode,
-        summary: `Failed to deliver welcome email to ${target.recipientEmail} after ${target.attempts} attempts.`
+  );
+  router.post(
+    "/staff/settings/test-webhook",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      const siteId = String(req.body?.siteId || "").trim();
+      if (!siteId) {
+        res.status(400).json({ error: "Select an external site integration to ping." });
+        return;
+      }
+      const db = getDbSnapshot();
+      const settings = ensureSystemSettings(db.systemSettings);
+      const target = settings.externalSites.find((s) => s.id === siteId);
+      if (!target) {
+        res.status(404).json({ error: "External site integration not found." });
+        return;
+      }
+      if (!target.webhookUrl) {
+        res.status(400).json({ error: "This integration does not have an HTTPS webhook URL configured." });
+        return;
+      }
+      let safeTarget;
+      try {
+        safeTarget = await assertSafePublicWebhookTarget(target.webhookUrl);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : "Blocked webhook destination." });
+        return;
+      }
+      const startMs = Date.now();
+      let pingOk = false;
+      let statusCode = null;
+      let message = "";
+      try {
+        const response = await fetch(safeTarget.toString(), {
+          method: "POST",
+          redirect: "manual",
+          signal: AbortSignal.timeout(5e3),
+          headers: {
+            "Content-Type": "application/json",
+            "X-Gladmann-Event": "settings.ping",
+            "X-Gladmann-Integration-Id": target.id
+          },
+          body: JSON.stringify({
+            event: "settings.ping",
+            integrationId: target.id,
+            integrationName: target.name,
+            sentAt: (/* @__PURE__ */ new Date()).toISOString(),
+            sentBy: actor.name
+          })
+        });
+        statusCode = response.status;
+        pingOk = response.status >= 200 && response.status < 300;
+        message = pingOk ? `Endpoint acknowledged ping with HTTP ${response.status}.` : `Endpoint responded with HTTP ${response.status}.`;
+      } catch (err) {
+        message = err instanceof Error ? `Ping failed: ${err.message}` : "Webhook ping failed.";
+      }
+      const latencyMs = Date.now() - startMs;
+      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      await withTransaction((txDb) => {
+        const txSettings = ensureSystemSettings(txDb.systemSettings);
+        const idx = txSettings.externalSites.findIndex((s) => s.id === siteId);
+        if (idx !== -1) {
+          txSettings.externalSites[idx] = {
+            ...txSettings.externalSites[idx],
+            lastPingStatus: pingOk ? "ok" : "failed",
+            lastPingCode: statusCode,
+            lastPingLatencyMs: latencyMs,
+            lastPingAt: nowIso,
+            lastPingMessage: message,
+            updatedAt: nowIso
+          };
+          txDb.systemSettings = txSettings;
+        }
+        recordSecurityAudit(txDb, {
+          actorStaffId: actor.id,
+          actorName: actor.name,
+          actorRole: actor.role,
+          branchId: actor.branchId || "br_vi",
+          action: "External Webhook Ping Tested",
+          resourceType: "ExternalSiteIntegration",
+          resourceId: target.id,
+          summary: `${actor.name} tested webhook for "${target.name}" -> ${pingOk ? "OK" : "FAILED"} (${statusCode ?? "no status"}, ${latencyMs}ms).`,
+          ipAddress: req.ip
+        });
       });
-    } else {
-      const backoffMs = RETRY_BASE_DELAY_MS * Math.pow(3, target.attempts - 1);
-      const jitterMs = Math.floor(Math.random() * 2e3);
-      target.nextAttemptAt = new Date(now + backoffMs + jitterMs).toISOString();
-      target.lastError = outcome.error || "Transient email delivery failure.";
+      res.json({
+        ok: pingOk,
+        statusCode,
+        latencyMs,
+        message,
+        ...buildSettingsPayload(getDbSnapshot(), req)
+      });
     }
-  });
-}
-async function processDueEmailOutboxJobs() {
-  if (workerRunning) return;
-  workerRunning = true;
-  try {
-    const nowMs = Date.now();
-    const snapshot = getDbSnapshot();
-    const dueIds = (snapshot.emailOutbox || []).filter((j) => j.status === "Pending" && new Date(j.nextAttemptAt).getTime() <= nowMs).slice(0, 10).map((j) => j.id);
-    for (const id of dueIds) {
-      await processEmailOutboxJob(id);
+  );
+  router.post(
+    "/staff/settings/test-email",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      const resendKey = String(process.env.RESEND_API_KEY || "").trim();
+      const configured = Boolean(resendKey) && !resendKey.includes("REPLACE_WITH_");
+      if (!configured) {
+        res.json({
+          ok: false,
+          configured: false,
+          message: "RESEND_API_KEY is not configured on the server yet. Onboarding emails will remain safely queued until RESEND_API_KEY is set in Render environment variables."
+        });
+        return;
+      }
+      const recipient = String(actor.email || "").trim().toLowerCase();
+      if (!recipient || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
+        res.status(400).json({
+          ok: false,
+          configured: true,
+          message: "Your Super Administrator account does not have a valid contact email configured."
+        });
+        return;
+      }
+      const settings = ensureSystemSettings(getDbSnapshot().systemSettings);
+      const fromAddress = String(process.env.EMAIL_FROM || "").trim() || `${settings.email.senderName} <${settings.email.fromAddress || "noreply@gladmannhotel.ng"}>`;
+      try {
+        const response = await fetch("https://api.resend.com/emails", {
+          method: "POST",
+          signal: AbortSignal.timeout(7e3),
+          headers: {
+            Authorization: `Bearer ${resendKey}`,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            from: fromAddress,
+            to: [recipient],
+            reply_to: settings.email.replyToAddress || void 0,
+            subject: "Gladmann HMS \u2014 Test Email Delivery Verification",
+            html: `<p>Hello ${actor.name.replace(/[<>&]/g, "")},</p><p>This test confirms outbound email delivery is properly configured for <strong>${settings.general.appName.replace(/[<>&]/g, "")}</strong>.</p>`
+          })
+        });
+        if (!response.ok) {
+          res.status(502).json({
+            ok: false,
+            configured: true,
+            message: `Email provider returned HTTP ${response.status}. Verify EMAIL_FROM domain verification and RESEND_API_KEY.`
+          });
+          return;
+        }
+        await withTransaction((txDb) => {
+          recordSecurityAudit(txDb, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: actor.branchId || "br_vi",
+            action: "Test Email Delivery Sent",
+            resourceType: "SystemSettingsConfig",
+            resourceId: "email",
+            summary: `${actor.name} triggered a live email delivery test to their own staff email.`,
+            ipAddress: req.ip
+          });
+        });
+        res.json({
+          ok: true,
+          configured: true,
+          message: `Test email dispatched to ${recipient}.`
+        });
+      } catch (err) {
+        res.status(502).json({
+          ok: false,
+          configured: true,
+          message: err instanceof Error ? err.message : "Unable to reach email provider."
+        });
+      }
     }
-  } catch (err) {
-    console.error("Email outbox worker error:", err);
-  } finally {
-    workerRunning = false;
-  }
-}
-function scheduleOutboxDispatch(jobId) {
-  setImmediate(() => {
-    processEmailOutboxJob(jobId).catch((err) => {
-      console.error("Async welcome email dispatch error:", err);
-    });
-  });
-}
-function startEmailOutboxWorker() {
-  if (workerTimer) return;
-  workerTimer = setInterval(() => {
-    processDueEmailOutboxJobs().catch((err) => {
-      console.error("Scheduled email outbox sweep error:", err);
-    });
-  }, 3e4);
-  workerTimer.unref?.();
+  );
 }
 
 // server/routes.ts

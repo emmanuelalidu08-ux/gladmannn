@@ -49,6 +49,7 @@ import type {
   StaffNotification,
   StaffSession,
   StockRequisition,
+  SystemSettingsConfig,
   UtilityLogEntry,
   VoidRequest,
 } from '../src/types/hotel.ts';
@@ -112,6 +113,7 @@ export interface HotelDatabase {
   departmentAttachments?: DepartmentAttachmentRecord[];
   passwordResetTokens?: PasswordResetTokenRecord[];
   emailOutbox?: EmailOutboxJob[];
+  systemSettings?: SystemSettingsConfig;
   ledgerTransactions: LedgerTransaction[];
   expenses: ExpenseRecord[];
   approvals: ApprovalRequest[];

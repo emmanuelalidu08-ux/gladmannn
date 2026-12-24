@@ -962,6 +962,101 @@ export const api = {
     request<{ ok: boolean }>(`/api/staff/attachments/${id}`, {
       method: 'DELETE',
     }),
+
+  // Super Administrator System Settings & Integrations
+  getSystemSettings: () =>
+    request<import('../types/hotel').SystemSettingsPayload>('/api/staff/settings'),
+
+  updateSystemSettings: (patch: {
+    general?: Partial<import('../types/hotel').SystemSettingsConfig['general']>;
+    storage?: Partial<import('../types/hotel').SystemSettingsConfig['storage']>;
+    email?: Partial<import('../types/hotel').SystemSettingsConfig['email']>;
+    paymentGateways?: Array<Partial<import('../types/hotel').PaymentGatewaySetting> & { id: string }>;
+    security?: Partial<import('../types/hotel').SystemSettingsConfig['security']>;
+  }) =>
+    request<import('../types/hotel').SystemSettingsPayload>('/api/staff/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  addExternalSite: (payload: {
+    name: string;
+    category: import('../types/hotel').ExternalSiteCategory;
+    siteUrl?: string;
+    webhookUrl?: string;
+    events?: import('../types/hotel').WebhookEventType[];
+    enabled?: boolean;
+    notes?: string;
+  }) =>
+    request<
+      import('../types/hotel').SystemSettingsPayload & {
+        site: import('../types/hotel').ExternalSiteIntegration;
+      }
+    >('/api/staff/settings/external-sites', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateExternalSite: (
+    id: string,
+    patch: Partial<{
+      name: string;
+      category: import('../types/hotel').ExternalSiteCategory;
+      siteUrl: string;
+      webhookUrl: string;
+      events: import('../types/hotel').WebhookEventType[];
+      enabled: boolean;
+      notes: string;
+    }>
+  ) =>
+    request<
+      import('../types/hotel').SystemSettingsPayload & {
+        site: import('../types/hotel').ExternalSiteIntegration;
+      }
+    >(`/api/staff/settings/external-sites/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  deleteExternalSite: (id: string) =>
+    request<import('../types/hotel').SystemSettingsPayload & { ok: boolean }>(
+      `/api/staff/settings/external-sites/${id}`,
+      { method: 'DELETE' }
+    ),
+
+  testSupabaseConnection: () =>
+    request<{
+      ok: boolean;
+      configured: boolean;
+      latencyMs?: number;
+      bucket: string;
+      tableName: string;
+      storageOk?: boolean;
+      storageMessage?: string;
+      tableOk?: boolean;
+      tableMessage?: string;
+      message?: string;
+    }>('/api/staff/settings/test-supabase', { method: 'POST' }),
+
+  testExternalSiteWebhook: (siteId: string) =>
+    request<
+      import('../types/hotel').SystemSettingsPayload & {
+        ok: boolean;
+        statusCode: number | null;
+        latencyMs: number;
+        message: string;
+      }
+    >('/api/staff/settings/test-webhook', {
+      method: 'POST',
+      body: JSON.stringify({ siteId }),
+    }),
+
+  testEmailDelivery: () =>
+    request<{
+      ok: boolean;
+      configured: boolean;
+      message: string;
+    }>('/api/staff/settings/test-email', { method: 'POST' }),
 };
 
 export function subscribeToHotelEvents(onSync: () => void): () => void {

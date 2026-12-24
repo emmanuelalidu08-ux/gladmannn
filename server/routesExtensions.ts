@@ -6,6 +6,8 @@ import type {
   DepartmentName,
   EventBooking,
   EventServiceLine,
+  ExternalSiteCategory,
+  ExternalSiteIntegration,
   Folio,
   GoodsReceivedNote,
   ImageAttachment,
@@ -13,6 +15,7 @@ import type {
   MaintenancePurchaseStage,
   MaintenanceRepairRecord,
   NetworkRestrictionMode,
+  PaymentGatewaySetting,
   PaymentMethod,
   PurchaseRequest,
   PurchaseRequestStage,
@@ -22,9 +25,11 @@ import type {
   StaffUser,
   StayExtensionRecord,
   SurchargeType,
+  SystemSettingsConfig,
   UnifiedDepartmentAttachment,
   UtilityCategory,
   UtilityLogEntry,
+  WebhookEventType,
 } from '../src/types/hotel.ts';
 import {
   decryptSensitive,
@@ -52,8 +57,18 @@ import {
   withTransaction,
 } from './db.ts';
 import { buildScheduledCheckOutIso } from './seedExtensions.ts';
-import { getSupabaseConfig, SupabaseConfigError } from './supabaseClient.ts';
+import { getSupabaseClient, getSupabaseConfig, SupabaseConfigError } from './supabaseClient.ts';
 import { handleSupabaseFileUpload } from './supabaseUpload.ts';
+import { resolveSafeAppOrigin } from './emailNotifications.ts';
+import {
+  ALLOWED_EXTERNAL_SITE_CATEGORIES,
+  ALLOWED_STORAGE_MIMES,
+  ALLOWED_WEBHOOK_EVENTS,
+  assertSafePublicWebhookTarget,
+  ensureSystemSettings,
+  getEnvironmentIntegrationChecklist,
+  validateSafeExternalUrl,
+} from './systemSettings.ts';
 import { addDaysToDateString, getLagosDateString, getLagosShiftDate, getLagosShiftDateFromIso } from './time.ts';
 import type { HotelDatabase } from './seed.ts';
 
@@ -4457,6 +4472,708 @@ export function registerExtendedRoutes(router: express.Router, requireStaff: Req
         }
         res.status(400).json({
           error: err instanceof Error ? err.message : 'Unable to upload file to Supabase Storage.',
+        });
+      }
+    }
+  );
+
+  // =========================================================================
+  // SYSTEM SETTINGS & INTEGRATIONS — SUPER ADMINISTRATOR ONLY
+  // =========================================================================
+  const buildSettingsPayload = (db: HotelDatabase, req: express.Request) => {
+    const settings = ensureSystemSettings(db.systemSettings);
+    const supabaseStatus = getSupabaseConfig();
+    const envChecklist = getEnvironmentIntegrationChecklist();
+    const resendItem = envChecklist.find((i) => i.name === 'RESEND_API_KEY');
+    return {
+      settings,
+      envChecklist,
+      supabaseStatus,
+      emailConfigured: resendItem?.status === 'configured',
+      inboundCallbackBaseUrl: resolveSafeAppOrigin(req.headers.origin as string | undefined),
+    };
+  };
+
+  router.get(
+    '/staff/settings',
+    requireStaff(['Super Administrator']),
+    (req: AuthedRequest, res) => {
+      const db = getDbSnapshot();
+      res.json(buildSettingsPayload(db, req));
+    }
+  );
+
+  router.patch(
+    '/staff/settings',
+    requireStaff(['Super Administrator']),
+    async (req: AuthedRequest, res) => {
+      const actor = req.staffUser!;
+      const body = req.body ?? {};
+
+      try {
+        const updatedDbSettings = await withTransaction((db) => {
+          const current = ensureSystemSettings(db.systemSettings);
+          const next: SystemSettingsConfig = {
+            ...current,
+            general: { ...current.general },
+            storage: { ...current.storage },
+            email: { ...current.email },
+            security: { ...current.security },
+            paymentGateways: current.paymentGateways.map((g) => ({ ...g })),
+            externalSites: current.externalSites.map((s) => ({ ...s })),
+          };
+
+          if (body.general && typeof body.general === 'object') {
+            const g = body.general;
+            if (g.appName !== undefined) {
+              const name = sanitizePlainText(g.appName, 120);
+              if (name.length < 3) throw new Error('Application name must be at least 3 characters.');
+              next.general.appName = name;
+            }
+            if (g.primaryDomain !== undefined) {
+              const domain = String(g.primaryDomain || '').trim();
+              next.general.primaryDomain = domain ? validateSafeExternalUrl(domain, false) : '';
+            }
+            if (g.supportEmail !== undefined) {
+              const email = String(g.supportEmail || '').trim().toLowerCase();
+              if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+                throw new Error('Enter a valid support email address.');
+              }
+              next.general.supportEmail = email;
+            }
+            if (g.supportPhone !== undefined) {
+              next.general.supportPhone = sanitizePlainText(g.supportPhone, 40);
+            }
+            if (g.timezone !== undefined) {
+              const tz = sanitizePlainText(g.timezone, 64);
+              if (tz) next.general.timezone = tz;
+            }
+            if (g.currency !== undefined) {
+              const cur = sanitizePlainText(g.currency, 8).toUpperCase();
+              if (cur) next.general.currency = cur;
+            }
+            if (g.standardCheckOutTimeWat !== undefined) {
+              const t = String(g.standardCheckOutTimeWat || '').trim();
+              if (!/^\d{2}:\d{2}$/.test(t)) {
+                throw new Error('Check-out time must be formatted as HH:MM (24-hour WAT).');
+              }
+              next.general.standardCheckOutTimeWat = t;
+              db.securityPolicy.automatedCheckoutTimeWat = t;
+            }
+            if (typeof g.publicBookingEnabled === 'boolean') {
+              next.general.publicBookingEnabled = g.publicBookingEnabled;
+            }
+            if (typeof g.maintenanceMode === 'boolean') {
+              next.general.maintenanceMode = g.maintenanceMode;
+            }
+            if (g.maintenanceMessage !== undefined) {
+              next.general.maintenanceMessage = sanitizePlainText(g.maintenanceMessage, 240);
+            }
+          }
+
+          if (body.storage && typeof body.storage === 'object') {
+            const st = body.storage;
+            if (
+              st.provider === 'Local Encrypted Store' ||
+              st.provider === 'Supabase Storage' ||
+              st.provider === 'Hybrid'
+            ) {
+              next.storage.provider = st.provider;
+            }
+            if (st.maxUploadSizeMb !== undefined) {
+              const n = Number(st.maxUploadSizeMb);
+              if (!Number.isFinite(n) || n < 1 || n > 10) {
+                throw new Error('Max upload size must be between 1 and 10 MB.');
+              }
+              next.storage.maxUploadSizeMb = Math.round(n);
+            }
+            if (st.maxImageDimensionPx !== undefined) {
+              const px = Number(st.maxImageDimensionPx);
+              if (!Number.isFinite(px) || px < 400 || px > 4096) {
+                throw new Error('Max image dimension must be between 400 and 4096 pixels.');
+              }
+              next.storage.maxImageDimensionPx = Math.round(px);
+            }
+            if (Array.isArray(st.allowedMimeTypes)) {
+              const filtered = st.allowedMimeTypes.filter((m: unknown) =>
+                ALLOWED_STORAGE_MIMES.includes(m as 'image/jpeg' | 'image/png' | 'image/webp')
+              ) as Array<'image/jpeg' | 'image/png' | 'image/webp'>;
+              if (filtered.length === 0) {
+                throw new Error('At least one image MIME type (JPEG, PNG, or WebP) must remain enabled.');
+              }
+              next.storage.allowedMimeTypes = Array.from(new Set(filtered));
+            }
+            if (typeof st.useSignedUrls === 'boolean') {
+              next.storage.useSignedUrls = st.useSignedUrls;
+            }
+            if (st.signedUrlExpirySeconds !== undefined) {
+              const exp = Number(st.signedUrlExpirySeconds);
+              if (!Number.isFinite(exp) || exp < 60 || exp > 86400) {
+                throw new Error('Signed URL expiry must be between 60 and 86,400 seconds.');
+              }
+              next.storage.signedUrlExpirySeconds = Math.round(exp);
+            }
+          }
+
+          if (body.email && typeof body.email === 'object') {
+            const em = body.email;
+            if (em.senderName !== undefined) {
+              next.email.senderName = sanitizePlainText(em.senderName, 80) || 'Gladmann Hotel HMS';
+            }
+            if (em.fromAddress !== undefined) {
+              const addr = String(em.fromAddress || '').trim().toLowerCase();
+              if (addr && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(addr)) {
+                throw new Error('Enter a valid From email address.');
+              }
+              next.email.fromAddress = addr;
+            }
+            if (em.replyToAddress !== undefined) {
+              const addr = String(em.replyToAddress || '').trim().toLowerCase();
+              if (addr && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(addr)) {
+                throw new Error('Enter a valid Reply-To email address.');
+              }
+              next.email.replyToAddress = addr;
+            }
+            if (typeof em.welcomeEmailEnabled === 'boolean') {
+              next.email.welcomeEmailEnabled = em.welcomeEmailEnabled;
+            }
+            if (em.deliveryMode === 'Live Send' || em.deliveryMode === 'Queue Only') {
+              next.email.deliveryMode = em.deliveryMode;
+            }
+          }
+
+          if (Array.isArray(body.paymentGateways)) {
+            const incomingById = new Map<string, Partial<PaymentGatewaySetting>>();
+            for (const g of body.paymentGateways) {
+              if (g && typeof g.id === 'string') incomingById.set(g.id, g);
+            }
+            next.paymentGateways = next.paymentGateways.map((existing) => {
+              const patch = incomingById.get(existing.id);
+              if (!patch) return existing;
+              return {
+                ...existing,
+                enabled: typeof patch.enabled === 'boolean' ? patch.enabled : existing.enabled,
+                mode: patch.mode === 'Live' || patch.mode === 'Test' ? patch.mode : existing.mode,
+                settlementCurrency:
+                  patch.settlementCurrency !== undefined
+                    ? sanitizePlainText(patch.settlementCurrency, 8).toUpperCase() || existing.settlementCurrency
+                    : existing.settlementCurrency,
+              };
+            });
+          }
+
+          if (body.security && typeof body.security === 'object') {
+            const sec = body.security;
+            if (typeof sec.mfaRequiredForPrivileged === 'boolean') {
+              next.security.mfaRequiredForPrivileged = sec.mfaRequiredForPrivileged;
+              db.securityPolicy.mfaRequiredForPrivileged = sec.mfaRequiredForPrivileged;
+            }
+            if (sec.sessionIdleTimeoutMinutes !== undefined) {
+              const mins = Number(sec.sessionIdleTimeoutMinutes);
+              if (!Number.isFinite(mins) || mins < 5 || mins > 480) {
+                throw new Error('Session idle timeout must be between 5 and 480 minutes.');
+              }
+              next.security.sessionIdleTimeoutMinutes = Math.round(mins);
+              db.securityPolicy.sessionIdleTimeoutMinutes = Math.round(mins);
+            }
+            if (sec.maxFailedLoginAttempts !== undefined) {
+              const attempts = Number(sec.maxFailedLoginAttempts);
+              if (!Number.isFinite(attempts) || attempts < 3 || attempts > 15) {
+                throw new Error('Max failed login attempts must be between 3 and 15.');
+              }
+              next.security.maxFailedLoginAttempts = Math.round(attempts);
+              db.securityPolicy.maxFailedLoginAttempts = Math.round(attempts);
+            }
+            if (Array.isArray(sec.allowedCorsOrigins)) {
+              const validated: string[] = [];
+              for (const rawOrigin of sec.allowedCorsOrigins.slice(0, 20)) {
+                const str = String(rawOrigin || '').trim();
+                if (!str) continue;
+                const cleanUrl = new URL(validateSafeExternalUrl(str, false));
+                validated.push(cleanUrl.origin);
+              }
+              next.security.allowedCorsOrigins = Array.from(new Set(validated));
+            }
+          }
+
+          next.updatedAt = new Date().toISOString();
+          next.updatedByName = actor.name;
+          db.systemSettings = next;
+
+          recordSecurityAudit(db, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: actor.branchId || 'br_vi',
+            action: 'System Settings Updated',
+            resourceType: 'SystemSettingsConfig',
+            resourceId: 'global',
+            summary: `${actor.name} updated system settings sections: ${Object.keys(body).join(', ') || 'none'}.`,
+            ipAddress: req.ip,
+          });
+
+          return next;
+        });
+
+        const payload = buildSettingsPayload(getDbSnapshot(), req);
+        res.json({ ...payload, settings: updatedDbSettings });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Unable to save system settings.',
+        });
+      }
+    }
+  );
+
+  router.post(
+    '/staff/settings/external-sites',
+    requireStaff(['Super Administrator']),
+    async (req: AuthedRequest, res) => {
+      const actor = req.staffUser!;
+      const body = req.body ?? {};
+      const name = sanitizePlainText(body.name, 100);
+      const categoryRaw = String(body.category || 'Custom Integration') as ExternalSiteCategory;
+      const category: ExternalSiteCategory = ALLOWED_EXTERNAL_SITE_CATEGORIES.includes(categoryRaw)
+        ? categoryRaw
+        : 'Custom Integration';
+
+      if (name.length < 2) {
+        res.status(400).json({ error: 'Provide a name for the external site or webhook integration.' });
+        return;
+      }
+
+      try {
+        const siteUrl = body.siteUrl ? validateSafeExternalUrl(String(body.siteUrl), false) : '';
+        const webhookUrl = body.webhookUrl ? validateSafeExternalUrl(String(body.webhookUrl), true) : '';
+        if (!siteUrl && !webhookUrl) {
+          throw new Error('Provide at least a Site URL or an HTTPS Webhook URL.');
+        }
+
+        const eventsRaw = Array.isArray(body.events) ? body.events : [];
+        const events = Array.from(
+          new Set(
+            eventsRaw.filter((e: unknown) =>
+              ALLOWED_WEBHOOK_EVENTS.includes(e as WebhookEventType)
+            ) as WebhookEventType[]
+          )
+        );
+        const notes = sanitizePlainText(body.notes || '', 260);
+        const enabled = body.enabled !== false;
+
+        const created = await withTransaction((db) => {
+          const settings = ensureSystemSettings(db.systemSettings);
+          const nowIso = new Date().toISOString();
+          const entry: ExternalSiteIntegration = {
+            id: `ext_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            name,
+            category,
+            siteUrl,
+            webhookUrl,
+            events,
+            enabled,
+            notes,
+            lastPingStatus: null,
+            lastPingCode: null,
+            lastPingLatencyMs: null,
+            lastPingAt: null,
+            lastPingMessage: null,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+          settings.externalSites.unshift(entry);
+          settings.updatedAt = nowIso;
+          settings.updatedByName = actor.name;
+          db.systemSettings = settings;
+
+          recordSecurityAudit(db, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: actor.branchId || 'br_vi',
+            action: 'External Site Integration Added',
+            resourceType: 'ExternalSiteIntegration',
+            resourceId: entry.id,
+            summary: `${actor.name} added external site integration "${entry.name}" (${entry.category}).`,
+            ipAddress: req.ip,
+          });
+          return entry;
+        });
+
+        res.status(201).json({ site: created, ...buildSettingsPayload(getDbSnapshot(), req) });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Unable to add external site integration.',
+        });
+      }
+    }
+  );
+
+  router.patch(
+    '/staff/settings/external-sites/:id',
+    requireStaff(['Super Administrator']),
+    async (req: AuthedRequest, res) => {
+      const actor = req.staffUser!;
+      const body = req.body ?? {};
+      try {
+        const updated = await withTransaction((db) => {
+          const settings = ensureSystemSettings(db.systemSettings);
+          const idx = settings.externalSites.findIndex((s) => s.id === req.params.id);
+          if (idx === -1) throw new Error('External site integration not found.');
+          const existing = settings.externalSites[idx];
+
+          const nextSiteUrl =
+            body.siteUrl !== undefined
+              ? String(body.siteUrl || '').trim()
+                ? validateSafeExternalUrl(String(body.siteUrl), false)
+                : ''
+              : existing.siteUrl;
+          const nextWebhookUrl =
+            body.webhookUrl !== undefined
+              ? String(body.webhookUrl || '').trim()
+                ? validateSafeExternalUrl(String(body.webhookUrl), true)
+                : ''
+              : existing.webhookUrl;
+          if (!nextSiteUrl && !nextWebhookUrl) {
+            throw new Error('Integration must retain either a Site URL or an HTTPS Webhook URL.');
+          }
+
+          const categoryRaw = body.category as ExternalSiteCategory | undefined;
+          const nextCategory =
+            categoryRaw && ALLOWED_EXTERNAL_SITE_CATEGORIES.includes(categoryRaw)
+              ? categoryRaw
+              : existing.category;
+
+          const nextEvents = Array.isArray(body.events)
+            ? (Array.from(
+                new Set(
+                  body.events.filter((e: unknown) =>
+                    ALLOWED_WEBHOOK_EVENTS.includes(e as WebhookEventType)
+                  )
+                )
+              ) as WebhookEventType[])
+            : existing.events;
+
+          const nowIso = new Date().toISOString();
+          const next: ExternalSiteIntegration = {
+            ...existing,
+            name: body.name !== undefined ? sanitizePlainText(body.name, 100) || existing.name : existing.name,
+            category: nextCategory,
+            siteUrl: nextSiteUrl,
+            webhookUrl: nextWebhookUrl,
+            events: nextEvents,
+            enabled: typeof body.enabled === 'boolean' ? body.enabled : existing.enabled,
+            notes: body.notes !== undefined ? sanitizePlainText(body.notes, 260) : existing.notes,
+            updatedAt: nowIso,
+          };
+          settings.externalSites[idx] = next;
+          settings.updatedAt = nowIso;
+          settings.updatedByName = actor.name;
+          db.systemSettings = settings;
+
+          recordSecurityAudit(db, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: actor.branchId || 'br_vi',
+            action: 'External Site Integration Updated',
+            resourceType: 'ExternalSiteIntegration',
+            resourceId: next.id,
+            summary: `${actor.name} updated external site "${next.name}" (enabled=${next.enabled}).`,
+            ipAddress: req.ip,
+          });
+          return next;
+        });
+        res.json({ site: updated, ...buildSettingsPayload(getDbSnapshot(), req) });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Unable to update external site integration.',
+        });
+      }
+    }
+  );
+
+  router.delete(
+    '/staff/settings/external-sites/:id',
+    requireStaff(['Super Administrator']),
+    async (req: AuthedRequest, res) => {
+      const actor = req.staffUser!;
+      try {
+        await withTransaction((db) => {
+          const settings = ensureSystemSettings(db.systemSettings);
+          const idx = settings.externalSites.findIndex((s) => s.id === req.params.id);
+          if (idx === -1) throw new Error('External site integration not found.');
+          const [removed] = settings.externalSites.splice(idx, 1);
+          settings.updatedAt = new Date().toISOString();
+          settings.updatedByName = actor.name;
+          db.systemSettings = settings;
+
+          recordSecurityAudit(db, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: actor.branchId || 'br_vi',
+            action: 'External Site Integration Removed',
+            resourceType: 'ExternalSiteIntegration',
+            resourceId: removed.id,
+            summary: `${actor.name} removed external site integration "${removed.name}".`,
+            ipAddress: req.ip,
+          });
+        });
+        res.json({ ok: true, ...buildSettingsPayload(getDbSnapshot(), req) });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Unable to delete external site integration.',
+        });
+      }
+    }
+  );
+
+  router.post(
+    '/staff/settings/test-supabase',
+    requireStaff(['Super Administrator']),
+    async (_req: AuthedRequest, res) => {
+      const cfg = getSupabaseConfig();
+      const client = getSupabaseClient();
+      if (!cfg.configured || !client) {
+        res.status(503).json({
+          ok: false,
+          configured: false,
+          bucket: cfg.bucket,
+          tableName: cfg.tableName,
+          message: 'Supabase environment variables (SUPABASE_URL and SUPABASE_ANON_KEY) are not configured on the server.',
+        });
+        return;
+      }
+
+      const startMs = Date.now();
+      let storageOk = false;
+      let storageMessage = '';
+      let tableOk = false;
+      let tableMessage = '';
+
+      try {
+        const { error: storageErr } = await client.storage.from(cfg.bucket).list('', { limit: 1 });
+        if (storageErr) {
+          storageMessage = storageErr.message;
+        } else {
+          storageOk = true;
+          storageMessage = `Bucket "${cfg.bucket}" reachable.`;
+        }
+      } catch (err) {
+        storageMessage = err instanceof Error ? err.message : 'Storage probe failed.';
+      }
+
+      try {
+        const { error: tableErr } = await client.from(cfg.tableName).select('id').limit(1);
+        if (tableErr) {
+          tableMessage = tableErr.message;
+        } else {
+          tableOk = true;
+          tableMessage = `Table "${cfg.tableName}" reachable.`;
+        }
+      } catch (err) {
+        tableMessage = err instanceof Error ? err.message : 'Database table probe failed.';
+      }
+
+      res.json({
+        ok: storageOk && tableOk,
+        configured: true,
+        latencyMs: Date.now() - startMs,
+        bucket: cfg.bucket,
+        tableName: cfg.tableName,
+        storageOk,
+        storageMessage,
+        tableOk,
+        tableMessage,
+      });
+    }
+  );
+
+  router.post(
+    '/staff/settings/test-webhook',
+    requireStaff(['Super Administrator']),
+    async (req: AuthedRequest, res) => {
+      const actor = req.staffUser!;
+      const siteId = String(req.body?.siteId || '').trim();
+      if (!siteId) {
+        res.status(400).json({ error: 'Select an external site integration to ping.' });
+        return;
+      }
+
+      const db = getDbSnapshot();
+      const settings = ensureSystemSettings(db.systemSettings);
+      const target = settings.externalSites.find((s) => s.id === siteId);
+      if (!target) {
+        res.status(404).json({ error: 'External site integration not found.' });
+        return;
+      }
+      if (!target.webhookUrl) {
+        res.status(400).json({ error: 'This integration does not have an HTTPS webhook URL configured.' });
+        return;
+      }
+
+      let safeTarget: URL;
+      try {
+        safeTarget = await assertSafePublicWebhookTarget(target.webhookUrl);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Blocked webhook destination.' });
+        return;
+      }
+
+      const startMs = Date.now();
+      let pingOk = false;
+      let statusCode: number | null = null;
+      let message = '';
+
+      try {
+        const response = await fetch(safeTarget.toString(), {
+          method: 'POST',
+          redirect: 'manual',
+          signal: AbortSignal.timeout(5000),
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Gladmann-Event': 'settings.ping',
+            'X-Gladmann-Integration-Id': target.id,
+          },
+          body: JSON.stringify({
+            event: 'settings.ping',
+            integrationId: target.id,
+            integrationName: target.name,
+            sentAt: new Date().toISOString(),
+            sentBy: actor.name,
+          }),
+        });
+        statusCode = response.status;
+        pingOk = response.status >= 200 && response.status < 300;
+        message = pingOk
+          ? `Endpoint acknowledged ping with HTTP ${response.status}.`
+          : `Endpoint responded with HTTP ${response.status}.`;
+      } catch (err) {
+        message = err instanceof Error ? `Ping failed: ${err.message}` : 'Webhook ping failed.';
+      }
+
+      const latencyMs = Date.now() - startMs;
+      const nowIso = new Date().toISOString();
+
+      await withTransaction((txDb) => {
+        const txSettings = ensureSystemSettings(txDb.systemSettings);
+        const idx = txSettings.externalSites.findIndex((s) => s.id === siteId);
+        if (idx !== -1) {
+          txSettings.externalSites[idx] = {
+            ...txSettings.externalSites[idx],
+            lastPingStatus: pingOk ? 'ok' : 'failed',
+            lastPingCode: statusCode,
+            lastPingLatencyMs: latencyMs,
+            lastPingAt: nowIso,
+            lastPingMessage: message,
+            updatedAt: nowIso,
+          };
+          txDb.systemSettings = txSettings;
+        }
+        recordSecurityAudit(txDb, {
+          actorStaffId: actor.id,
+          actorName: actor.name,
+          actorRole: actor.role,
+          branchId: actor.branchId || 'br_vi',
+          action: 'External Webhook Ping Tested',
+          resourceType: 'ExternalSiteIntegration',
+          resourceId: target.id,
+          summary: `${actor.name} tested webhook for "${target.name}" -> ${pingOk ? 'OK' : 'FAILED'} (${statusCode ?? 'no status'}, ${latencyMs}ms).`,
+          ipAddress: req.ip,
+        });
+      });
+
+      res.json({
+        ok: pingOk,
+        statusCode,
+        latencyMs,
+        message,
+        ...buildSettingsPayload(getDbSnapshot(), req),
+      });
+    }
+  );
+
+  router.post(
+    '/staff/settings/test-email',
+    requireStaff(['Super Administrator']),
+    async (req: AuthedRequest, res) => {
+      const actor = req.staffUser!;
+      const resendKey = String(process.env.RESEND_API_KEY || '').trim();
+      const configured =
+        Boolean(resendKey) && !resendKey.includes('REPLACE_WITH_');
+
+      if (!configured) {
+        res.json({
+          ok: false,
+          configured: false,
+          message:
+            'RESEND_API_KEY is not configured on the server yet. Onboarding emails will remain safely queued until RESEND_API_KEY is set in Render environment variables.',
+        });
+        return;
+      }
+
+      const recipient = String(actor.email || '').trim().toLowerCase();
+      if (!recipient || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
+        res.status(400).json({
+          ok: false,
+          configured: true,
+          message: 'Your Super Administrator account does not have a valid contact email configured.',
+        });
+        return;
+      }
+
+      const settings = ensureSystemSettings(getDbSnapshot().systemSettings);
+      const fromAddress =
+        String(process.env.EMAIL_FROM || '').trim() ||
+        `${settings.email.senderName} <${settings.email.fromAddress || 'noreply@gladmannhotel.ng'}>`;
+
+      try {
+        const response = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          signal: AbortSignal.timeout(7000),
+          headers: {
+            Authorization: `Bearer ${resendKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            from: fromAddress,
+            to: [recipient],
+            reply_to: settings.email.replyToAddress || undefined,
+            subject: 'Gladmann HMS — Test Email Delivery Verification',
+            html: `<p>Hello ${actor.name.replace(/[<>&]/g, '')},</p><p>This test confirms outbound email delivery is properly configured for <strong>${settings.general.appName.replace(/[<>&]/g, '')}</strong>.</p>`,
+          }),
+        });
+        if (!response.ok) {
+          res.status(502).json({
+            ok: false,
+            configured: true,
+            message: `Email provider returned HTTP ${response.status}. Verify EMAIL_FROM domain verification and RESEND_API_KEY.`,
+          });
+          return;
+        }
+        await withTransaction((txDb) => {
+          recordSecurityAudit(txDb, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: actor.branchId || 'br_vi',
+            action: 'Test Email Delivery Sent',
+            resourceType: 'SystemSettingsConfig',
+            resourceId: 'email',
+            summary: `${actor.name} triggered a live email delivery test to their own staff email.`,
+            ipAddress: req.ip,
+          });
+        });
+        res.json({
+          ok: true,
+          configured: true,
+          message: `Test email dispatched to ${recipient}.`,
+        });
+      } catch (err) {
+        res.status(502).json({
+          ok: false,
+          configured: true,
+          message: err instanceof Error ? err.message : 'Unable to reach email provider.',
         });
       }
     }

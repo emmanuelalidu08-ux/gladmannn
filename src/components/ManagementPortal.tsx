@@ -17,6 +17,7 @@ import {
   Menu,
   ReceiptText,
   Scale,
+  Settings,
   ShieldAlert,
   ShieldCheck,
   Shirt,
@@ -64,6 +65,7 @@ import {
 import { MaintenanceView } from './management/MaintenanceView';
 import { DepartmentAttachmentsView } from './management/DepartmentAttachmentsView';
 import { LaundryReceptionDashboardView } from './management/LaundryReceptionDashboardView';
+import { SystemSettingsView } from './management/SystemSettingsView';
 
 interface ManagementPortalProps {
   user: StaffUser;
@@ -319,6 +321,12 @@ const NAV_ITEMS: NavItem[] = [
       'Inventory',
     ],
   },
+  {
+    id: 'settings',
+    label: 'System Settings',
+    icon: Settings,
+    roles: ['Super Administrator'],
+  },
 ];
 
 function defaultTabForRole(
@@ -388,6 +396,7 @@ export const ManagementPortal: React.FC<ManagementPortalProps> = ({
       if (!user.supervisorUnit) return item.id === 'finance' || item.id === 'inventory';
       return item.supervisorUnits.includes(user.supervisorUnit);
     }
+    if (item.id === 'settings' && user.role !== 'Super Administrator') return false;
     return true;
   });
   const [activeTab, setActiveTab] = useState<string>(() => defaultTabForRole(user));
@@ -874,6 +883,9 @@ export const ManagementPortal: React.FC<ManagementPortalProps> = ({
               )}
               {activeItem?.id === 'security' && (
                 <SecurityConsoleView state={state} user={user} onRefresh={fetchState} />
+              )}
+              {activeItem?.id === 'settings' && user.role === 'Super Administrator' && (
+                <SystemSettingsView user={user} onRefresh={fetchState} />
               )}
             </>
           )}
