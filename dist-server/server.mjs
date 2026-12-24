@@ -6870,617 +6870,11 @@ function broadcastRfidEvent(log) {
 }
 
 // server/supabaseClient.ts
-import crypto3 from "node:crypto";
-import { createClient } from "@supabase/supabase-js";
-var DEFAULT_STORAGE_BUCKET = "department-photos";
-var DEFAULT_PHOTOS_TABLE = "department_photos";
-var cachedClient = null;
-var cachedSignature = "";
-function isValidHttpUrl(value) {
-  try {
-    const parsed = new URL(value);
-    return parsed.protocol === "https:" || parsed.protocol === "http:";
-  } catch {
-    return false;
-  }
-}
-function isPlaceholder(value) {
-  return !value || value.includes("YOUR_PROJECT_REF") || value.includes("YOUR_SUPABASE_ANON_KEY") || value.includes("REPLACE_WITH_");
-}
-function readSupabaseEnv() {
-  const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "").trim();
-  const anonKey = (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || "").trim();
-  const bucket = (process.env.SUPABASE_STORAGE_BUCKET || process.env.VITE_SUPABASE_STORAGE_BUCKET || DEFAULT_STORAGE_BUCKET).trim();
-  const tableName = (process.env.SUPABASE_PHOTOS_TABLE || process.env.VITE_SUPABASE_PHOTOS_TABLE || DEFAULT_PHOTOS_TABLE).trim();
-  return {
-    url,
-    anonKey,
-    bucket: bucket || DEFAULT_STORAGE_BUCKET,
-    tableName: tableName || DEFAULT_PHOTOS_TABLE
-  };
-}
-function getSupabaseConfig() {
-  const { url, anonKey, bucket, tableName } = readSupabaseEnv();
-  const hasUrl = Boolean(url) && !isPlaceholder(url) && isValidHttpUrl(url);
-  const hasAnonKey = Boolean(anonKey) && !isPlaceholder(anonKey);
-  return {
-    configured: hasUrl && hasAnonKey,
-    hasUrl,
-    hasAnonKey,
-    bucket,
-    tableName
-  };
-}
-function getSupabaseClient() {
-  const { url, anonKey } = readSupabaseEnv();
-  const hasValidUrl = Boolean(url) && !isPlaceholder(url) && isValidHttpUrl(url);
-  const hasValidKey = Boolean(anonKey) && !isPlaceholder(anonKey);
-  if (!hasValidUrl || !hasValidKey) {
-    return null;
-  }
-  const signature = crypto3.createHash("sha256").update(url).update("\0").update(anonKey).digest("hex");
-  if (!cachedClient || cachedSignature !== signature) {
-    cachedClient = createClient(url, anonKey, {
-      auth: {
-        persistSession: false,
-        autoRefreshToken: false,
-        detectSessionInUrl: false
-      }
-    });
-    cachedSignature = signature;
-  }
-  return cachedClient;
-}
-function requireSupabaseClient() {
-  const client = getSupabaseClient();
-  if (!client) {
-    throw new SupabaseConfigError(
-      "Supabase is not configured on the server. Set SUPABASE_URL and SUPABASE_ANON_KEY in your Render environment variables."
-    );
-  }
-  return client;
-}
-var SupabaseConfigError = class extends Error {
-  constructor(message) {
-    super(message);
-    this.name = "SupabaseConfigError";
-  }
-};
-
-// server/supabaseUpload.ts
 import crypto4 from "node:crypto";
-var ALLOWED_MIME_TYPES = /* @__PURE__ */ new Set([
-  "image/jpeg",
-  "image/png",
-  "image/webp"
-]);
-var ALLOWED_EXTENSIONS = /* @__PURE__ */ new Set([
-  ".jpg",
-  ".jpeg",
-  ".png",
-  ".webp"
-]);
-var MIME_TO_EXTENSION = {
-  "image/jpeg": ".jpg",
-  "image/png": ".png",
-  "image/webp": ".webp"
-};
-var DEFAULT_MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
-var ABSOLUTE_MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
-var DEFAULT_SIGNED_URL_SECONDS = 3600;
-var MIN_SIGNED_URL_SECONDS = 60;
-var MAX_SIGNED_URL_SECONDS = 86400;
-function sanitizeCaption(value, maxLength = 300) {
-  return String(value || "").replace(/[\u0000-\u001F\u007F]/g, " ").replace(/\s+/g, " ").trim().slice(0, maxLength);
-}
-function sanitizeBranchSegment(branchId) {
-  const cleaned = String(branchId || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "-").replace(/-+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
-  if (!cleaned) {
-    throw new Error("A valid branchId is required before uploading.");
-  }
-  return cleaned;
-}
-function sanitizeUploadFileName(rawName, mimeType) {
-  const canonicalExt = MIME_TO_EXTENSION[mimeType];
-  const leaf = String(rawName || "photo").replace(/[\u0000-\u001F\u007F]/g, "").split(/[/\\]/).pop() || "photo";
-  const withoutExt = leaf.replace(/\.[^.]*$/, "");
-  const safeBase = withoutExt.normalize("NFKD").replace(/[\u0300-\u036F]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60);
-  return `${safeBase || "photo"}${canonicalExt}`;
-}
-function detectMagicMimeType(buffer) {
-  if (buffer.length < 3) return null;
-  if (buffer[0] === 255 && buffer[1] === 216 && buffer[2] === 255) {
-    return "image/jpeg";
-  }
-  if (buffer.length >= 8 && buffer[0] === 137 && buffer[1] === 80 && buffer[2] === 78 && buffer[3] === 71 && buffer[4] === 13 && buffer[5] === 10 && buffer[6] === 26 && buffer[7] === 10) {
-    return "image/png";
-  }
-  if (buffer.length >= 12 && buffer[0] === 82 && buffer[1] === 73 && buffer[2] === 70 && buffer[3] === 70 && buffer[8] === 87 && buffer[9] === 69 && buffer[10] === 66 && buffer[11] === 80) {
-    return "image/webp";
-  }
-  return null;
-}
-function validateAndDecodeUploadImage(input, maxSizeBytes = DEFAULT_MAX_UPLOAD_BYTES) {
-  const effectiveMaxBytes = Math.min(
-    ABSOLUTE_MAX_UPLOAD_BYTES,
-    Math.max(1024, Math.floor(maxSizeBytes))
-  );
-  const rawDataUrl = typeof input.dataUrl === "string" ? input.dataUrl.trim() : "";
-  const rawBase64 = typeof input.base64 === "string" ? input.base64.trim() : "";
-  let declaredMime = String(input.mimeType || "").trim().toLowerCase();
-  let encodedPayload = rawBase64;
-  if (rawDataUrl) {
-    const match = /^data:([^;,]+);base64,([A-Za-z0-9+/=\s]+)$/i.exec(rawDataUrl);
-    if (!match) {
-      throw new Error("Invalid image dataUrl format. Expected a base64-encoded image data URL.");
-    }
-    declaredMime = match[1].toLowerCase();
-    encodedPayload = match[2];
-  }
-  if (declaredMime === "image/jpg") {
-    declaredMime = "image/jpeg";
-  }
-  if (!ALLOWED_MIME_TYPES.has(declaredMime)) {
-    throw new Error("Only JPEG, PNG, and WebP image uploads are permitted.");
-  }
-  const lowerName = String(input.fileName || "").toLowerCase();
-  const dotIdx = lowerName.lastIndexOf(".");
-  const ext = dotIdx >= 0 ? lowerName.slice(dotIdx) : "";
-  if (ext && !ALLOWED_EXTENSIONS.has(ext)) {
-    throw new Error(`Unsupported file extension "${ext}". Use .jpg, .jpeg, .png, or .webp.`);
-  }
-  const stripped = encodedPayload.replace(/\s+/g, "");
-  if (!stripped || !/^[A-Za-z0-9+/]+={0,2}$/.test(stripped)) {
-    throw new Error("Uploaded image payload is empty or contains invalid base64 characters.");
-  }
-  const estimatedBytes = Math.floor(stripped.length * 3 / 4);
-  if (estimatedBytes > effectiveMaxBytes * 1.05) {
-    throw new Error(
-      `File exceeds the ${(effectiveMaxBytes / (1024 * 1024)).toFixed(0)} MB upload limit.`
-    );
-  }
-  const buffer = Buffer.from(stripped, "base64");
-  if (buffer.length === 0) {
-    throw new Error("Decoded image file is empty.");
-  }
-  if (buffer.length > effectiveMaxBytes) {
-    throw new Error(
-      `File exceeds the ${(effectiveMaxBytes / (1024 * 1024)).toFixed(0)} MB upload limit.`
-    );
-  }
-  const detectedMime = detectMagicMimeType(buffer);
-  if (!detectedMime) {
-    throw new Error(
-      "File content does not match a valid JPEG, PNG, or WebP image signature."
-    );
-  }
-  return {
-    buffer,
-    mimeType: detectedMime,
-    safeFileName: sanitizeUploadFileName(input.fileName, detectedMime)
-  };
-}
-async function handleSupabaseFileUpload(input, options) {
-  const supabase = options?.client ?? requireSupabaseClient();
-  const config = getSupabaseConfig();
-  const bucket = options?.bucket || config.bucket;
-  const tableName = options?.tableName || config.tableName;
-  const { buffer, mimeType, safeFileName } = validateAndDecodeUploadImage(
-    input,
-    options?.maxSizeBytes ?? DEFAULT_MAX_UPLOAD_BYTES
-  );
-  const safeBranch = sanitizeBranchSegment(input.branchId);
-  const safeCaption = sanitizeCaption(input.caption, 300);
-  const safeDepartment = input.department ? sanitizeCaption(input.department, 80) : "";
-  const safeStaffName = input.uploadedByName ? sanitizeCaption(input.uploadedByName, 120) : "";
-  const now = /* @__PURE__ */ new Date();
-  const year = String(now.getUTCFullYear());
-  const month = String(now.getUTCMonth() + 1).padStart(2, "0");
-  const storagePath = `${safeBranch}/${year}/${month}/${crypto4.randomUUID()}-${safeFileName}`;
-  const { error: uploadError } = await supabase.storage.from(bucket).upload(storagePath, buffer, {
-    contentType: mimeType,
-    cacheControl: "3600",
-    upsert: false
-  });
-  if (uploadError) {
-    console.error("Supabase Storage upload error:", uploadError.message);
-    throw new Error("Failed to upload image to Supabase Storage.");
-  }
-  let fileUrl = "";
-  if (input.useSignedUrl) {
-    const rawExpiry = Number(input.signedUrlExpiresInSeconds ?? DEFAULT_SIGNED_URL_SECONDS);
-    const expiresIn = Number.isFinite(rawExpiry) ? Math.min(MAX_SIGNED_URL_SECONDS, Math.max(MIN_SIGNED_URL_SECONDS, Math.floor(rawExpiry))) : DEFAULT_SIGNED_URL_SECONDS;
-    const { data: signedData, error: signedError } = await supabase.storage.from(bucket).createSignedUrl(storagePath, expiresIn);
-    if (signedError || !signedData?.signedUrl) {
-      await supabase.storage.from(bucket).remove([storagePath]).catch(() => void 0);
-      console.error("Supabase signed URL error:", signedError?.message);
-      throw new Error("Image uploaded, but generating a signed access URL failed.");
-    }
-    fileUrl = signedData.signedUrl;
-  } else {
-    const { data: publicData } = supabase.storage.from(bucket).getPublicUrl(storagePath);
-    fileUrl = publicData?.publicUrl || "";
-  }
-  if (!fileUrl || !/^https?:\/\//i.test(fileUrl)) {
-    await supabase.storage.from(bucket).remove([storagePath]).catch(() => void 0);
-    throw new Error("Supabase Storage returned an invalid file URL.");
-  }
-  const recordPayload = {
-    file_url: fileUrl,
-    storage_path: storagePath,
-    branch_id: safeBranch,
-    caption: safeCaption,
-    file_name: safeFileName,
-    mime_type: mimeType,
-    file_size_bytes: buffer.length,
-    ...safeDepartment ? { department: safeDepartment } : {},
-    ...input.uploadedByStaffId ? { uploaded_by_staff_id: input.uploadedByStaffId } : {},
-    ...safeStaffName ? { uploaded_by_name: safeStaffName } : {}
-  };
-  const { data: inserted, error: insertError } = await supabase.from(tableName).insert(recordPayload).select().single();
-  if (insertError) {
-    await supabase.storage.from(bucket).remove([storagePath]).catch(() => void 0);
-    console.error("Supabase DB insert error:", insertError.message);
-    throw new Error("Image upload was rolled back because saving the database record failed.");
-  }
-  return inserted;
-}
+import { createClient } from "@supabase/supabase-js";
 
-// server/emailNotifications.ts
-import crypto5 from "node:crypto";
-var RESET_TOKEN_TTL_HOURS = 24;
-var MAX_OUTBOX_ATTEMPTS = 3;
-var RETRY_BASE_DELAY_MS = 15e3;
-var workerTimer = null;
-var workerRunning = false;
-function escapeHtml(raw) {
-  return String(raw ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
-}
-function hashPasswordResetToken(rawToken) {
-  return crypto5.createHash("sha256").update(String(rawToken || "")).digest("hex");
-}
-function timingSafeTokenHashEqual(providedRawToken, storedHashHex) {
-  const providedHex = hashPasswordResetToken(providedRawToken);
-  const a = Buffer.from(providedHex, "hex");
-  const b = Buffer.from(storedHashHex || "", "hex");
-  if (a.length !== b.length || a.length === 0) return false;
-  return crypto5.timingSafeEqual(a, b);
-}
-function resolveSafeAppOrigin(requestOrigin) {
-  const candidates = [process.env.APP_URL, requestOrigin, `http://127.0.0.1:${process.env.PORT || 3e3}`];
-  for (const raw of candidates) {
-    if (!raw || raw === "MY_APP_URL") continue;
-    try {
-      const parsed = new URL(raw.trim());
-      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
-        return parsed.origin;
-      }
-    } catch {
-    }
-  }
-  return `http://127.0.0.1:${process.env.PORT || 3e3}`;
-}
-function createPasswordResetToken(staffId, email) {
-  const rawToken = crypto5.randomBytes(32).toString("base64url");
-  const now = /* @__PURE__ */ new Date();
-  const expiresAt = new Date(now.getTime() + RESET_TOKEN_TTL_HOURS * 36e5).toISOString();
-  const record = {
-    id: `prt_${now.getTime()}_${crypto5.randomBytes(4).toString("hex")}`,
-    staffId,
-    email: email.trim().toLowerCase(),
-    tokenHash: hashPasswordResetToken(rawToken),
-    expiresAt,
-    usedAt: null,
-    createdAt: now.toISOString()
-  };
-  return { record, rawToken };
-}
-function enqueueStaffWelcomeEmail(db, params) {
-  if (!Array.isArray(db.passwordResetTokens)) db.passwordResetTokens = [];
-  if (!Array.isArray(db.emailOutbox)) db.emailOutbox = [];
-  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  for (const t of db.passwordResetTokens) {
-    if (t.staffId === params.staffId && !t.usedAt) {
-      t.usedAt = nowIso;
-    }
-  }
-  const { record: tokenRecord, rawToken } = createPasswordResetToken(params.staffId, params.email);
-  db.passwordResetTokens.unshift(tokenRecord);
-  const branch = db.branches.find((b) => b.id === params.branchId);
-  const branchName = branch ? `${branch.name} (${branch.code})` : params.branchId;
-  const safeOrigin = resolveSafeAppOrigin(params.appOrigin);
-  const job = {
-    id: `emj_${Date.now()}_${crypto5.randomBytes(4).toString("hex")}`,
-    jobType: "staff_welcome_reset",
-    recipientEmail: params.email.trim().toLowerCase(),
-    recipientName: params.name,
-    username: params.username,
-    staffId: params.staffId,
-    staffCode: params.staffCode,
-    role: params.role,
-    branchName,
-    loginUrl: `${safeOrigin}/`,
-    resetUrlBase: `${safeOrigin}/reset-password`,
-    resetTokenId: tokenRecord.id,
-    // Encrypted at rest strictly until delivery completes, then deleted immediately.
-    encryptedResetToken: encryptSensitive(rawToken),
-    status: "Pending",
-    attempts: 0,
-    maxAttempts: MAX_OUTBOX_ATTEMPTS,
-    nextAttemptAt: nowIso,
-    lastError: null,
-    providerMessageId: null,
-    createdAt: nowIso,
-    sentAt: null
-  };
-  db.emailOutbox.unshift(job);
-  return job;
-}
-function buildStaffWelcomeEmail(params) {
-  const ttl = params.expiresInHours ?? RESET_TOKEN_TTL_HOURS;
-  const safeName = escapeHtml(params.recipientName);
-  const safeUsername = params.username ? escapeHtml(params.username) : "";
-  const safeCode = escapeHtml(params.staffCode);
-  const safeRole = escapeHtml(params.role);
-  const safeBranch = escapeHtml(params.branchName);
-  const safeLoginUrl = escapeHtml(params.loginUrl);
-  const safeResetUrl = escapeHtml(params.resetUrl);
-  const subject = `Welcome to Gladmann Hotel HMS \u2014 Set Your Password (${params.staffCode})`;
-  const html = `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${escapeHtml(subject)}</title>
-</head>
-<body style="margin:0;padding:0;background-color:#F4F6F8;font-family:Arial,Helvetica,sans-serif;color:#1E293B;">
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:32px 16px;">
-    <tr>
-      <td align="center">
-        <table role="presentation" width="600" cellspacing="0" cellpadding="0" style="max-width:600px;width:100%;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:8px;overflow:hidden;">
-          <tr>
-            <td style="background:#0B192C;padding:24px 32px;border-bottom:3px solid #C59B43;">
-              <p style="margin:0;font-size:11px;letter-spacing:2px;text-transform:uppercase;color:#D6B265;font-weight:bold;">
-                Gladmann Hotel Group
-              </p>
-              <h1 style="margin:6px 0 0;font-size:20px;color:#FFFFFF;font-weight:700;">
-                Your Staff Account Is Ready
-              </h1>
-            </td>
-          </tr>
-          <tr>
-            <td style="padding:28px 32px;font-size:14px;line-height:1.6;">
-              <p style="margin:0 0 16px;">Hello <strong>${safeName}</strong>,</p>
-              <p style="margin:0 0 16px;">
-                An administrator has provisioned your staff account on the <strong>Gladmann Hotel Management System (HMS)</strong>.
-                For your security, please reset your initial password before signing in for the first time.
-              </p>
-              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#F8F9FA;border:1px solid #E2E8F0;border-radius:6px;margin:16px 0 24px;">
-                <tr>
-                  <td style="padding:14px 18px;font-size:13px;">
-                    ${safeUsername ? `<p style="margin:0 0 6px;"><strong>Sign-In Username:</strong> <span style="font-family:monospace;">${safeUsername}</span></p>` : ""}
-                    <p style="margin:0 0 6px;"><strong>Staff Code:</strong> <span style="font-family:monospace;">${safeCode}</span></p>
-                    <p style="margin:0 0 6px;"><strong>Role / User Group:</strong> ${safeRole}</p>
-                    <p style="margin:0;"><strong>Branch:</strong> ${safeBranch}</p>
-                  </td>
-                </tr>
-              </table>
-              <table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 0 20px;">
-                <tr>
-                  <td style="background:#0B192C;border-radius:6px;">
-                    <a href="${safeResetUrl}" style="display:inline-block;padding:12px 24px;color:#FFFFFF;text-decoration:none;font-weight:bold;font-size:14px;">
-                      Reset Your Password
-                    </a>
-                  </td>
-                </tr>
-              </table>
-              <p style="margin:0 0 12px;font-size:13px;color:#475569;">
-                After setting your new password, sign in here:<br />
-                <a href="${safeLoginUrl}" style="color:#A8802B;font-weight:bold;text-decoration:underline;">${safeLoginUrl}</a>
-              </p>
-              <p style="margin:16px 0 0;font-size:12px;color:#64748B;border-top:1px solid #E2E8F0;padding-top:16px;">
-                <strong>Security Notice:</strong> This password reset link is single-use and expires in <strong>${ttl} hours</strong>.
-                Never share your password or verification link with anyone. If you did not expect this email, contact IT / Super Administration immediately.
-              </p>
-            </td>
-          </tr>
-          <tr>
-            <td style="background:#F8F9FA;padding:14px 32px;font-size:11px;color:#64748B;text-align:center;border-top:1px solid #E2E8F0;">
-              Gladmann Hotel Management System &bull; Automated Security Notification
-            </td>
-          </tr>
-        </table>
-      </td>
-    </tr>
-  </table>
-</body>
-</html>`;
-  const text = [
-    `Hello ${params.recipientName},`,
-    "",
-    "An administrator has created your account on the Gladmann Hotel Management System (HMS).",
-    "For your security, please reset your initial password before signing in.",
-    "",
-    ...params.username ? [`Sign-In Username: ${params.username}`] : [],
-    `Staff Code: ${params.staffCode}`,
-    `Role: ${params.role}`,
-    `Branch: ${params.branchName}`,
-    "",
-    `1. Reset your password (single-use link, expires in ${ttl} hours):`,
-    params.resetUrl,
-    "",
-    "2. Sign in at the HMS login page:",
-    params.loginUrl,
-    "",
-    "Security Notice: Never share your password or this link. If you were not expecting this account, contact your Super Administrator immediately."
-  ].join("\n");
-  return { subject, html, text };
-}
-async function sendEmailViaProvider(params) {
-  const apiKey = (process.env.RESEND_API_KEY || "").trim();
-  const from = (process.env.EMAIL_FROM || "Gladmann Hotel HMS <noreply@gladmannhotel.ng>").trim();
-  const replyTo = (process.env.EMAIL_REPLY_TO || "").trim();
-  if (!apiKey || apiKey === "REPLACE_WITH_RESEND_API_KEY") {
-    return {
-      delivered: false,
-      skipped: true,
-      messageId: "dev-email-skipped",
-      error: "RESEND_API_KEY is not configured; email delivery skipped in this environment."
-    };
-  }
-  try {
-    const res = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        from,
-        to: [params.to],
-        ...replyTo ? { reply_to: replyTo } : {},
-        subject: params.subject,
-        html: params.html,
-        text: params.text
-      })
-    });
-    if (!res.ok) {
-      const errText = await res.text().catch(() => "");
-      return {
-        delivered: false,
-        error: `Email provider returned HTTP ${res.status}${errText ? `: ${errText.slice(0, 140)}` : ""}`
-      };
-    }
-    const body = await res.json().catch(() => ({}));
-    return { delivered: true, messageId: body.id || "resend-ok" };
-  } catch (err) {
-    return {
-      delivered: false,
-      error: err instanceof Error ? err.message.slice(0, 180) : "Network error calling email provider."
-    };
-  }
-}
-async function processEmailOutboxJob(jobId) {
-  const snapshot = getDbSnapshot();
-  const job = (snapshot.emailOutbox || []).find((j) => j.id === jobId);
-  if (!job || job.status !== "Pending") return;
-  const rawToken = job.encryptedResetToken ? decryptSensitive(job.encryptedResetToken) : "";
-  if (!rawToken) {
-    await withTransaction((db) => {
-      const target = (db.emailOutbox || []).find((j) => j.id === jobId);
-      if (!target) return;
-      target.status = "Failed";
-      target.lastError = "Missing reset token payload.";
-      delete target.encryptedResetToken;
-      const staff = db.staff.find((s) => s.id === target.staffId);
-      if (staff) staff.onboardingEmailStatus = "Failed";
-    });
-    return;
-  }
-  const resetUrl = `${job.resetUrlBase}?token=${encodeURIComponent(rawToken)}`;
-  const email = buildStaffWelcomeEmail({
-    recipientName: job.recipientName,
-    username: job.username,
-    staffCode: job.staffCode,
-    role: job.role,
-    branchName: job.branchName,
-    loginUrl: job.loginUrl,
-    resetUrl
-  });
-  const outcome = await sendEmailViaProvider({
-    to: job.recipientEmail,
-    subject: email.subject,
-    html: email.html,
-    text: email.text
-  });
-  const now = Date.now();
-  const nowIso = new Date(now).toISOString();
-  await withTransaction((db) => {
-    const target = (db.emailOutbox || []).find((j) => j.id === jobId);
-    if (!target) return;
-    target.attempts += 1;
-    const staff = db.staff.find((s) => s.id === target.staffId);
-    if (outcome.delivered) {
-      target.status = "Sent";
-      target.sentAt = nowIso;
-      target.lastError = null;
-      target.providerMessageId = outcome.messageId || null;
-      delete target.encryptedResetToken;
-      if (staff) staff.onboardingEmailStatus = "Sent";
-      recordSecurityAudit(db, {
-        actorStaffId: "system_email_worker",
-        actorName: "HMS Email Worker",
-        actorRole: "System",
-        branchId: staff?.branchId || "br_vi",
-        action: "Onboarding Email Sent",
-        resourceType: "StaffUser",
-        resourceId: target.staffCode,
-        summary: `Sent welcome & password-reset link email to ${target.recipientEmail} (msgId=${target.providerMessageId}).`
-      });
-      return;
-    }
-    if (outcome.skipped) {
-      target.status = "Failed";
-      target.lastError = outcome.error || "Email provider not configured.";
-      delete target.encryptedResetToken;
-      if (staff) staff.onboardingEmailStatus = "Skipped";
-      return;
-    }
-    if (target.attempts >= target.maxAttempts) {
-      target.status = "Failed";
-      target.lastError = outcome.error || "Max retry attempts reached.";
-      delete target.encryptedResetToken;
-      if (staff) staff.onboardingEmailStatus = "Failed";
-      recordSecurityAudit(db, {
-        actorStaffId: "system_email_worker",
-        actorName: "HMS Email Worker",
-        actorRole: "System",
-        branchId: staff?.branchId || "br_vi",
-        action: "Onboarding Email Failed",
-        resourceType: "StaffUser",
-        resourceId: target.staffCode,
-        summary: `Failed to deliver welcome email to ${target.recipientEmail} after ${target.attempts} attempts.`
-      });
-    } else {
-      const backoffMs = RETRY_BASE_DELAY_MS * Math.pow(3, target.attempts - 1);
-      const jitterMs = Math.floor(Math.random() * 2e3);
-      target.nextAttemptAt = new Date(now + backoffMs + jitterMs).toISOString();
-      target.lastError = outcome.error || "Transient email delivery failure.";
-    }
-  });
-}
-async function processDueEmailOutboxJobs() {
-  if (workerRunning) return;
-  workerRunning = true;
-  try {
-    const nowMs = Date.now();
-    const snapshot = getDbSnapshot();
-    const dueIds = (snapshot.emailOutbox || []).filter((j) => j.status === "Pending" && new Date(j.nextAttemptAt).getTime() <= nowMs).slice(0, 10).map((j) => j.id);
-    for (const id of dueIds) {
-      await processEmailOutboxJob(id);
-    }
-  } catch (err) {
-    console.error("Email outbox worker error:", err);
-  } finally {
-    workerRunning = false;
-  }
-}
-function scheduleOutboxDispatch(jobId) {
-  setImmediate(() => {
-    processEmailOutboxJob(jobId).catch((err) => {
-      console.error("Async welcome email dispatch error:", err);
-    });
-  });
-}
-function startEmailOutboxWorker() {
-  if (workerTimer) return;
-  workerTimer = setInterval(() => {
-    processDueEmailOutboxJobs().catch((err) => {
-      console.error("Scheduled email outbox sweep error:", err);
-    });
-  }, 3e4);
-  workerTimer.unref?.();
-}
+// server/runtimeConfig.ts
+import crypto3 from "node:crypto";
 
 // server/systemSettings.ts
 import dns from "node:dns/promises";
@@ -7647,7 +7041,7 @@ function createDefaultSystemSettings() {
       maintenanceMessage: ""
     },
     storage: {
-      provider: process.env.SUPABASE_URL && process.env.SUPABASE_ANON_KEY ? "Hybrid" : "Local Encrypted Store",
+      provider: getRuntimeEnvInfo("SUPABASE_URL", "VITE_SUPABASE_URL").status === "configured" && getRuntimeEnvInfo("SUPABASE_ANON_KEY", "VITE_SUPABASE_ANON_KEY").status === "configured" ? "Hybrid" : "Local Encrypted Store",
       maxUploadSizeMb: 5,
       maxImageDimensionPx: 1280,
       allowedMimeTypes: ["image/jpeg", "image/png", "image/webp"],
@@ -7659,7 +7053,7 @@ function createDefaultSystemSettings() {
       fromAddress: "noreply@gladmannhotel.ng",
       replyToAddress: "it-support@gladmannhotel.ng",
       welcomeEmailEnabled: true,
-      deliveryMode: process.env.RESEND_API_KEY ? "Live Send" : "Queue Only"
+      deliveryMode: getRuntimeEnvInfo("RESEND_API_KEY").status === "configured" ? "Live Send" : "Queue Only"
     },
     paymentGateways: createDefaultPaymentGateways(),
     externalSites: [],
@@ -7711,37 +7105,19 @@ function ensureSystemSettings(raw) {
     updatedByName: raw.updatedByName || defaults.updatedByName
   };
 }
-function classifyEnvValue(raw) {
-  const val = String(raw || "").trim();
-  if (!val) return "missing";
-  if (val.includes("YOUR_PROJECT_REF") || val.includes("YOUR_SUPABASE_ANON_KEY") || val.includes("REPLACE_WITH_") || val === "MY_GEMINI_API_KEY" || val === "MY_APP_URL") {
-    return "placeholder";
-  }
-  return "configured";
-}
 function checkEnvItem(name, category, description, required, fallbackName, meta) {
-  const primaryStatus = classifyEnvValue(process.env[name]);
-  if (primaryStatus !== "missing" || !fallbackName) {
-    return {
-      id: meta?.id,
-      name,
-      category,
-      description,
-      required,
-      status: primaryStatus,
-      fallbackUsed: null,
-      isCustom: meta?.isCustom
-    };
-  }
-  const fallbackStatus = classifyEnvValue(process.env[fallbackName]);
+  const info = getRuntimeEnvInfo(name, fallbackName);
   return {
     id: meta?.id,
     name,
     category,
     description,
     required,
-    status: fallbackStatus,
-    fallbackUsed: fallbackStatus !== "missing" ? fallbackName : null,
+    status: info.status,
+    source: info.source,
+    hasDbOverride: info.hasDbOverride,
+    keyFingerprint: info.keyFingerprint,
+    fallbackUsed: info.fallbackKeyUsed,
     isCustom: meta?.isCustom
   };
 }
@@ -7914,6 +7290,1015 @@ async function assertSafePublicWebhookTarget(rawUrl) {
     }
   }
   return parsed;
+}
+
+// server/runtimeConfig.ts
+var PROTECTED_BOOTSTRAP_KEYS = /* @__PURE__ */ new Set([
+  "ENCRYPTION_KEY",
+  "SESSION_SECRET",
+  "GLADMANN_DATA_DIR",
+  "PORT",
+  "HOST",
+  "NODE_ENV"
+]);
+var MANAGED_CREDENTIAL_CATALOG = [
+  {
+    key: "SUPABASE_URL",
+    category: "Supabase Storage",
+    label: "Supabase Project URL",
+    description: "HTTPS endpoint for Supabase Storage buckets and metadata inserts.",
+    isSecret: false,
+    required: true,
+    fallbackKey: "VITE_SUPABASE_URL"
+  },
+  {
+    key: "SUPABASE_ANON_KEY",
+    category: "Supabase Storage",
+    label: "Supabase Anon / Publishable Key",
+    description: "API key used by the dynamically initialized server Supabase client.",
+    isSecret: true,
+    required: true,
+    fallbackKey: "VITE_SUPABASE_ANON_KEY"
+  },
+  {
+    key: "SUPABASE_STORAGE_BUCKET",
+    category: "Supabase Storage",
+    label: "Supabase Storage Bucket",
+    description: "Target storage bucket for department photos and repair attachments.",
+    isSecret: false,
+    required: false,
+    fallbackKey: "VITE_SUPABASE_STORAGE_BUCKET"
+  },
+  {
+    key: "SUPABASE_PHOTOS_TABLE",
+    category: "Supabase Storage",
+    label: "Supabase Photos Table",
+    description: "Database table storing uploaded photo URLs, branch IDs, and captions.",
+    isSecret: false,
+    required: false,
+    fallbackKey: "VITE_SUPABASE_PHOTOS_TABLE"
+  },
+  {
+    key: "RESEND_API_KEY",
+    category: "Email & Notifications",
+    label: "Resend API Key",
+    description: "API key for automated staff onboarding and password reset emails.",
+    isSecret: true,
+    required: false
+  },
+  {
+    key: "EMAIL_FROM",
+    category: "Email & Notifications",
+    label: "Outbound From Address",
+    description: "Verified sender header used on transactional HMS emails.",
+    isSecret: false,
+    required: false
+  },
+  {
+    key: "EMAIL_REPLY_TO",
+    category: "Email & Notifications",
+    label: "Outbound Reply-To Address",
+    description: "Address where staff and guest replies are routed.",
+    isSecret: false,
+    required: false
+  },
+  {
+    key: "PAYSTACK_SECRET_KEY",
+    category: "Payments",
+    label: "Paystack Secret Key",
+    description: "Server-side secret for Paystack payment verification and webhooks.",
+    isSecret: true,
+    required: false
+  },
+  {
+    key: "FLUTTERWAVE_SECRET_KEY",
+    category: "Payments",
+    label: "Flutterwave Secret Key",
+    description: "Server-side secret for Flutterwave settlement verification.",
+    isSecret: true,
+    required: false
+  },
+  {
+    key: "GEMINI_API_KEY",
+    category: "AI Services",
+    label: "Gemini API Key",
+    description: "Optional server-side API key if AI features are enabled.",
+    isSecret: true,
+    required: false
+  },
+  {
+    key: "APP_URL",
+    category: "Core & Security",
+    label: "Canonical Public App URL",
+    description: "Public origin URL embedded in onboarding emails and webhook metadata.",
+    isSecret: false,
+    required: false
+  }
+];
+var MANAGED_CATALOG_MAP = new Map(MANAGED_CREDENTIAL_CATALOG.map((d) => [d.key, d]));
+var runtimeVault = /* @__PURE__ */ new Map();
+var reloadListeners = /* @__PURE__ */ new Set();
+var lastBootstrappedAt = null;
+function onRuntimeConfigReload(listener) {
+  reloadListeners.add(listener);
+  return () => {
+    reloadListeners.delete(listener);
+  };
+}
+function notifyReloadListeners() {
+  for (const listener of reloadListeners) {
+    try {
+      listener();
+    } catch (err) {
+      console.error("Runtime config reload listener failed:", err);
+    }
+  }
+}
+function classifyEnvValue(raw) {
+  const val = String(raw || "").trim();
+  if (!val) return "missing";
+  if (val.includes("YOUR_PROJECT_REF") || val.includes("YOUR_SUPABASE_ANON_KEY") || val.includes("REPLACE_WITH_") || val === "MY_GEMINI_API_KEY" || val === "MY_APP_URL") {
+    return "placeholder";
+  }
+  return "configured";
+}
+function isSecretCredentialKey(key) {
+  const catalog = MANAGED_CATALOG_MAP.get(key);
+  if (catalog) return catalog.isSecret;
+  return /(KEY|SECRET|TOKEN|PASSWORD|PASS|CREDENTIAL|PRIVATE|DSN|APIKEY|SIGNING|AUTH)/i.test(key);
+}
+function computeCredentialFingerprint(value) {
+  const clean = String(value || "").trim();
+  if (!clean) return "";
+  return crypto3.createHash("sha256").update(clean).digest("hex").slice(0, 12);
+}
+function maskCredentialPreview(value, isSecret) {
+  const clean = String(value || "").trim();
+  if (!clean) return "";
+  if (!isSecret) {
+    return clean.length > 72 ? `${clean.slice(0, 69)}...` : clean;
+  }
+  if (clean.length <= 4) return "\u2022\u2022\u2022\u2022";
+  return `\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022${clean.slice(-4)}`;
+}
+function getEncryptionKeySource() {
+  const enc = String(process.env.ENCRYPTION_KEY || "").trim();
+  if (enc && !enc.includes("REPLACE_WITH_")) return "ENCRYPTION_KEY";
+  const sess = String(process.env.SESSION_SECRET || "").trim();
+  if (sess && !sess.includes("REPLACE_WITH_")) return "SESSION_SECRET";
+  return "derived-dev";
+}
+function syncRuntimeConfigFromDb(db) {
+  const secrets = db.systemSecrets || {};
+  const nextVault = /* @__PURE__ */ new Map();
+  for (const [rawKey, record] of Object.entries(secrets)) {
+    if (!record || typeof record !== "object") continue;
+    const key = rawKey.trim().toUpperCase();
+    if (!key || PROTECTED_BOOTSTRAP_KEYS.has(key)) continue;
+    const decrypted = decryptSensitive(record.encryptedValue).trim();
+    if (!decrypted) continue;
+    const catalog = MANAGED_CATALOG_MAP.get(key);
+    nextVault.set(key, {
+      key,
+      value: decrypted,
+      category: record.category || catalog?.category || "Custom Integration",
+      label: record.label || catalog?.label || key,
+      description: record.description || catalog?.description || "Database-stored runtime override.",
+      isSecret: catalog ? catalog.isSecret : Boolean(record.isSecret),
+      keyFingerprint: record.keyFingerprint || computeCredentialFingerprint(decrypted),
+      updatedAt: record.updatedAt || (/* @__PURE__ */ new Date()).toISOString(),
+      updatedByName: record.updatedByName || "Super Administrator"
+    });
+  }
+  runtimeVault.clear();
+  for (const [k, v] of nextVault.entries()) {
+    runtimeVault.set(k, v);
+  }
+  lastBootstrappedAt = (/* @__PURE__ */ new Date()).toISOString();
+  notifyReloadListeners();
+}
+function bootstrapRuntimeConfig(loadDb2) {
+  const db = loadDb2();
+  syncRuntimeConfigFromDb(db);
+  return buildRuntimeCredentialsPayload(db);
+}
+function getRuntimeEnvInfo(key, fallbackKey) {
+  const normalized = key.trim().toUpperCase();
+  const catalog = MANAGED_CATALOG_MAP.get(normalized);
+  const effectiveFallback = fallbackKey || catalog?.fallbackKey;
+  const dbEntry = !PROTECTED_BOOTSTRAP_KEYS.has(normalized) ? runtimeVault.get(normalized) : void 0;
+  const primaryEnvRaw = String(process.env[normalized] || "").trim();
+  const primaryEnvStatus = classifyEnvValue(primaryEnvRaw);
+  const fallbackEnvRaw = effectiveFallback ? String(process.env[effectiveFallback] || "").trim() : "";
+  const fallbackEnvStatus = effectiveFallback ? classifyEnvValue(fallbackEnvRaw) : "missing";
+  const hasEnvFallback = primaryEnvStatus === "configured" || fallbackEnvStatus === "configured";
+  if (dbEntry && dbEntry.value) {
+    const dbStatus = classifyEnvValue(dbEntry.value);
+    return {
+      value: dbEntry.value,
+      source: "database",
+      status: dbStatus,
+      hasDbOverride: true,
+      hasEnvFallback,
+      fallbackKeyUsed: null,
+      updatedAt: dbEntry.updatedAt,
+      updatedByName: dbEntry.updatedByName,
+      keyFingerprint: dbEntry.keyFingerprint
+    };
+  }
+  if (primaryEnvStatus === "configured") {
+    return {
+      value: primaryEnvRaw,
+      source: "env",
+      status: "configured",
+      hasDbOverride: false,
+      hasEnvFallback: true,
+      fallbackKeyUsed: null,
+      updatedAt: null,
+      updatedByName: null,
+      keyFingerprint: computeCredentialFingerprint(primaryEnvRaw)
+    };
+  }
+  if (effectiveFallback && fallbackEnvStatus === "configured") {
+    return {
+      value: fallbackEnvRaw,
+      source: "env",
+      status: "configured",
+      hasDbOverride: false,
+      hasEnvFallback: true,
+      fallbackKeyUsed: effectiveFallback,
+      updatedAt: null,
+      updatedByName: null,
+      keyFingerprint: computeCredentialFingerprint(fallbackEnvRaw)
+    };
+  }
+  if (primaryEnvStatus === "placeholder" || fallbackEnvStatus === "placeholder") {
+    return {
+      value: primaryEnvRaw || fallbackEnvRaw,
+      source: "placeholder",
+      status: "placeholder",
+      hasDbOverride: false,
+      hasEnvFallback: false,
+      fallbackKeyUsed: primaryEnvStatus === "placeholder" ? null : effectiveFallback || null,
+      updatedAt: null,
+      updatedByName: null,
+      keyFingerprint: null
+    };
+  }
+  return {
+    value: "",
+    source: "missing",
+    status: "missing",
+    hasDbOverride: false,
+    hasEnvFallback: false,
+    fallbackKeyUsed: null,
+    updatedAt: null,
+    updatedByName: null,
+    keyFingerprint: null
+  };
+}
+function getRuntimeEnv(key, fallbackKey) {
+  const info = getRuntimeEnvInfo(key, fallbackKey);
+  if (info.status === "placeholder") return "";
+  return info.value;
+}
+function validateRuntimeCredentialKey(rawKey) {
+  const normalized = validateEnvVarName(rawKey);
+  if (PROTECTED_BOOTSTRAP_KEYS.has(normalized)) {
+    throw new Error(
+      `"${normalized}" is a protected server bootstrap key and must be configured in server environment variables, not the database.`
+    );
+  }
+  return normalized;
+}
+function validateRuntimeCredentialValue(key, rawValue) {
+  const value = String(rawValue ?? "").trim();
+  if (!value) {
+    throw new Error(`Provide a non-empty value for "${key}". To clear an override, use Revert to Env.`);
+  }
+  if (value.length > 4096) {
+    throw new Error(`Value for "${key}" exceeds the maximum length of 4096 characters.`);
+  }
+  if (/[\r\n\0]/.test(value)) {
+    throw new Error(`Value for "${key}" cannot contain newline or null characters.`);
+  }
+  if (classifyEnvValue(value) === "placeholder") {
+    throw new Error(`Replace placeholder text with a real value for "${key}".`);
+  }
+  if (key.endsWith("_URL")) {
+    return validateSafeExternalUrl(value, key === "SUPABASE_URL");
+  }
+  if (key === "EMAIL_REPLY_TO" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
+    throw new Error("EMAIL_REPLY_TO must be a valid email address.");
+  }
+  if (key === "EMAIL_FROM") {
+    const bare = value.match(/<([^>]+)>/)?.[1]?.trim() || value;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(bare)) {
+      throw new Error('EMAIL_FROM must be an email address or "Display Name <email@domain.com>".');
+    }
+  }
+  return value;
+}
+function setEncryptedSecretOnDb(db, params) {
+  const key = validateRuntimeCredentialKey(params.key);
+  const validatedValue = validateRuntimeCredentialValue(key, params.value);
+  const catalog = MANAGED_CATALOG_MAP.get(key);
+  const isSecret = catalog !== void 0 ? catalog.isSecret : typeof params.isSecret === "boolean" ? params.isSecret : isSecretCredentialKey(key);
+  if (!db.systemSecrets || typeof db.systemSecrets !== "object") {
+    db.systemSecrets = {};
+  }
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const existing = db.systemSecrets[key];
+  const record = {
+    key,
+    category: params.category || existing?.category || catalog?.category || "Custom Integration",
+    label: (params.label || existing?.label || catalog?.label || key).trim().slice(0, 100),
+    description: (params.description || existing?.description || catalog?.description || "Database-stored runtime override.").trim().slice(0, 240),
+    isSecret,
+    encryptedValue: encryptSensitive(validatedValue),
+    keyFingerprint: computeCredentialFingerprint(validatedValue),
+    updatedAt: nowIso,
+    updatedByStaffId: params.actorStaffId,
+    updatedByName: params.actorName
+  };
+  db.systemSecrets[key] = record;
+  return record;
+}
+function buildRuntimeCredentialsPayload(db) {
+  const storedSecrets = db.systemSecrets || {};
+  const customEnvVars = db.systemSettings?.customEnvVars || [];
+  const keyOrder = [];
+  const seen = /* @__PURE__ */ new Set();
+  const addKey = (k) => {
+    const up = k.trim().toUpperCase();
+    if (!up || seen.has(up)) return;
+    seen.add(up);
+    keyOrder.push(up);
+  };
+  for (const def of MANAGED_CREDENTIAL_CATALOG) addKey(def.key);
+  for (const k of Object.keys(storedSecrets)) addKey(k);
+  for (const custom of customEnvVars) addKey(custom.name);
+  const customDefMap = new Map(customEnvVars.map((c) => [c.name.trim().toUpperCase(), c]));
+  const credentials = keyOrder.map((key) => {
+    const catalog = MANAGED_CATALOG_MAP.get(key);
+    const stored = storedSecrets[key];
+    const customDef = customDefMap.get(key);
+    const isProtected = PROTECTED_BOOTSTRAP_KEYS.has(key);
+    const info = getRuntimeEnvInfo(key, catalog?.fallbackKey);
+    const isSecret = catalog ? catalog.isSecret : stored ? Boolean(stored.isSecret) : isSecretCredentialKey(key);
+    return {
+      key,
+      category: catalog?.category || stored?.category || customDef?.category || "Custom Integration",
+      label: catalog?.label || stored?.label || key,
+      description: catalog?.description || stored?.description || customDef?.description || "Server-side runtime configuration variable.",
+      isSecret,
+      required: catalog?.required ?? customDef?.required ?? false,
+      protected: isProtected,
+      status: info.status,
+      source: info.source,
+      hasDbOverride: info.hasDbOverride,
+      hasEnvFallback: info.hasEnvFallback,
+      fallbackKeyUsed: info.fallbackKeyUsed,
+      maskedPreview: info.status === "configured" ? maskCredentialPreview(info.value, isSecret) : "",
+      keyFingerprint: info.keyFingerprint,
+      updatedAt: stored?.updatedAt || info.updatedAt,
+      updatedByName: stored?.updatedByName || info.updatedByName
+    };
+  });
+  return {
+    credentials,
+    summary: {
+      total: credentials.length,
+      dbOverrides: credentials.filter((c) => c.source === "database").length,
+      envFallbacks: credentials.filter((c) => c.source === "env").length,
+      missing: credentials.filter((c) => c.status !== "configured").length,
+      lastBootstrappedAt,
+      encryptionKeySource: getEncryptionKeySource()
+    },
+    protectedKeys: Array.from(PROTECTED_BOOTSTRAP_KEYS)
+  };
+}
+
+// server/supabaseClient.ts
+var DEFAULT_STORAGE_BUCKET = "department-photos";
+var DEFAULT_PHOTOS_TABLE = "department_photos";
+var cachedClient = null;
+var cachedSignature = "";
+function isValidHttpUrl(value) {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+function isPlaceholder(value) {
+  return !value || value.includes("YOUR_PROJECT_REF") || value.includes("YOUR_SUPABASE_ANON_KEY") || value.includes("REPLACE_WITH_");
+}
+function readSupabaseEnv() {
+  const urlInfo = getRuntimeEnvInfo("SUPABASE_URL", "VITE_SUPABASE_URL");
+  const keyInfo = getRuntimeEnvInfo("SUPABASE_ANON_KEY", "VITE_SUPABASE_ANON_KEY");
+  const bucketInfo = getRuntimeEnvInfo("SUPABASE_STORAGE_BUCKET", "VITE_SUPABASE_STORAGE_BUCKET");
+  const tableInfo = getRuntimeEnvInfo("SUPABASE_PHOTOS_TABLE", "VITE_SUPABASE_PHOTOS_TABLE");
+  return {
+    url: urlInfo.value.trim(),
+    anonKey: keyInfo.value.trim(),
+    bucket: bucketInfo.status !== "placeholder" && bucketInfo.value.trim() ? bucketInfo.value.trim() : DEFAULT_STORAGE_BUCKET,
+    tableName: tableInfo.status !== "placeholder" && tableInfo.value.trim() ? tableInfo.value.trim() : DEFAULT_PHOTOS_TABLE,
+    urlSource: urlInfo.source,
+    keySource: keyInfo.source
+  };
+}
+function getSupabaseConfig() {
+  const { url, anonKey, bucket, tableName, urlSource, keySource } = readSupabaseEnv();
+  const hasUrl = Boolean(url) && !isPlaceholder(url) && isValidHttpUrl(url);
+  const hasAnonKey = Boolean(anonKey) && !isPlaceholder(anonKey);
+  return {
+    configured: hasUrl && hasAnonKey,
+    hasUrl,
+    hasAnonKey,
+    bucket,
+    tableName,
+    urlSource,
+    keySource
+  };
+}
+function getSupabaseClient() {
+  const { url, anonKey } = readSupabaseEnv();
+  const hasValidUrl = Boolean(url) && !isPlaceholder(url) && isValidHttpUrl(url);
+  const hasValidKey = Boolean(anonKey) && !isPlaceholder(anonKey);
+  if (!hasValidUrl || !hasValidKey) {
+    return null;
+  }
+  const signature = crypto4.createHash("sha256").update(url).update("\0").update(anonKey).digest("hex");
+  if (!cachedClient || cachedSignature !== signature) {
+    cachedClient = createClient(url, anonKey, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+        detectSessionInUrl: false
+      }
+    });
+    cachedSignature = signature;
+  }
+  return cachedClient;
+}
+function requireSupabaseClient() {
+  const client = getSupabaseClient();
+  if (!client) {
+    throw new SupabaseConfigError(
+      "Supabase is not configured. Add SUPABASE_URL and SUPABASE_ANON_KEY in System Settings \u2192 API Keys & Env Vars or set them in your server environment variables."
+    );
+  }
+  return client;
+}
+var SupabaseConfigError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "SupabaseConfigError";
+  }
+};
+function resetSupabaseClientCache() {
+  cachedClient = null;
+  cachedSignature = "";
+}
+onRuntimeConfigReload(() => {
+  resetSupabaseClientCache();
+});
+
+// server/supabaseUpload.ts
+import crypto5 from "node:crypto";
+var ALLOWED_MIME_TYPES = /* @__PURE__ */ new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp"
+]);
+var ALLOWED_EXTENSIONS = /* @__PURE__ */ new Set([
+  ".jpg",
+  ".jpeg",
+  ".png",
+  ".webp"
+]);
+var MIME_TO_EXTENSION = {
+  "image/jpeg": ".jpg",
+  "image/png": ".png",
+  "image/webp": ".webp"
+};
+var DEFAULT_MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+var ABSOLUTE_MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+var DEFAULT_SIGNED_URL_SECONDS = 3600;
+var MIN_SIGNED_URL_SECONDS = 60;
+var MAX_SIGNED_URL_SECONDS = 86400;
+function sanitizeCaption(value, maxLength = 300) {
+  return String(value || "").replace(/[\u0000-\u001F\u007F]/g, " ").replace(/\s+/g, " ").trim().slice(0, maxLength);
+}
+function sanitizeBranchSegment(branchId) {
+  const cleaned = String(branchId || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "-").replace(/-+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
+  if (!cleaned) {
+    throw new Error("A valid branchId is required before uploading.");
+  }
+  return cleaned;
+}
+function sanitizeUploadFileName(rawName, mimeType) {
+  const canonicalExt = MIME_TO_EXTENSION[mimeType];
+  const leaf = String(rawName || "photo").replace(/[\u0000-\u001F\u007F]/g, "").split(/[/\\]/).pop() || "photo";
+  const withoutExt = leaf.replace(/\.[^.]*$/, "");
+  const safeBase = withoutExt.normalize("NFKD").replace(/[\u0300-\u036F]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60);
+  return `${safeBase || "photo"}${canonicalExt}`;
+}
+function detectMagicMimeType(buffer) {
+  if (buffer.length < 3) return null;
+  if (buffer[0] === 255 && buffer[1] === 216 && buffer[2] === 255) {
+    return "image/jpeg";
+  }
+  if (buffer.length >= 8 && buffer[0] === 137 && buffer[1] === 80 && buffer[2] === 78 && buffer[3] === 71 && buffer[4] === 13 && buffer[5] === 10 && buffer[6] === 26 && buffer[7] === 10) {
+    return "image/png";
+  }
+  if (buffer.length >= 12 && buffer[0] === 82 && buffer[1] === 73 && buffer[2] === 70 && buffer[3] === 70 && buffer[8] === 87 && buffer[9] === 69 && buffer[10] === 66 && buffer[11] === 80) {
+    return "image/webp";
+  }
+  return null;
+}
+function validateAndDecodeUploadImage(input, maxSizeBytes = DEFAULT_MAX_UPLOAD_BYTES) {
+  const effectiveMaxBytes = Math.min(
+    ABSOLUTE_MAX_UPLOAD_BYTES,
+    Math.max(1024, Math.floor(maxSizeBytes))
+  );
+  const rawDataUrl = typeof input.dataUrl === "string" ? input.dataUrl.trim() : "";
+  const rawBase64 = typeof input.base64 === "string" ? input.base64.trim() : "";
+  let declaredMime = String(input.mimeType || "").trim().toLowerCase();
+  let encodedPayload = rawBase64;
+  if (rawDataUrl) {
+    const match = /^data:([^;,]+);base64,([A-Za-z0-9+/=\s]+)$/i.exec(rawDataUrl);
+    if (!match) {
+      throw new Error("Invalid image dataUrl format. Expected a base64-encoded image data URL.");
+    }
+    declaredMime = match[1].toLowerCase();
+    encodedPayload = match[2];
+  }
+  if (declaredMime === "image/jpg") {
+    declaredMime = "image/jpeg";
+  }
+  if (!ALLOWED_MIME_TYPES.has(declaredMime)) {
+    throw new Error("Only JPEG, PNG, and WebP image uploads are permitted.");
+  }
+  const lowerName = String(input.fileName || "").toLowerCase();
+  const dotIdx = lowerName.lastIndexOf(".");
+  const ext = dotIdx >= 0 ? lowerName.slice(dotIdx) : "";
+  if (ext && !ALLOWED_EXTENSIONS.has(ext)) {
+    throw new Error(`Unsupported file extension "${ext}". Use .jpg, .jpeg, .png, or .webp.`);
+  }
+  const stripped = encodedPayload.replace(/\s+/g, "");
+  if (!stripped || !/^[A-Za-z0-9+/]+={0,2}$/.test(stripped)) {
+    throw new Error("Uploaded image payload is empty or contains invalid base64 characters.");
+  }
+  const estimatedBytes = Math.floor(stripped.length * 3 / 4);
+  if (estimatedBytes > effectiveMaxBytes * 1.05) {
+    throw new Error(
+      `File exceeds the ${(effectiveMaxBytes / (1024 * 1024)).toFixed(0)} MB upload limit.`
+    );
+  }
+  const buffer = Buffer.from(stripped, "base64");
+  if (buffer.length === 0) {
+    throw new Error("Decoded image file is empty.");
+  }
+  if (buffer.length > effectiveMaxBytes) {
+    throw new Error(
+      `File exceeds the ${(effectiveMaxBytes / (1024 * 1024)).toFixed(0)} MB upload limit.`
+    );
+  }
+  const detectedMime = detectMagicMimeType(buffer);
+  if (!detectedMime) {
+    throw new Error(
+      "File content does not match a valid JPEG, PNG, or WebP image signature."
+    );
+  }
+  return {
+    buffer,
+    mimeType: detectedMime,
+    safeFileName: sanitizeUploadFileName(input.fileName, detectedMime)
+  };
+}
+async function handleSupabaseFileUpload(input, options) {
+  const supabase = options?.client ?? requireSupabaseClient();
+  const config = getSupabaseConfig();
+  const bucket = options?.bucket || config.bucket;
+  const tableName = options?.tableName || config.tableName;
+  const { buffer, mimeType, safeFileName } = validateAndDecodeUploadImage(
+    input,
+    options?.maxSizeBytes ?? DEFAULT_MAX_UPLOAD_BYTES
+  );
+  const safeBranch = sanitizeBranchSegment(input.branchId);
+  const safeCaption = sanitizeCaption(input.caption, 300);
+  const safeDepartment = input.department ? sanitizeCaption(input.department, 80) : "";
+  const safeStaffName = input.uploadedByName ? sanitizeCaption(input.uploadedByName, 120) : "";
+  const now = /* @__PURE__ */ new Date();
+  const year = String(now.getUTCFullYear());
+  const month = String(now.getUTCMonth() + 1).padStart(2, "0");
+  const storagePath = `${safeBranch}/${year}/${month}/${crypto5.randomUUID()}-${safeFileName}`;
+  const { error: uploadError } = await supabase.storage.from(bucket).upload(storagePath, buffer, {
+    contentType: mimeType,
+    cacheControl: "3600",
+    upsert: false
+  });
+  if (uploadError) {
+    console.error("Supabase Storage upload error:", uploadError.message);
+    throw new Error("Failed to upload image to Supabase Storage.");
+  }
+  let fileUrl = "";
+  if (input.useSignedUrl) {
+    const rawExpiry = Number(input.signedUrlExpiresInSeconds ?? DEFAULT_SIGNED_URL_SECONDS);
+    const expiresIn = Number.isFinite(rawExpiry) ? Math.min(MAX_SIGNED_URL_SECONDS, Math.max(MIN_SIGNED_URL_SECONDS, Math.floor(rawExpiry))) : DEFAULT_SIGNED_URL_SECONDS;
+    const { data: signedData, error: signedError } = await supabase.storage.from(bucket).createSignedUrl(storagePath, expiresIn);
+    if (signedError || !signedData?.signedUrl) {
+      await supabase.storage.from(bucket).remove([storagePath]).catch(() => void 0);
+      console.error("Supabase signed URL error:", signedError?.message);
+      throw new Error("Image uploaded, but generating a signed access URL failed.");
+    }
+    fileUrl = signedData.signedUrl;
+  } else {
+    const { data: publicData } = supabase.storage.from(bucket).getPublicUrl(storagePath);
+    fileUrl = publicData?.publicUrl || "";
+  }
+  if (!fileUrl || !/^https?:\/\//i.test(fileUrl)) {
+    await supabase.storage.from(bucket).remove([storagePath]).catch(() => void 0);
+    throw new Error("Supabase Storage returned an invalid file URL.");
+  }
+  const recordPayload = {
+    file_url: fileUrl,
+    storage_path: storagePath,
+    branch_id: safeBranch,
+    caption: safeCaption,
+    file_name: safeFileName,
+    mime_type: mimeType,
+    file_size_bytes: buffer.length,
+    ...safeDepartment ? { department: safeDepartment } : {},
+    ...input.uploadedByStaffId ? { uploaded_by_staff_id: input.uploadedByStaffId } : {},
+    ...safeStaffName ? { uploaded_by_name: safeStaffName } : {}
+  };
+  const { data: inserted, error: insertError } = await supabase.from(tableName).insert(recordPayload).select().single();
+  if (insertError) {
+    await supabase.storage.from(bucket).remove([storagePath]).catch(() => void 0);
+    console.error("Supabase DB insert error:", insertError.message);
+    throw new Error("Image upload was rolled back because saving the database record failed.");
+  }
+  return inserted;
+}
+
+// server/emailNotifications.ts
+import crypto6 from "node:crypto";
+var RESET_TOKEN_TTL_HOURS = 24;
+var MAX_OUTBOX_ATTEMPTS = 3;
+var RETRY_BASE_DELAY_MS = 15e3;
+var workerTimer = null;
+var workerRunning = false;
+function escapeHtml(raw) {
+  return String(raw ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function hashPasswordResetToken(rawToken) {
+  return crypto6.createHash("sha256").update(String(rawToken || "")).digest("hex");
+}
+function timingSafeTokenHashEqual(providedRawToken, storedHashHex) {
+  const providedHex = hashPasswordResetToken(providedRawToken);
+  const a = Buffer.from(providedHex, "hex");
+  const b = Buffer.from(storedHashHex || "", "hex");
+  if (a.length !== b.length || a.length === 0) return false;
+  return crypto6.timingSafeEqual(a, b);
+}
+function resolveSafeAppOrigin(requestOrigin) {
+  const candidates = [getRuntimeEnv("APP_URL"), requestOrigin, `http://127.0.0.1:${process.env.PORT || 3e3}`];
+  for (const raw of candidates) {
+    if (!raw || raw === "MY_APP_URL") continue;
+    try {
+      const parsed = new URL(raw.trim());
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        return parsed.origin;
+      }
+    } catch {
+    }
+  }
+  return `http://127.0.0.1:${process.env.PORT || 3e3}`;
+}
+function createPasswordResetToken(staffId, email) {
+  const rawToken = crypto6.randomBytes(32).toString("base64url");
+  const now = /* @__PURE__ */ new Date();
+  const expiresAt = new Date(now.getTime() + RESET_TOKEN_TTL_HOURS * 36e5).toISOString();
+  const record = {
+    id: `prt_${now.getTime()}_${crypto6.randomBytes(4).toString("hex")}`,
+    staffId,
+    email: email.trim().toLowerCase(),
+    tokenHash: hashPasswordResetToken(rawToken),
+    expiresAt,
+    usedAt: null,
+    createdAt: now.toISOString()
+  };
+  return { record, rawToken };
+}
+function enqueueStaffWelcomeEmail(db, params) {
+  if (!Array.isArray(db.passwordResetTokens)) db.passwordResetTokens = [];
+  if (!Array.isArray(db.emailOutbox)) db.emailOutbox = [];
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  for (const t of db.passwordResetTokens) {
+    if (t.staffId === params.staffId && !t.usedAt) {
+      t.usedAt = nowIso;
+    }
+  }
+  const { record: tokenRecord, rawToken } = createPasswordResetToken(params.staffId, params.email);
+  db.passwordResetTokens.unshift(tokenRecord);
+  const branch = db.branches.find((b) => b.id === params.branchId);
+  const branchName = branch ? `${branch.name} (${branch.code})` : params.branchId;
+  const safeOrigin = resolveSafeAppOrigin(params.appOrigin);
+  const job = {
+    id: `emj_${Date.now()}_${crypto6.randomBytes(4).toString("hex")}`,
+    jobType: "staff_welcome_reset",
+    recipientEmail: params.email.trim().toLowerCase(),
+    recipientName: params.name,
+    username: params.username,
+    staffId: params.staffId,
+    staffCode: params.staffCode,
+    role: params.role,
+    branchName,
+    loginUrl: `${safeOrigin}/`,
+    resetUrlBase: `${safeOrigin}/reset-password`,
+    resetTokenId: tokenRecord.id,
+    // Encrypted at rest strictly until delivery completes, then deleted immediately.
+    encryptedResetToken: encryptSensitive(rawToken),
+    status: "Pending",
+    attempts: 0,
+    maxAttempts: MAX_OUTBOX_ATTEMPTS,
+    nextAttemptAt: nowIso,
+    lastError: null,
+    providerMessageId: null,
+    createdAt: nowIso,
+    sentAt: null
+  };
+  db.emailOutbox.unshift(job);
+  return job;
+}
+function buildStaffWelcomeEmail(params) {
+  const ttl = params.expiresInHours ?? RESET_TOKEN_TTL_HOURS;
+  const safeName = escapeHtml(params.recipientName);
+  const safeUsername = params.username ? escapeHtml(params.username) : "";
+  const safeCode = escapeHtml(params.staffCode);
+  const safeRole = escapeHtml(params.role);
+  const safeBranch = escapeHtml(params.branchName);
+  const safeLoginUrl = escapeHtml(params.loginUrl);
+  const safeResetUrl = escapeHtml(params.resetUrl);
+  const subject = `Welcome to Gladmann Hotel HMS \u2014 Set Your Password (${params.staffCode})`;
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(subject)}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#F4F6F8;font-family:Arial,Helvetica,sans-serif;color:#1E293B;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:32px 16px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="600" cellspacing="0" cellpadding="0" style="max-width:600px;width:100%;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:8px;overflow:hidden;">
+          <tr>
+            <td style="background:#0B192C;padding:24px 32px;border-bottom:3px solid #C59B43;">
+              <p style="margin:0;font-size:11px;letter-spacing:2px;text-transform:uppercase;color:#D6B265;font-weight:bold;">
+                Gladmann Hotel Group
+              </p>
+              <h1 style="margin:6px 0 0;font-size:20px;color:#FFFFFF;font-weight:700;">
+                Your Staff Account Is Ready
+              </h1>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:28px 32px;font-size:14px;line-height:1.6;">
+              <p style="margin:0 0 16px;">Hello <strong>${safeName}</strong>,</p>
+              <p style="margin:0 0 16px;">
+                An administrator has provisioned your staff account on the <strong>Gladmann Hotel Management System (HMS)</strong>.
+                For your security, please reset your initial password before signing in for the first time.
+              </p>
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#F8F9FA;border:1px solid #E2E8F0;border-radius:6px;margin:16px 0 24px;">
+                <tr>
+                  <td style="padding:14px 18px;font-size:13px;">
+                    ${safeUsername ? `<p style="margin:0 0 6px;"><strong>Sign-In Username:</strong> <span style="font-family:monospace;">${safeUsername}</span></p>` : ""}
+                    <p style="margin:0 0 6px;"><strong>Staff Code:</strong> <span style="font-family:monospace;">${safeCode}</span></p>
+                    <p style="margin:0 0 6px;"><strong>Role / User Group:</strong> ${safeRole}</p>
+                    <p style="margin:0;"><strong>Branch:</strong> ${safeBranch}</p>
+                  </td>
+                </tr>
+              </table>
+              <table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 0 20px;">
+                <tr>
+                  <td style="background:#0B192C;border-radius:6px;">
+                    <a href="${safeResetUrl}" style="display:inline-block;padding:12px 24px;color:#FFFFFF;text-decoration:none;font-weight:bold;font-size:14px;">
+                      Reset Your Password
+                    </a>
+                  </td>
+                </tr>
+              </table>
+              <p style="margin:0 0 12px;font-size:13px;color:#475569;">
+                After setting your new password, sign in here:<br />
+                <a href="${safeLoginUrl}" style="color:#A8802B;font-weight:bold;text-decoration:underline;">${safeLoginUrl}</a>
+              </p>
+              <p style="margin:16px 0 0;font-size:12px;color:#64748B;border-top:1px solid #E2E8F0;padding-top:16px;">
+                <strong>Security Notice:</strong> This password reset link is single-use and expires in <strong>${ttl} hours</strong>.
+                Never share your password or verification link with anyone. If you did not expect this email, contact IT / Super Administration immediately.
+              </p>
+            </td>
+          </tr>
+          <tr>
+            <td style="background:#F8F9FA;padding:14px 32px;font-size:11px;color:#64748B;text-align:center;border-top:1px solid #E2E8F0;">
+              Gladmann Hotel Management System &bull; Automated Security Notification
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+  const text = [
+    `Hello ${params.recipientName},`,
+    "",
+    "An administrator has created your account on the Gladmann Hotel Management System (HMS).",
+    "For your security, please reset your initial password before signing in.",
+    "",
+    ...params.username ? [`Sign-In Username: ${params.username}`] : [],
+    `Staff Code: ${params.staffCode}`,
+    `Role: ${params.role}`,
+    `Branch: ${params.branchName}`,
+    "",
+    `1. Reset your password (single-use link, expires in ${ttl} hours):`,
+    params.resetUrl,
+    "",
+    "2. Sign in at the HMS login page:",
+    params.loginUrl,
+    "",
+    "Security Notice: Never share your password or this link. If you were not expecting this account, contact your Super Administrator immediately."
+  ].join("\n");
+  return { subject, html, text };
+}
+async function sendEmailViaProvider(params) {
+  const apiKey = getRuntimeEnv("RESEND_API_KEY").trim();
+  const from = (getRuntimeEnv("EMAIL_FROM") || "Gladmann Hotel HMS <noreply@gladmannhotel.ng>").trim();
+  const replyTo = getRuntimeEnv("EMAIL_REPLY_TO").trim();
+  if (!apiKey || apiKey === "REPLACE_WITH_RESEND_API_KEY") {
+    return {
+      delivered: false,
+      skipped: true,
+      messageId: "dev-email-skipped",
+      error: "RESEND_API_KEY is not configured; email delivery skipped in this environment."
+    };
+  }
+  try {
+    const res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        from,
+        to: [params.to],
+        ...replyTo ? { reply_to: replyTo } : {},
+        subject: params.subject,
+        html: params.html,
+        text: params.text
+      })
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      return {
+        delivered: false,
+        error: `Email provider returned HTTP ${res.status}${errText ? `: ${errText.slice(0, 140)}` : ""}`
+      };
+    }
+    const body = await res.json().catch(() => ({}));
+    return { delivered: true, messageId: body.id || "resend-ok" };
+  } catch (err) {
+    return {
+      delivered: false,
+      error: err instanceof Error ? err.message.slice(0, 180) : "Network error calling email provider."
+    };
+  }
+}
+async function processEmailOutboxJob(jobId) {
+  const snapshot = getDbSnapshot();
+  const job = (snapshot.emailOutbox || []).find((j) => j.id === jobId);
+  if (!job || job.status !== "Pending") return;
+  const rawToken = job.encryptedResetToken ? decryptSensitive(job.encryptedResetToken) : "";
+  if (!rawToken) {
+    await withTransaction((db) => {
+      const target = (db.emailOutbox || []).find((j) => j.id === jobId);
+      if (!target) return;
+      target.status = "Failed";
+      target.lastError = "Missing reset token payload.";
+      delete target.encryptedResetToken;
+      const staff = db.staff.find((s) => s.id === target.staffId);
+      if (staff) staff.onboardingEmailStatus = "Failed";
+    });
+    return;
+  }
+  const resetUrl = `${job.resetUrlBase}?token=${encodeURIComponent(rawToken)}`;
+  const email = buildStaffWelcomeEmail({
+    recipientName: job.recipientName,
+    username: job.username,
+    staffCode: job.staffCode,
+    role: job.role,
+    branchName: job.branchName,
+    loginUrl: job.loginUrl,
+    resetUrl
+  });
+  const outcome = await sendEmailViaProvider({
+    to: job.recipientEmail,
+    subject: email.subject,
+    html: email.html,
+    text: email.text
+  });
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  await withTransaction((db) => {
+    const target = (db.emailOutbox || []).find((j) => j.id === jobId);
+    if (!target) return;
+    target.attempts += 1;
+    const staff = db.staff.find((s) => s.id === target.staffId);
+    if (outcome.delivered) {
+      target.status = "Sent";
+      target.sentAt = nowIso;
+      target.lastError = null;
+      target.providerMessageId = outcome.messageId || null;
+      delete target.encryptedResetToken;
+      if (staff) staff.onboardingEmailStatus = "Sent";
+      recordSecurityAudit(db, {
+        actorStaffId: "system_email_worker",
+        actorName: "HMS Email Worker",
+        actorRole: "System",
+        branchId: staff?.branchId || "br_vi",
+        action: "Onboarding Email Sent",
+        resourceType: "StaffUser",
+        resourceId: target.staffCode,
+        summary: `Sent welcome & password-reset link email to ${target.recipientEmail} (msgId=${target.providerMessageId}).`
+      });
+      return;
+    }
+    if (outcome.skipped) {
+      target.status = "Failed";
+      target.lastError = outcome.error || "Email provider not configured.";
+      delete target.encryptedResetToken;
+      if (staff) staff.onboardingEmailStatus = "Skipped";
+      return;
+    }
+    if (target.attempts >= target.maxAttempts) {
+      target.status = "Failed";
+      target.lastError = outcome.error || "Max retry attempts reached.";
+      delete target.encryptedResetToken;
+      if (staff) staff.onboardingEmailStatus = "Failed";
+      recordSecurityAudit(db, {
+        actorStaffId: "system_email_worker",
+        actorName: "HMS Email Worker",
+        actorRole: "System",
+        branchId: staff?.branchId || "br_vi",
+        action: "Onboarding Email Failed",
+        resourceType: "StaffUser",
+        resourceId: target.staffCode,
+        summary: `Failed to deliver welcome email to ${target.recipientEmail} after ${target.attempts} attempts.`
+      });
+    } else {
+      const backoffMs = RETRY_BASE_DELAY_MS * Math.pow(3, target.attempts - 1);
+      const jitterMs = Math.floor(Math.random() * 2e3);
+      target.nextAttemptAt = new Date(now + backoffMs + jitterMs).toISOString();
+      target.lastError = outcome.error || "Transient email delivery failure.";
+    }
+  });
+}
+async function processDueEmailOutboxJobs() {
+  if (workerRunning) return;
+  workerRunning = true;
+  try {
+    const nowMs = Date.now();
+    const snapshot = getDbSnapshot();
+    const dueIds = (snapshot.emailOutbox || []).filter((j) => j.status === "Pending" && new Date(j.nextAttemptAt).getTime() <= nowMs).slice(0, 10).map((j) => j.id);
+    for (const id of dueIds) {
+      await processEmailOutboxJob(id);
+    }
+  } catch (err) {
+    console.error("Email outbox worker error:", err);
+  } finally {
+    workerRunning = false;
+  }
+}
+function scheduleOutboxDispatch(jobId) {
+  setImmediate(() => {
+    processEmailOutboxJob(jobId).catch((err) => {
+      console.error("Async welcome email dispatch error:", err);
+    });
+  });
+}
+function startEmailOutboxWorker() {
+  if (workerTimer) return;
+  workerTimer = setInterval(() => {
+    processDueEmailOutboxJobs().catch((err) => {
+      console.error("Scheduled email outbox sweep error:", err);
+    });
+  }, 3e4);
+  workerTimer.unref?.();
 }
 
 // server/routesExtensions.ts
@@ -11731,6 +12116,7 @@ function registerExtendedRoutes(router, requireStaff) {
       envChecklist,
       supabaseStatus,
       emailConfigured: resendItem?.status === "configured",
+      emailSource: resendItem?.source,
       inboundCallbackBaseUrl: resolveSafeAppOrigin(req.headers.origin)
     };
   };
@@ -12278,13 +12664,13 @@ function registerExtendedRoutes(router, requireStaff) {
     requireStaff(["Super Administrator"]),
     async (req, res) => {
       const actor = req.staffUser;
-      const resendKey = String(process.env.RESEND_API_KEY || "").trim();
+      const resendKey = getRuntimeEnv("RESEND_API_KEY").trim();
       const configured = Boolean(resendKey) && !resendKey.includes("REPLACE_WITH_");
       if (!configured) {
         res.json({
           ok: false,
           configured: false,
-          message: "RESEND_API_KEY is not configured on the server yet. Onboarding emails will remain safely queued until RESEND_API_KEY is set in Render environment variables."
+          message: "RESEND_API_KEY is not configured yet. Add it under System Settings \u2192 API Keys & Env Vars (DB Override) or in your server environment variables."
         });
         return;
       }
@@ -12298,7 +12684,7 @@ function registerExtendedRoutes(router, requireStaff) {
         return;
       }
       const settings = ensureSystemSettings(getDbSnapshot().systemSettings);
-      const fromAddress = String(process.env.EMAIL_FROM || "").trim() || `${settings.email.senderName} <${settings.email.fromAddress || "noreply@gladmannhotel.ng"}>`;
+      const fromAddress = getRuntimeEnv("EMAIL_FROM").trim() || `${settings.email.senderName} <${settings.email.fromAddress || "noreply@gladmannhotel.ng"}>`;
       try {
         const response = await fetch("https://api.resend.com/emails", {
           method: "POST",
@@ -12964,6 +13350,186 @@ function registerExtendedRoutes(router, requireStaff) {
           error: err instanceof Error ? err.message : "Unable to delete email sender profile."
         });
       }
+    }
+  );
+  router.get(
+    "/staff/settings/credentials",
+    requireStaff(["Super Administrator"]),
+    (_req, res) => {
+      res.json(buildRuntimeCredentialsPayload(getDbSnapshot()));
+    }
+  );
+  router.put(
+    "/staff/settings/credentials/:key",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      const body = req.body ?? {};
+      try {
+        const key = validateRuntimeCredentialKey(req.params.key);
+        const catRaw = body.category;
+        const category = catRaw && ALLOWED_ENV_CATEGORIES.includes(catRaw) ? catRaw : void 0;
+        const saved = await withTransaction((db) => {
+          const rec = setEncryptedSecretOnDb(db, {
+            key,
+            value: body.value,
+            category,
+            label: body.label !== void 0 ? sanitizePlainText(body.label, 100) : void 0,
+            description: body.description !== void 0 ? sanitizePlainText(body.description, 240) : void 0,
+            isSecret: typeof body.isSecret === "boolean" ? body.isSecret : void 0,
+            actorStaffId: actor.id,
+            actorName: actor.name
+          });
+          recordSecurityAudit(db, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: actor.branchId || "br_vi",
+            action: "Runtime Credential Override Saved",
+            resourceType: "StoredRuntimeSecretRecord",
+            resourceId: rec.key,
+            summary: `${actor.name} updated encrypted DB override for ${rec.key} (fp:${rec.keyFingerprint}).`,
+            ipAddress: req.ip
+          });
+          return rec;
+        });
+        const latestDb = getDbSnapshot();
+        syncRuntimeConfigFromDb(latestDb);
+        res.json({
+          savedKey: saved.key,
+          keyFingerprint: saved.keyFingerprint,
+          ...buildRuntimeCredentialsPayload(latestDb),
+          settingsPayload: buildSettingsPayload(latestDb, req)
+        });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to save runtime credential override."
+        });
+      }
+    }
+  );
+  router.post(
+    "/staff/settings/credentials/batch",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      const items = req.body?.items;
+      if (!Array.isArray(items) || items.length === 0 || items.length > 30) {
+        res.status(400).json({ error: "Provide between 1 and 30 credential entries to update." });
+        return;
+      }
+      try {
+        const savedKeys = await withTransaction((db) => {
+          const updated = [];
+          for (const raw of items) {
+            if (!raw || typeof raw !== "object") continue;
+            const catRaw = raw.category;
+            const category = catRaw && ALLOWED_ENV_CATEGORIES.includes(catRaw) ? catRaw : void 0;
+            const rec = setEncryptedSecretOnDb(db, {
+              key: raw.key,
+              value: raw.value,
+              category,
+              label: raw.label !== void 0 ? sanitizePlainText(raw.label, 100) : void 0,
+              description: raw.description !== void 0 ? sanitizePlainText(raw.description, 240) : void 0,
+              isSecret: typeof raw.isSecret === "boolean" ? raw.isSecret : void 0,
+              actorStaffId: actor.id,
+              actorName: actor.name
+            });
+            updated.push(rec.key);
+          }
+          if (updated.length === 0) {
+            throw new Error("No valid credential entries provided.");
+          }
+          recordSecurityAudit(db, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: actor.branchId || "br_vi",
+            action: "Runtime Credentials Batch Updated",
+            resourceType: "StoredRuntimeSecretRecord",
+            resourceId: updated.join(","),
+            summary: `${actor.name} updated ${updated.length} encrypted DB credential override(s): ${updated.join(", ")}.`,
+            ipAddress: req.ip
+          });
+          return updated;
+        });
+        const latestDb = getDbSnapshot();
+        syncRuntimeConfigFromDb(latestDb);
+        res.json({
+          savedKeys,
+          ...buildRuntimeCredentialsPayload(latestDb),
+          settingsPayload: buildSettingsPayload(latestDb, req)
+        });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Batch credential update failed."
+        });
+      }
+    }
+  );
+  router.delete(
+    "/staff/settings/credentials/:key",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      try {
+        const key = validateRuntimeCredentialKey(req.params.key);
+        await withTransaction((db) => {
+          if (!db.systemSecrets || !db.systemSecrets[key]) {
+            throw new Error(`No database override exists for "${key}".`);
+          }
+          delete db.systemSecrets[key];
+          recordSecurityAudit(db, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: actor.branchId || "br_vi",
+            action: "Runtime Credential Override Reverted",
+            resourceType: "StoredRuntimeSecretRecord",
+            resourceId: key,
+            summary: `${actor.name} removed DB override for ${key}; reverted to server environment fallback.`,
+            ipAddress: req.ip
+          });
+        });
+        const latestDb = getDbSnapshot();
+        syncRuntimeConfigFromDb(latestDb);
+        res.json({
+          ok: true,
+          revertedKey: key,
+          ...buildRuntimeCredentialsPayload(latestDb),
+          settingsPayload: buildSettingsPayload(latestDb, req)
+        });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to revert credential override."
+        });
+      }
+    }
+  );
+  router.post(
+    "/staff/settings/credentials/reload",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      const payload = bootstrapRuntimeConfig(getDbSnapshot);
+      await withTransaction((db) => {
+        recordSecurityAudit(db, {
+          actorStaffId: actor.id,
+          actorName: actor.name,
+          actorRole: actor.role,
+          branchId: actor.branchId || "br_vi",
+          action: "Runtime Credential Vault Reloaded",
+          resourceType: "StoredRuntimeSecretRecord",
+          resourceId: "vault",
+          summary: `${actor.name} reloaded runtime credentials vault (${payload.summary.dbOverrides} DB overrides active).`,
+          ipAddress: req.ip
+        });
+      });
+      res.json({
+        ok: true,
+        ...payload,
+        settingsPayload: buildSettingsPayload(getDbSnapshot(), req)
+      });
     }
   );
 }
@@ -18725,6 +19291,10 @@ function resolveDistDir() {
 }
 async function startServer() {
   getDbSnapshot();
+  const vault = bootstrapRuntimeConfig(getDbSnapshot);
+  console.log(
+    `Runtime config vault ready (${vault.summary.dbOverrides} DB override(s), ${vault.summary.envFallbacks} env fallback(s)).`
+  );
   runAutomatedCheckoutSweep().catch((err) => {
     console.error("Initial auto-checkout sweep warning:", err);
   });

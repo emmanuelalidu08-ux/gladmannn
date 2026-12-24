@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { EmailOutboxJob, PasswordResetTokenRecord } from '../src/types/hotel.ts';
 import { decryptSensitive, encryptSensitive } from './auth.ts';
 import { getDbSnapshot, recordSecurityAudit, withTransaction } from './db.ts';
+import { getRuntimeEnv } from './runtimeConfig.ts';
 import type { HotelDatabase } from './seed.ts';
 
 const RESET_TOKEN_TTL_HOURS = 24;
@@ -33,7 +34,7 @@ export function timingSafeTokenHashEqual(providedRawToken: string, storedHashHex
 }
 
 export function resolveSafeAppOrigin(requestOrigin?: string): string {
-  const candidates = [process.env.APP_URL, requestOrigin, `http://127.0.0.1:${process.env.PORT || 3000}`];
+  const candidates = [getRuntimeEnv('APP_URL'), requestOrigin, `http://127.0.0.1:${process.env.PORT || 3000}`];
   for (const raw of candidates) {
     if (!raw || raw === 'MY_APP_URL') continue;
     try {
@@ -271,9 +272,9 @@ async function sendEmailViaProvider(params: {
   html: string;
   text: string;
 }): Promise<ProviderSendResult> {
-  const apiKey = (process.env.RESEND_API_KEY || '').trim();
-  const from = (process.env.EMAIL_FROM || 'Gladmann Hotel HMS <noreply@gladmannhotel.ng>').trim();
-  const replyTo = (process.env.EMAIL_REPLY_TO || '').trim();
+  const apiKey = getRuntimeEnv('RESEND_API_KEY').trim();
+  const from = (getRuntimeEnv('EMAIL_FROM') || 'Gladmann Hotel HMS <noreply@gladmannhotel.ng>').trim();
+  const replyTo = getRuntimeEnv('EMAIL_REPLY_TO').trim();
 
   if (!apiKey || apiKey === 'REPLACE_WITH_RESEND_API_KEY') {
     // Graceful dev fallback: do not loop retries when no provider key is configured

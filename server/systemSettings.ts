@@ -10,6 +10,7 @@ import type {
   PaymentGatewaySetting,
   SystemSettingsConfig,
 } from '../src/types/hotel.ts';
+import { getRuntimeEnvInfo } from './runtimeConfig.ts';
 
 export const ALLOWED_EXTERNAL_SITE_CATEGORIES: ExternalSiteCategory[] = [
   'OTA / Booking Channel',
@@ -195,7 +196,8 @@ export function createDefaultSystemSettings(): SystemSettingsConfig {
     },
     storage: {
       provider:
-        process.env.SUPABASE_URL && process.env.SUPABASE_ANON_KEY
+        getRuntimeEnvInfo('SUPABASE_URL', 'VITE_SUPABASE_URL').status === 'configured' &&
+        getRuntimeEnvInfo('SUPABASE_ANON_KEY', 'VITE_SUPABASE_ANON_KEY').status === 'configured'
           ? 'Hybrid'
           : 'Local Encrypted Store',
       maxUploadSizeMb: 5,
@@ -209,7 +211,7 @@ export function createDefaultSystemSettings(): SystemSettingsConfig {
       fromAddress: 'noreply@gladmannhotel.ng',
       replyToAddress: 'it-support@gladmannhotel.ng',
       welcomeEmailEnabled: true,
-      deliveryMode: process.env.RESEND_API_KEY ? 'Live Send' : 'Queue Only',
+      deliveryMode: getRuntimeEnvInfo('RESEND_API_KEY').status === 'configured' ? 'Live Send' : 'Queue Only',
     },
     paymentGateways: createDefaultPaymentGateways(),
     externalSites: [],
@@ -298,28 +300,18 @@ function checkEnvItem(
   fallbackName?: string,
   meta?: { id?: string; isCustom?: boolean }
 ): EnvVarStatusItem {
-  const primaryStatus = classifyEnvValue(process.env[name]);
-  if (primaryStatus !== 'missing' || !fallbackName) {
-    return {
-      id: meta?.id,
-      name,
-      category,
-      description,
-      required,
-      status: primaryStatus,
-      fallbackUsed: null,
-      isCustom: meta?.isCustom,
-    };
-  }
-  const fallbackStatus = classifyEnvValue(process.env[fallbackName]);
+  const info = getRuntimeEnvInfo(name, fallbackName);
   return {
     id: meta?.id,
     name,
     category,
     description,
     required,
-    status: fallbackStatus,
-    fallbackUsed: fallbackStatus !== 'missing' ? fallbackName : null,
+    status: info.status,
+    source: info.source,
+    hasDbOverride: info.hasDbOverride,
+    keyFingerprint: info.keyFingerprint,
+    fallbackUsed: info.fallbackKeyUsed,
     isCustom: meta?.isCustom,
   };
 }

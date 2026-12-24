@@ -1726,6 +1726,7 @@ export interface SystemSettingsConfig {
 }
 
 export type EnvVarStatusState = 'configured' | 'placeholder' | 'missing';
+export type RuntimeCredentialSource = 'database' | 'env' | 'placeholder' | 'missing';
 
 export interface EnvVarStatusItem {
   id?: string;
@@ -1740,8 +1741,56 @@ export interface EnvVarStatusItem {
   description: string;
   required: boolean;
   status: EnvVarStatusState;
+  source?: RuntimeCredentialSource;
+  hasDbOverride?: boolean;
+  keyFingerprint?: string | null;
   fallbackUsed?: string | null;
   isCustom?: boolean;
+}
+
+export interface StoredRuntimeSecretRecord {
+  key: string;
+  category: EnvVarStatusItem['category'];
+  label: string;
+  description: string;
+  isSecret: boolean;
+  encryptedValue: string;
+  keyFingerprint: string;
+  updatedAt: string;
+  updatedByStaffId: string;
+  updatedByName: string;
+}
+
+export interface RuntimeCredentialView {
+  key: string;
+  category: EnvVarStatusItem['category'];
+  label: string;
+  description: string;
+  isSecret: boolean;
+  required: boolean;
+  protected: boolean;
+  status: EnvVarStatusState;
+  source: RuntimeCredentialSource;
+  hasDbOverride: boolean;
+  hasEnvFallback: boolean;
+  fallbackKeyUsed: string | null;
+  maskedPreview: string;
+  keyFingerprint: string | null;
+  updatedAt: string | null;
+  updatedByName: string | null;
+}
+
+export interface RuntimeCredentialsPayload {
+  credentials: RuntimeCredentialView[];
+  summary: {
+    total: number;
+    dbOverrides: number;
+    envFallbacks: number;
+    missing: number;
+    lastBootstrappedAt: string | null;
+    encryptionKeySource: 'ENCRYPTION_KEY' | 'SESSION_SECRET' | 'derived-dev';
+  };
+  protectedKeys: string[];
 }
 
 export interface SystemSettingsPayload {
@@ -1753,7 +1802,10 @@ export interface SystemSettingsPayload {
     hasAnonKey: boolean;
     bucket: string;
     tableName: string;
+    urlSource?: RuntimeCredentialSource;
+    keySource?: RuntimeCredentialSource;
   };
   emailConfigured: boolean;
+  emailSource?: RuntimeCredentialSource;
   inboundCallbackBaseUrl: string;
 }

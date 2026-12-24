@@ -68,6 +68,14 @@ import { getSupabaseClient, getSupabaseConfig, SupabaseConfigError } from './sup
 import { handleSupabaseFileUpload } from './supabaseUpload.ts';
 import { resolveSafeAppOrigin } from './emailNotifications.ts';
 import {
+  bootstrapRuntimeConfig,
+  buildRuntimeCredentialsPayload,
+  getRuntimeEnv,
+  setEncryptedSecretOnDb,
+  syncRuntimeConfigFromDb,
+  validateRuntimeCredentialKey,
+} from './runtimeConfig.ts';
+import {
   ALLOWED_CUSTOM_SECTIONS,
   ALLOWED_CUSTOM_VALUE_TYPES,
   ALLOWED_ENV_CATEGORIES,
@@ -4504,6 +4512,7 @@ export function registerExtendedRoutes(router: express.Router, requireStaff: Req
       envChecklist,
       supabaseStatus,
       emailConfigured: resendItem?.status === 'configured',
+      emailSource: resendItem?.source,
       inboundCallbackBaseUrl: resolveSafeAppOrigin(req.headers.origin as string | undefined),
     };
   };
@@ -5123,7 +5132,7 @@ export function registerExtendedRoutes(router: express.Router, requireStaff: Req
     requireStaff(['Super Administrator']),
     async (req: AuthedRequest, res) => {
       const actor = req.staffUser!;
-      const resendKey = String(process.env.RESEND_API_KEY || '').trim();
+      const resendKey = getRuntimeEnv('RESEND_API_KEY').trim();
       const configured =
         Boolean(resendKey) && !resendKey.includes('REPLACE_WITH_');
 
@@ -5132,7 +5141,7 @@ export function registerExtendedRoutes(router: express.Router, requireStaff: Req
           ok: false,
           configured: false,
           message:
-            'RESEND_API_KEY is not configured on the server yet. Onboarding emails will remain safely queued until RESEND_API_KEY is set in Render environment variables.',
+            'RESEND_API_KEY is not configured yet. Add it under System Settings → API Keys & Env Vars (DB Override) or in your server environment variables.',
         });
         return;
       }
@@ -5149,7 +5158,7 @@ export function registerExtendedRoutes(router: express.Router, requireStaff: Req
 
       const settings = ensureSystemSettings(getDbSnapshot().systemSettings);
       const fromAddress =
-        String(process.env.EMAIL_FROM || '').trim() ||
+        getRuntimeEnv('EMAIL_FROM').trim() ||
         `${settings.email.senderName} <${settings.email.fromAddress || 'noreply@gladmannhotel.ng'}>`;
 
       try {
@@ -5894,6 +5903,205 @@ export function registerExtendedRoutes(router: express.Router, requireStaff: Req
           error: err instanceof Error ? err.message : 'Unable to delete email sender profile.',
         });
       }
+    }
+  );
+
+  // --- Database-Driven Encrypted Runtime Credentials Vault (Super Administrator Only) ---
+  router.get(
+    '/staff/settings/credentials',
+    requireStaff(['Super Administrator']),
+    (_req: AuthedRequest, res) => {
+      res.json(buildRuntimeCredentialsPayload(getDbSnapshot()));
+    }
+  );
+
+  router.put(
+    '/staff/settings/credentials/:key',
+    requireStaff(['Super Administrator']),
+    async (req: AuthedRequest, res) => {
+      const actor = req.staffUser!;
+      const body = req.body ?? {};
+      try {
+        const key = validateRuntimeCredentialKey(req.params.key);
+        const catRaw = body.category as EnvVarStatusItem['category'] | undefined;
+        const category =
+          catRaw && ALLOWED_ENV_CATEGORIES.includes(catRaw) ? catRaw : undefined;
+
+        const saved = await withTransaction((db) => {
+          const rec = setEncryptedSecretOnDb(db, {
+            key,
+            value: body.value,
+            category,
+            label: body.label !== undefined ? sanitizePlainText(body.label, 100) : undefined,
+            description:
+              body.description !== undefined ? sanitizePlainText(body.description, 240) : undefined,
+            isSecret: typeof body.isSecret === 'boolean' ? body.isSecret : undefined,
+            actorStaffId: actor.id,
+            actorName: actor.name,
+          });
+          recordSecurityAudit(db, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: actor.branchId || 'br_vi',
+            action: 'Runtime Credential Override Saved',
+            resourceType: 'StoredRuntimeSecretRecord',
+            resourceId: rec.key,
+            summary: `${actor.name} updated encrypted DB override for ${rec.key} (fp:${rec.keyFingerprint}).`,
+            ipAddress: req.ip,
+          });
+          return rec;
+        });
+
+        // Hot-reload in-memory vault and reset cached SDK clients immediately
+        const latestDb = getDbSnapshot();
+        syncRuntimeConfigFromDb(latestDb);
+
+        res.json({
+          savedKey: saved.key,
+          keyFingerprint: saved.keyFingerprint,
+          ...buildRuntimeCredentialsPayload(latestDb),
+          settingsPayload: buildSettingsPayload(latestDb, req),
+        });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Unable to save runtime credential override.',
+        });
+      }
+    }
+  );
+
+  router.post(
+    '/staff/settings/credentials/batch',
+    requireStaff(['Super Administrator']),
+    async (req: AuthedRequest, res) => {
+      const actor = req.staffUser!;
+      const items = req.body?.items;
+      if (!Array.isArray(items) || items.length === 0 || items.length > 30) {
+        res.status(400).json({ error: 'Provide between 1 and 30 credential entries to update.' });
+        return;
+      }
+
+      try {
+        const savedKeys = await withTransaction((db) => {
+          const updated: string[] = [];
+          for (const raw of items) {
+            if (!raw || typeof raw !== 'object') continue;
+            const catRaw = raw.category as EnvVarStatusItem['category'] | undefined;
+            const category =
+              catRaw && ALLOWED_ENV_CATEGORIES.includes(catRaw) ? catRaw : undefined;
+            const rec = setEncryptedSecretOnDb(db, {
+              key: raw.key,
+              value: raw.value,
+              category,
+              label: raw.label !== undefined ? sanitizePlainText(raw.label, 100) : undefined,
+              description:
+                raw.description !== undefined ? sanitizePlainText(raw.description, 240) : undefined,
+              isSecret: typeof raw.isSecret === 'boolean' ? raw.isSecret : undefined,
+              actorStaffId: actor.id,
+              actorName: actor.name,
+            });
+            updated.push(rec.key);
+          }
+          if (updated.length === 0) {
+            throw new Error('No valid credential entries provided.');
+          }
+          recordSecurityAudit(db, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: actor.branchId || 'br_vi',
+            action: 'Runtime Credentials Batch Updated',
+            resourceType: 'StoredRuntimeSecretRecord',
+            resourceId: updated.join(','),
+            summary: `${actor.name} updated ${updated.length} encrypted DB credential override(s): ${updated.join(', ')}.`,
+            ipAddress: req.ip,
+          });
+          return updated;
+        });
+
+        const latestDb = getDbSnapshot();
+        syncRuntimeConfigFromDb(latestDb);
+
+        res.json({
+          savedKeys,
+          ...buildRuntimeCredentialsPayload(latestDb),
+          settingsPayload: buildSettingsPayload(latestDb, req),
+        });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Batch credential update failed.',
+        });
+      }
+    }
+  );
+
+  router.delete(
+    '/staff/settings/credentials/:key',
+    requireStaff(['Super Administrator']),
+    async (req: AuthedRequest, res) => {
+      const actor = req.staffUser!;
+      try {
+        const key = validateRuntimeCredentialKey(req.params.key);
+        await withTransaction((db) => {
+          if (!db.systemSecrets || !db.systemSecrets[key]) {
+            throw new Error(`No database override exists for "${key}".`);
+          }
+          delete db.systemSecrets[key];
+          recordSecurityAudit(db, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: actor.branchId || 'br_vi',
+            action: 'Runtime Credential Override Reverted',
+            resourceType: 'StoredRuntimeSecretRecord',
+            resourceId: key,
+            summary: `${actor.name} removed DB override for ${key}; reverted to server environment fallback.`,
+            ipAddress: req.ip,
+          });
+        });
+
+        const latestDb = getDbSnapshot();
+        syncRuntimeConfigFromDb(latestDb);
+
+        res.json({
+          ok: true,
+          revertedKey: key,
+          ...buildRuntimeCredentialsPayload(latestDb),
+          settingsPayload: buildSettingsPayload(latestDb, req),
+        });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Unable to revert credential override.',
+        });
+      }
+    }
+  );
+
+  router.post(
+    '/staff/settings/credentials/reload',
+    requireStaff(['Super Administrator']),
+    async (req: AuthedRequest, res) => {
+      const actor = req.staffUser!;
+      const payload = bootstrapRuntimeConfig(getDbSnapshot);
+      await withTransaction((db) => {
+        recordSecurityAudit(db, {
+          actorStaffId: actor.id,
+          actorName: actor.name,
+          actorRole: actor.role,
+          branchId: actor.branchId || 'br_vi',
+          action: 'Runtime Credential Vault Reloaded',
+          resourceType: 'StoredRuntimeSecretRecord',
+          resourceId: 'vault',
+          summary: `${actor.name} reloaded runtime credentials vault (${payload.summary.dbOverrides} DB overrides active).`,
+          ipAddress: req.ip,
+        });
+      });
+      res.json({
+        ok: true,
+        ...payload,
+        settingsPayload: buildSettingsPayload(getDbSnapshot(), req),
+      });
     }
   );
 }

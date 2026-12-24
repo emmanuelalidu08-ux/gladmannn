@@ -6,6 +6,7 @@ import express from 'express';
 import { createApiRouter } from './server/routes.ts';
 import { getDbSnapshot, runAutomatedCheckoutSweep } from './server/db.ts';
 import { startEmailOutboxWorker } from './server/emailNotifications.ts';
+import { bootstrapRuntimeConfig } from './server/runtimeConfig.ts';
 
 dotenv.config();
 
@@ -30,8 +31,13 @@ function resolveDistDir(): string {
 }
 
 async function startServer() {
-  // Initialize database on boot and run initial 2:00 PM automated checkout check
+  // Initialize database on boot, hydrate DB-first runtime credentials vault,
+  // and run initial 2:00 PM automated checkout check
   getDbSnapshot();
+  const vault = bootstrapRuntimeConfig(getDbSnapshot);
+  console.log(
+    `Runtime config vault ready (${vault.summary.dbOverrides} DB override(s), ${vault.summary.envFallbacks} env fallback(s)).`
+  );
   runAutomatedCheckoutSweep().catch((err) => {
     console.error('Initial auto-checkout sweep warning:', err);
   });

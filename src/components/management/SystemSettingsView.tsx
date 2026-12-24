@@ -41,6 +41,7 @@ import {
   EnvVarRegistrarPanel,
   StorageProfilesPanel,
 } from './SystemSettingsExtras';
+import { RuntimeCredentialsPanel } from './RuntimeCredentialsPanel';
 
 interface SystemSettingsViewProps {
   user: StaffUser;
@@ -1430,19 +1431,17 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
         </div>
       )}
 
-      {/* TAB 4: API Keys & Environment Variables (Server-Side Only + Custom Tracker) */}
+      {/* TAB 4: Database-Driven Credentials Vault & Environment Variables */}
       {activeTab === 'env' && (
         <div className="space-y-5 text-xs">
-          <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 flex items-start gap-3 text-slate-700">
-            <KeyRound className="w-5 h-5 text-[#A8802B] shrink-0 mt-0.5" />
-            <div className="space-y-1">
-              <p className="font-semibold text-[#0B192C]">API Keys Are Managed Exclusively on the Server</p>
-              <p className="text-[11px] leading-relaxed">
-                For security, private API keys and secrets are never entered, saved, or returned in the browser. Add or rotate them in your{' '}
-                <strong className="text-[#0B192C]">Render Dashboard → Environment</strong>, and register any additional variable names below to monitor their live configuration status.
-              </p>
-            </div>
-          </div>
+          <RuntimeCredentialsPanel
+            onSettingsSynced={applyServerPayload}
+            onFeedback={setFeedback}
+            onTestSupabase={handleTestSupabase}
+            testingStorage={testingStorage}
+            onTestEmail={handleTestEmail}
+            testingEmail={testingEmail}
+          />
 
           <EnvVarRegistrarPanel payload={payload} onPayload={applyServerPayload} onFeedback={setFeedback} />
 
@@ -1482,7 +1481,21 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
                           )}
                         </td>
                         <td className="py-2.5 px-4 text-slate-600">{item.description}</td>
-                        <td className="py-2.5 px-4">{envStatusBadge(item.status)}</td>
+                        <td className="py-2.5 px-4">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {envStatusBadge(item.status)}
+                            {item.source === 'database' && (
+                              <span className="px-1.5 py-0.5 rounded bg-[#0B192C] text-[#D6B265] text-[9px] font-semibold uppercase tracking-wide whitespace-nowrap">
+                                DB Override
+                              </span>
+                            )}
+                            {item.source === 'env' && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[9px] font-semibold uppercase tracking-wide whitespace-nowrap">
+                                Env Fallback
+                              </span>
+                            )}
+                          </div>
+                        </td>
                         <td className="py-2.5 px-5 text-right">
                           <div className="inline-flex items-center gap-1.5">
                             <button

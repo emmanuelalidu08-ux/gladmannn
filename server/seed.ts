@@ -49,6 +49,7 @@ import type {
   StaffNotification,
   StaffSession,
   StockRequisition,
+  StoredRuntimeSecretRecord,
   SystemSettingsConfig,
   UtilityLogEntry,
   VoidRequest,
@@ -114,6 +115,7 @@ export interface HotelDatabase {
   passwordResetTokens?: PasswordResetTokenRecord[];
   emailOutbox?: EmailOutboxJob[];
   systemSettings?: SystemSettingsConfig;
+  systemSecrets?: Record<string, StoredRuntimeSecretRecord>;
   ledgerTransactions: LedgerTransaction[];
   expenses: ExpenseRecord[];
   approvals: ApprovalRequest[];

@@ -1231,6 +1231,74 @@ export const api = {
       configured: boolean;
       message: string;
     }>('/api/staff/settings/test-email', { method: 'POST' }),
+
+  // Database-Driven Encrypted Runtime Credentials Vault (Super Admin only)
+  getRuntimeCredentials: () =>
+    request<import('../types/hotel').RuntimeCredentialsPayload>(
+      '/api/staff/settings/credentials'
+    ),
+
+  upsertRuntimeCredential: (
+    key: string,
+    payload: {
+      value: string;
+      category?: import('../types/hotel').EnvVarStatusItem['category'];
+      label?: string;
+      description?: string;
+      isSecret?: boolean;
+    }
+  ) =>
+    request<
+      import('../types/hotel').RuntimeCredentialsPayload & {
+        savedKey: string;
+        keyFingerprint: string;
+        settingsPayload: import('../types/hotel').SystemSettingsPayload;
+      }
+    >(`/api/staff/settings/credentials/${encodeURIComponent(key)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  batchUpsertRuntimeCredentials: (
+    items: Array<{
+      key: string;
+      value: string;
+      category?: import('../types/hotel').EnvVarStatusItem['category'];
+      label?: string;
+      description?: string;
+      isSecret?: boolean;
+    }>
+  ) =>
+    request<
+      import('../types/hotel').RuntimeCredentialsPayload & {
+        savedKeys: string[];
+        settingsPayload: import('../types/hotel').SystemSettingsPayload;
+      }
+    >('/api/staff/settings/credentials/batch', {
+      method: 'POST',
+      body: JSON.stringify({ items }),
+    }),
+
+  deleteRuntimeCredential: (key: string) =>
+    request<
+      import('../types/hotel').RuntimeCredentialsPayload & {
+        ok: boolean;
+        revertedKey: string;
+        settingsPayload: import('../types/hotel').SystemSettingsPayload;
+      }
+    >(`/api/staff/settings/credentials/${encodeURIComponent(key)}`, {
+      method: 'DELETE',
+    }),
+
+  reloadRuntimeCredentials: () =>
+    request<
+      import('../types/hotel').RuntimeCredentialsPayload & {
+        ok: boolean;
+        settingsPayload: import('../types/hotel').SystemSettingsPayload;
+      }
+    >('/api/staff/settings/credentials/reload', {
+      method: 'POST',
+    }),
 };
 
 export function subscribeToHotelEvents(onSync: () => void): () => void {
