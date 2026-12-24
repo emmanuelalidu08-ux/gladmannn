@@ -20,7 +20,8 @@
       "lastLoginAt": "2026-11-19T17:45:27.823Z",
       "networkRestrictionMode": "Unrestricted",
       "allowedStaticIps": [],
-      "allowedLanCidrs": []
+      "allowedLanCidrs": [],
+      "username": "superadmin"
     },
     {
       "id": "stf_fin1",
@@ -39,7 +40,8 @@
       "mfaSecretEncrypted": "enc:v1:MgEYBxAz7rZl3_Fr:p4MvQJ9nV9PGi0F5qKD_Wg:xPG-WdZd17K8VlDX8wGNUmv9nGr57t51NkAyJgIhwpTlStaLPtzzEg",
       "networkRestrictionMode": "Unrestricted",
       "allowedStaticIps": [],
-      "allowedLanCidrs": []
+      "allowedLanCidrs": [],
+      "username": "admin"
     },
     {
       "id": "stf_ad2",
@@ -58,7 +60,8 @@
       "mfaSecretEncrypted": "enc:v1:_FUaSMMrkAjOn6Th:yVb5lnBAazhsA_egfOlmUw:r_qCCD7JshGE5LwfmsBPcGHLqQxwdJmWJn1mjBY15s3ZSafM3COsdw",
       "networkRestrictionMode": "Unrestricted",
       "allowedStaticIps": [],
-      "allowedLanCidrs": []
+      "allowedLanCidrs": [],
+      "username": "ops.admin"
     },
     {
       "id": "stf_aud1",
@@ -80,7 +83,8 @@
       "lastLoginAt": "2026-11-19T17:45:28.053Z",
       "networkRestrictionMode": "Unrestricted",
       "allowedStaticIps": [],
-      "allowedLanCidrs": []
+      "allowedLanCidrs": [],
+      "username": "auditor"
     },
     {
       "id": "stf_hk1",
@@ -99,7 +103,8 @@
       "mfaSecretEncrypted": "enc:v1:vuV_8N2VJMtuDAUg:6FlRayG3oXqzLim8L6JvqQ:Gtv1spXUfhCGJeW-_jE8W23_LXQK9lf59OEJoizsmS0_2IXrUTsG8A",
       "networkRestrictionMode": "Unrestricted",
       "allowedStaticIps": [],
-      "allowedLanCidrs": []
+      "allowedLanCidrs": [],
+      "username": "supervisor"
     },
     {
       "id": "stf_lnd1",
@@ -119,7 +124,8 @@
       "mfaSecretEncrypted": "enc:v1:BuHr2eV4dE8wN9Vr:nz7ADfhX-WXoBF8tK7YbtA:nwd_NflokNxMgreQSEmoY_0qUl5vx12BZ2m_HaerZ_guTZsG2XUPeg",
       "networkRestrictionMode": "Unrestricted",
       "allowedStaticIps": [],
-      "allowedLanCidrs": []
+      "allowedLanCidrs": [],
+      "username": "laundry.sup"
     },
     {
       "id": "stf_pos_sup",
@@ -139,7 +145,8 @@
       "mfaSecretEncrypted": "enc:v1:b2K5qxlSHUd3ck2k:SqLwq8x7WMLCSxPexvN4DA:u8ufXSvOInNNg7YXtNqtAWIyR5smxJ4vWgv_xMvPvVQr_LNrw0GFDQ",
       "networkRestrictionMode": "Unrestricted",
       "allowedStaticIps": [],
-      "allowedLanCidrs": []
+      "allowedLanCidrs": [],
+      "username": "pos.sup"
     },
     {
       "id": "stf_fd_sup",
@@ -162,7 +169,8 @@
       "lastLoginAt": "2026-11-19T17:45:28.130Z",
       "networkRestrictionMode": "Unrestricted",
       "allowedStaticIps": [],
-      "allowedLanCidrs": []
+      "allowedLanCidrs": [],
+      "username": "frontdesk.sup"
     },
     {
       "id": "stf_fd1",
@@ -183,7 +191,8 @@
       "lastLoginAt": "2026-11-24T14:27:58.824Z",
       "networkRestrictionMode": "Unrestricted",
       "allowedStaticIps": [],
-      "allowedLanCidrs": []
+      "allowedLanCidrs": [],
+      "username": "reception"
     },
     {
       "id": "stf_fd2",
@@ -201,7 +210,8 @@
       "mfaEnabled": false,
       "networkRestrictionMode": "Unrestricted",
       "allowedStaticIps": [],
-      "allowedLanCidrs": []
+      "allowedLanCidrs": [],
+      "username": "reception2"
     },
     {
       "id": "stf_pos1",
@@ -219,7 +229,11 @@
       "mfaEnabled": false,
       "networkRestrictionMode": "Unrestricted",
       "allowedStaticIps": [],
-      "allowedLanCidrs": []
+      "allowedLanCidrs": [],
+      "username": "waiter",
+      "failedLoginCount": 0,
+      "lockedUntil": null,
+      "lastLoginAt": "2026-12-24T09:50:48.941Z"
     },
     {
       "id": "stf_pos2",
@@ -237,7 +251,11 @@
       "mfaEnabled": false,
       "networkRestrictionMode": "Unrestricted",
       "allowedStaticIps": [],
-      "allowedLanCidrs": []
+      "allowedLanCidrs": [],
+      "username": "waiter.bar",
+      "failedLoginCount": 0,
+      "lockedUntil": null,
+      "lastLoginAt": "2026-12-24T09:50:48.992Z"
     },
     {
       "id": "stf_inv1",
@@ -254,7 +272,8 @@
       "mfaEnabled": false,
       "networkRestrictionMode": "Unrestricted",
       "allowedStaticIps": [],
-      "allowedLanCidrs": []
+      "allowedLanCidrs": [],
+      "username": "inventory"
     },
     {
       "id": "stf_cc1",
@@ -275,7 +294,8 @@
       "lastLoginAt": "2026-11-29T01:19:33.223Z",
       "networkRestrictionMode": "Unrestricted",
       "allowedStaticIps": [],
-      "allowedLanCidrs": []
+      "allowedLanCidrs": [],
+      "username": "costcontrol"
     },
     {
       "id": "stf_md1",
@@ -303,7 +323,8 @@
       "lastLoginAt": "2026-11-19T17:45:27.897Z",
       "networkRestrictionMode": "Unrestricted",
       "allowedStaticIps": [],
-      "allowedLanCidrs": []
+      "allowedLanCidrs": [],
+      "username": "md"
     },
     {
       "id": "stf_gm1",
@@ -331,7 +352,8 @@
       "lastLoginAt": "2026-11-19T17:45:27.980Z",
       "networkRestrictionMode": "Unrestricted",
       "allowedStaticIps": [],
-      "allowedLanCidrs": []
+      "allowedLanCidrs": [],
+      "username": "gm"
     },
     {
       "id": "stf_abj_sup1",
@@ -351,7 +373,8 @@
       "passwordHash": "244a5644ef1a97f986dac8a29314a975:b4f258178d3f7d0e4f45c443feb1decaf591dc94b09a76e7aa75a170a32d46ea6804eb43195d3e768152a03077247133611db1875a9b13ff7801e85fc965016b",
       "networkRestrictionMode": "Unrestricted",
       "allowedStaticIps": [],
-      "allowedLanCidrs": []
+      "allowedLanCidrs": [],
+      "username": "frontdesk.abj"
     },
     {
       "id": "stf_abj_rc1",
@@ -369,7 +392,8 @@
       "passwordHash": "244a5644ef1a97f986dac8a29314a975:b4f258178d3f7d0e4f45c443feb1decaf591dc94b09a76e7aa75a170a32d46ea6804eb43195d3e768152a03077247133611db1875a9b13ff7801e85fc965016b",
       "networkRestrictionMode": "Unrestricted",
       "allowedStaticIps": [],
-      "allowedLanCidrs": []
+      "allowedLanCidrs": [],
+      "username": "reception.abj"
     },
     {
       "id": "stf_abj_wt1",
@@ -387,7 +411,8 @@
       "passwordHash": "244a5644ef1a97f986dac8a29314a975:b4f258178d3f7d0e4f45c443feb1decaf591dc94b09a76e7aa75a170a32d46ea6804eb43195d3e768152a03077247133611db1875a9b13ff7801e85fc965016b",
       "networkRestrictionMode": "Unrestricted",
       "allowedStaticIps": [],
-      "allowedLanCidrs": []
+      "allowedLanCidrs": [],
+      "username": "pos.abj"
     },
     {
       "id": "stf_sup_mnt",
@@ -407,7 +432,30 @@
       "passwordUpdatedAt": "2026-12-22T09:00:00+01:00",
       "networkRestrictionMode": "Unrestricted",
       "allowedStaticIps": [],
-      "allowedLanCidrs": []
+      "allowedLanCidrs": [],
+      "username": "maintenance.sup"
+    },
+    {
+      "id": "stf_lnd_rec1",
+      "staffCode": "GLM-RC-03",
+      "username": "laundry.reception",
+      "name": "Halima Bello",
+      "email": "laundry.reception@gladmannhotel.ng",
+      "role": "Receptionist",
+      "department": "Laundry",
+      "assignedUnit": "Laundry Desk",
+      "salesPoint": "Laundry Desk",
+      "shiftAssignment": "24h Shift (07:30 - 07:30 WAT)",
+      "branchId": "br_vi",
+      "active": true,
+      "passwordHash": "71a854df1f5705743db19061cac0a8c2:0ee1f3ebf5ce7512dd000c3c1d53a35ff4365e83307afc008053ac37fe3d4bafd62f90ccb3d30893e4d0d19d53f0dcf00bdd946f597834b261ef2e7d998698dc",
+      "mfaEnabled": false,
+      "networkRestrictionMode": "Unrestricted",
+      "allowedStaticIps": [],
+      "allowedLanCidrs": [],
+      "failedLoginCount": 0,
+      "lockedUntil": null,
+      "lastLoginAt": "2026-12-24T09:50:48.887Z"
     }
   ],
   "categories": [
@@ -2841,9 +2889,9 @@
       "name": "Fresh Atlantic King Prawns (Portion)",
       "department": "Restaurant",
       "unit": "portions",
-      "storeStock": 60,
-      "departmentStock": 13,
-      "currentStock": 60,
+      "storeStock": 52,
+      "departmentStock": 21,
+      "currentStock": 52,
       "reorderLevel": 20,
       "departmentReorderLevel": 10,
       "unitCostNgn": 9500,
@@ -2855,9 +2903,9 @@
       "name": "Dry-Aged Ribeye Cuts (300g)",
       "department": "Restaurant",
       "unit": "cuts",
-      "storeStock": 28,
-      "departmentStock": 3,
-      "currentStock": 28,
+      "storeStock": 18,
+      "departmentStock": 13,
+      "currentStock": 18,
       "reorderLevel": 15,
       "departmentReorderLevel": 8,
       "unitCostNgn": 16500,
@@ -2966,11 +3014,11 @@
           "itemName": "Dry-Aged Ribeye Cuts (300g)",
           "unit": "cuts",
           "quantityRequested": 10,
-          "quantityReleased": 0,
+          "quantityReleased": 10,
           "unitCostNgn": 16500,
-          "status": "Pending",
-          "decisionByName": null,
-          "decisionAt": null
+          "status": "Released",
+          "decisionByName": "Adaobi Okafor",
+          "decisionAt": "2026-12-23T17:35:33.308Z"
         },
         {
           "id": "rln_2",
@@ -2979,21 +3027,21 @@
           "itemName": "Fresh Atlantic King Prawns (Portion)",
           "unit": "portions",
           "quantityRequested": 8,
-          "quantityReleased": 0,
+          "quantityReleased": 8,
           "unitCostNgn": 9500,
-          "status": "Pending",
-          "decisionByName": null,
-          "decisionAt": null
+          "status": "Released",
+          "decisionByName": "Adaobi Okafor",
+          "decisionAt": "2026-12-23T17:35:33.308Z"
         }
       ],
       "estimatedCostNgn": 241000,
       "requestedByStaffId": "stf_pos1",
       "requestedByName": "Toluwanimi Adeyemi",
       "notes": "Weekend dinner service kitchen prep requisition",
-      "status": "Pending",
-      "approvedByName": null,
+      "status": "Released",
+      "approvedByName": "Adaobi Okafor",
       "createdAt": "2026-11-19T08:00:00+01:00",
-      "resolvedAt": null,
+      "resolvedAt": "2026-12-23T17:35:33.308Z",
       "branchId": "br_vi"
     },
     {
@@ -3071,6 +3119,88 @@
     }
   ],
   "inventoryMovements": [
+    {
+      "id": "imv_1798047333309_dept_inv_1",
+      "branchId": "br_vi",
+      "itemId": "inv_1",
+      "itemName": "Fresh Atlantic King Prawns (Portion)",
+      "department": "Restaurant",
+      "location": "Department",
+      "movementType": "Requisition",
+      "quantityDelta": 8,
+      "previousStock": 13,
+      "newStock": 21,
+      "reference": "REQ-2611-01",
+      "unitCostNgn": 9500,
+      "staffName": "Adaobi Okafor",
+      "staffId": "stf_gm",
+      "shiftDate": "2026-12-23",
+      "shiftRef": "24H-2026-12-23",
+      "issuedTo": "Restaurant (Toluwanimi Adeyemi)",
+      "createdAt": "2026-12-23T17:35:33.308Z"
+    },
+    {
+      "id": "imv_1798047333309_rel_inv_1",
+      "branchId": "br_vi",
+      "itemId": "inv_1",
+      "itemName": "Fresh Atlantic King Prawns (Portion)",
+      "department": "Restaurant",
+      "location": "Central Store",
+      "movementType": "Store Release",
+      "quantityDelta": -8,
+      "previousStock": 60,
+      "newStock": 52,
+      "reference": "REQ-2611-01",
+      "unitCostNgn": 9500,
+      "notes": "Released 8 of 8 portions to Restaurant",
+      "staffName": "Adaobi Okafor",
+      "staffId": "stf_gm",
+      "shiftDate": "2026-12-23",
+      "shiftRef": "24H-2026-12-23",
+      "issuedTo": "Restaurant (Toluwanimi Adeyemi)",
+      "createdAt": "2026-12-23T17:35:33.308Z"
+    },
+    {
+      "id": "imv_1798047333309_dept_inv_2",
+      "branchId": "br_vi",
+      "itemId": "inv_2",
+      "itemName": "Dry-Aged Ribeye Cuts (300g)",
+      "department": "Restaurant",
+      "location": "Department",
+      "movementType": "Requisition",
+      "quantityDelta": 10,
+      "previousStock": 3,
+      "newStock": 13,
+      "reference": "REQ-2611-01",
+      "unitCostNgn": 16500,
+      "staffName": "Adaobi Okafor",
+      "staffId": "stf_gm",
+      "shiftDate": "2026-12-23",
+      "shiftRef": "24H-2026-12-23",
+      "issuedTo": "Restaurant (Toluwanimi Adeyemi)",
+      "createdAt": "2026-12-23T17:35:33.308Z"
+    },
+    {
+      "id": "imv_1798047333308_rel_inv_2",
+      "branchId": "br_vi",
+      "itemId": "inv_2",
+      "itemName": "Dry-Aged Ribeye Cuts (300g)",
+      "department": "Restaurant",
+      "location": "Central Store",
+      "movementType": "Store Release",
+      "quantityDelta": -10,
+      "previousStock": 28,
+      "newStock": 18,
+      "reference": "REQ-2611-01",
+      "unitCostNgn": 16500,
+      "notes": "Released 10 of 10 cuts to Restaurant",
+      "staffName": "Adaobi Okafor",
+      "staffId": "stf_gm",
+      "shiftDate": "2026-12-23",
+      "shiftRef": "24H-2026-12-23",
+      "issuedTo": "Restaurant (Toluwanimi Adeyemi)",
+      "createdAt": "2026-12-23T17:35:33.308Z"
+    },
     {
       "id": "imv_1795099018608_inv_1",
       "itemId": "inv_1",
@@ -5102,6 +5232,16 @@
   ],
   "activityLogs": [
     {
+      "id": "act_1798047333309",
+      "action": "Store Stock Released to Department",
+      "department": "Restaurant",
+      "actorName": "Adaobi Okafor",
+      "actorRole": "Super Administrator",
+      "details": "Released 10 cuts Dry-Aged Ribeye Cuts (300g), 8 portions Fresh Atlantic King Prawns (Portion) (REQ-2611-01) from Central Store to Restaurant",
+      "createdAt": "2026-12-23T17:35:33.308Z",
+      "branchId": "br_vi"
+    },
+    {
       "id": "act_prr_1795915230885",
       "branchId": "br_vi",
       "action": "Purchase Request Stage Approved",
@@ -6001,6 +6141,62 @@
   ],
   "sessions": [
     {
+      "id": "sess_1798105848992_q2ts30",
+      "staffId": "stf_pos2",
+      "staffName": "Samuel Osei",
+      "role": "Waiter",
+      "branchId": "br_vi",
+      "deviceLabel": "Browser on Workstation",
+      "ipAddress": "127.0.0.1",
+      "createdAt": "2026-12-24T09:50:48.992Z",
+      "lastActivityAt": "2026-12-24T09:50:48.992Z",
+      "expiresAt": "2026-12-24T17:50:48.992Z",
+      "idleExpiresAt": "2026-12-24T10:20:48.992Z",
+      "revoked": false
+    },
+    {
+      "id": "sess_1798105848941_yfealo",
+      "staffId": "stf_pos1",
+      "staffName": "Toluwanimi Adeyemi",
+      "role": "Waiter",
+      "branchId": "br_vi",
+      "deviceLabel": "Browser on Workstation",
+      "ipAddress": "127.0.0.1",
+      "createdAt": "2026-12-24T09:50:48.941Z",
+      "lastActivityAt": "2026-12-24T09:50:48.941Z",
+      "expiresAt": "2026-12-24T17:50:48.941Z",
+      "idleExpiresAt": "2026-12-24T10:20:48.941Z",
+      "revoked": false
+    },
+    {
+      "id": "sess_1798105848887_krc11o",
+      "staffId": "stf_lnd_rec1",
+      "staffName": "Halima Bello",
+      "role": "Receptionist",
+      "branchId": "br_vi",
+      "deviceLabel": "Browser on Workstation",
+      "ipAddress": "127.0.0.1",
+      "createdAt": "2026-12-24T09:50:48.887Z",
+      "lastActivityAt": "2026-12-24T09:50:48.887Z",
+      "expiresAt": "2026-12-24T17:50:48.887Z",
+      "idleExpiresAt": "2026-12-24T10:20:48.887Z",
+      "revoked": false
+    },
+    {
+      "id": "sess_1798105846212_tweo9n",
+      "staffId": "stf_pos1",
+      "staffName": "Toluwanimi Adeyemi",
+      "role": "Waiter",
+      "branchId": "br_vi",
+      "deviceLabel": "Chrome on Windows",
+      "ipAddress": "102.90.126.231",
+      "createdAt": "2026-12-24T09:50:46.212Z",
+      "lastActivityAt": "2026-12-24T09:50:46.678Z",
+      "expiresAt": "2026-12-24T17:50:46.212Z",
+      "idleExpiresAt": "2026-12-24T10:20:46.678Z",
+      "revoked": false
+    },
+    {
       "id": "sess_1795915173223_oh36gu",
       "staffId": "stf_cc1",
       "staffName": "Kikelomo Adesina",
@@ -6296,6 +6492,58 @@
     }
   ],
   "loginAttempts": [
+    {
+      "id": "lga_1798105848992",
+      "email": "waiter.bar",
+      "username": "waiter.bar",
+      "staffId": "stf_pos2",
+      "staffName": "Samuel Osei",
+      "success": true,
+      "mfaStage": "Complete",
+      "reason": "Session issued",
+      "ipAddress": "127.0.0.1",
+      "deviceLabel": "Browser on Workstation",
+      "createdAt": "2026-12-24T09:50:48.992Z"
+    },
+    {
+      "id": "lga_1798105848941",
+      "email": "waiter",
+      "username": "waiter",
+      "staffId": "stf_pos1",
+      "staffName": "Toluwanimi Adeyemi",
+      "success": true,
+      "mfaStage": "Complete",
+      "reason": "Session issued",
+      "ipAddress": "127.0.0.1",
+      "deviceLabel": "Browser on Workstation",
+      "createdAt": "2026-12-24T09:50:48.941Z"
+    },
+    {
+      "id": "lga_1798105848887",
+      "email": "laundry.reception",
+      "username": "laundry.reception",
+      "staffId": "stf_lnd_rec1",
+      "staffName": "Halima Bello",
+      "success": true,
+      "mfaStage": "Complete",
+      "reason": "Session issued",
+      "ipAddress": "127.0.0.1",
+      "deviceLabel": "Browser on Workstation",
+      "createdAt": "2026-12-24T09:50:48.887Z"
+    },
+    {
+      "id": "lga_1798105846212",
+      "email": "waiter",
+      "username": "waiter",
+      "staffId": "stf_pos1",
+      "staffName": "Toluwanimi Adeyemi",
+      "success": true,
+      "mfaStage": "Complete",
+      "reason": "Session issued",
+      "ipAddress": "102.90.126.231",
+      "deviceLabel": "Chrome on Windows",
+      "createdAt": "2026-12-24T09:50:46.212Z"
+    },
     {
       "id": "lga_mfa_1795915173223",
       "email": "costcontrol@gladmannhotel.ng",
@@ -7459,7 +7707,8 @@
       "resourceType": "PurchaseRequest",
       "resourceId": "pr_2",
       "readByStaffIds": [
-        "stf_fd_sup"
+        "stf_fd_sup",
+        "stf_gm"
       ],
       "createdAt": "2026-11-29T01:20:30.885Z"
     },

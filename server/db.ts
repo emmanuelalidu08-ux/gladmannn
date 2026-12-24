@@ -12,13 +12,22 @@ import type {
   StaffNotification,
   StaffUser,
 } from '../src/types/hotel.ts';
-import { getSupervisorScope, isStaffInSupervisorScope } from '../src/lib/supervisorScope.ts';
+import {
+  getSupervisorScope,
+  getWaiterAllowedSalesPoints,
+  getWaiterAllowedUnits,
+  getWaiterDepartment,
+  isLaundryReceptionist,
+  isStaffInSupervisorScope,
+} from '../src/lib/supervisorScope.ts';
 import {
   decryptSensitive,
+  deriveUsernameFromEmail,
   encryptSensitive,
   generateMfaSecretHex,
   isPrivilegedRole,
   maskSensitive,
+  normalizeUsername,
   sanitizeStaffUser,
 } from './auth.ts';
 import { createSeedDatabase, type HotelDatabase } from './seed.ts';
@@ -89,6 +98,41 @@ export function recordSecurityAudit(
   }
 }
 
+function ensureStaffUsernames(staff: HotelDatabase['staff']): boolean {
+  let changed = false;
+  const taken = new Set<string>();
+  for (const s of staff) {
+    if (s.username) {
+      const normalized = normalizeUsername(s.username);
+      if (normalized && !normalized.includes('@') && !taken.has(normalized)) {
+        if (s.username !== normalized) {
+          s.username = normalized;
+          changed = true;
+        }
+        taken.add(normalized);
+        continue;
+      }
+      // Clear invalid or colliding username so we re-derive a unique one
+      s.username = undefined;
+      changed = true;
+    }
+  }
+  for (const s of staff) {
+    if (s.username && taken.has(s.username)) continue;
+    const base = deriveUsernameFromEmail(s.email, s.staffCode);
+    let candidate = base;
+    let suffix = 2;
+    while (taken.has(candidate)) {
+      candidate = `${base.slice(0, 36)}${suffix}`;
+      suffix += 1;
+    }
+    s.username = candidate;
+    taken.add(candidate);
+    changed = true;
+  }
+  return changed;
+}
+
 function loadDb(): HotelDatabase {
   if (memoryDb) return memoryDb;
   if (!fs.existsSync(DATA_DIR)) {
@@ -121,6 +165,7 @@ function loadDb(): HotelDatabase {
         const hasMaintenanceSup = parsed.staff.some(
           (s) => s.role === 'Supervisor' && s.supervisorUnit === 'Maintenance & Utilities'
         );
+        const hasLaundryReceptionist = parsed.staff.some((s) => isLaundryReceptionist(s));
         const needsStaffMigration =
           parsed.staff.some((s) => !validRoles.has(s.role) || !s.staffCode) ||
           parsed.staff.some((s) => s.role === 'Supervisor' && !s.supervisorUnit) ||
@@ -128,7 +173,8 @@ function loadDb(): HotelDatabase {
           !hasCostControl ||
           !hasMd ||
           !hasGm ||
-          !hasMaintenanceSup;
+          !hasMaintenanceSup ||
+          !hasLaundryReceptionist;
         if (needsStaffMigration) {
           for (const freshMember of fresh.staff) {
             const existing = parsed.staff.find(
@@ -185,6 +231,9 @@ function loadDb(): HotelDatabase {
             s.allowedLanCidrs = Array.isArray(s.allowedLanCidrs) ? s.allowedLanCidrs : [];
             mutated = true;
           }
+        }
+        if (ensureStaffUsernames(parsed.staff)) {
+          mutated = true;
         }
 
         if (!Array.isArray(parsed.branches) || parsed.branches.length === 0) {
@@ -610,6 +659,7 @@ function loadDb(): HotelDatabase {
     }
   }
   memoryDb = createSeedDatabase();
+  ensureStaffUsernames(memoryDb.staff);
   persistSync(memoryDb);
   return memoryDb;
 }
@@ -1047,7 +1097,57 @@ export function getManagementSnapshot(viewer?: StaffUser): ManagementStateSnapsh
     },
   };
 
-  // Receptionist RBAC sanitization: strip Laundry Desk, Housekeeping logs/controls, Inventory, Maintenance, and Store data
+  // Laundry Receptionist RBAC sanitization: Laundry Desk intake, queue, terminals, voids & handovers only
+  if (viewer && isLaundryReceptionist(viewer)) {
+    return {
+      ...branchFiltered,
+      categories: [],
+      rooms: branchFiltered.rooms.filter((r) => r.status === 'Occupied' && Boolean(r.activeFolioId)),
+      reservations: [],
+      roomChanges: [],
+      folios: branchFiltered.folios.filter((f) => f.status === 'Open'),
+      folioEntries: [],
+      pendingFolioCharges: [],
+      corporateAccounts: [],
+      corporatePayments: [],
+      halls: [],
+      eventBookings: [],
+      menuItems: [],
+      posOrders: [],
+      inventoryItems: [],
+      stockRequisitions: [],
+      damagedStockReports: [],
+      marketLists: [],
+      purchaseCommitments: [],
+      purchaseRequests: [],
+      goodsReceivedNotes: [],
+      inventoryMovements: [],
+      utilityLogs: [],
+      maintenanceRepairs: [],
+      maintenancePurchaseRequests: [],
+      departmentAttachments: [],
+      recipeCostings: [],
+      rfidCards: [],
+      rfidAccessLogs: [],
+      ledgerTransactions: branchFiltered.ledgerTransactions.filter(
+        (tx) => tx.department === 'Laundry'
+      ),
+      expenses: [],
+      approvals: [],
+      shiftReports: branchFiltered.shiftReports.filter((sh) => sh.department === 'Laundry'),
+      shiftLogs: branchFiltered.shiftLogs.filter((sl) => sl.unit === 'Laundry Desk'),
+      shiftHandovers: branchFiltered.shiftHandovers.filter(
+        (hv) => hv.moduleScope === 'POS' && hv.unit === 'Laundry Desk'
+      ),
+      auditFindings: [],
+      posTerminals: branchFiltered.posTerminals.filter((t) => t.salesPoint === 'Laundry Desk'),
+      posCatalogLogs: [],
+      voidRequests: branchFiltered.voidRequests.filter((vr) => vr.department === 'Laundry'),
+      activityLogs: branchFiltered.activityLogs.filter((a) => a.department === 'Laundry'),
+    };
+  }
+
+  // Front Desk Receptionist RBAC sanitization: strip Laundry Desk, Housekeeping logs/controls, Inventory, Maintenance, and Store data
   if (viewer?.role === 'Receptionist') {
     return {
       ...branchFiltered,
@@ -1074,6 +1174,73 @@ export function getManagementSnapshot(viewer?: StaffUser): ManagementStateSnapsh
       shiftHandovers: branchFiltered.shiftHandovers.filter(
         (hv) => hv.unit === 'Front Desk' || hv.unit === 'Finance & Accounts'
       ),
+    };
+  }
+
+  // Waiter RBAC sanitization: strictly separate Restaurant Waiters from Bar Waiters
+  if (viewer?.role === 'Waiter') {
+    const waiterDept = getWaiterDepartment(viewer);
+    const allowedPoints = getWaiterAllowedSalesPoints(viewer);
+    const allowedUnits = getWaiterAllowedUnits(viewer);
+    return {
+      ...branchFiltered,
+      categories: [],
+      rooms: branchFiltered.rooms.filter((r) => r.status === 'Occupied' && Boolean(r.activeFolioId)),
+      reservations: [],
+      roomChanges: [],
+      folios: branchFiltered.folios.filter((f) => f.status === 'Open'),
+      folioEntries: [],
+      pendingFolioCharges: [],
+      corporateAccounts: [],
+      corporatePayments: [],
+      halls: [],
+      eventBookings: [],
+      menuItems: branchFiltered.menuItems.filter((m) => allowedPoints.includes(m.salesPoint)),
+      posOrders: branchFiltered.posOrders.filter(
+        (o) => o.department === waiterDept && allowedPoints.includes(o.salesPoint)
+      ),
+      laundryServices: [],
+      laundryOrders: [],
+      inventoryItems: branchFiltered.inventoryItems.filter((item) => item.department === waiterDept),
+      stockRequisitions: branchFiltered.stockRequisitions.filter(
+        (req) => req.department === waiterDept
+      ),
+      damagedStockReports: branchFiltered.damagedStockReports.filter(
+        (d) => d.department === waiterDept
+      ),
+      marketLists: [],
+      purchaseCommitments: [],
+      purchaseRequests: branchFiltered.purchaseRequests.filter(
+        (pr) => pr.department === waiterDept
+      ),
+      goodsReceivedNotes: [],
+      inventoryMovements: branchFiltered.inventoryMovements.filter(
+        (mv) => mv.department === waiterDept
+      ),
+      utilityLogs: [],
+      maintenanceRepairs: [],
+      maintenancePurchaseRequests: [],
+      departmentAttachments: [],
+      recipeCostings: [],
+      rfidCards: [],
+      rfidAccessLogs: [],
+      ledgerTransactions: branchFiltered.ledgerTransactions.filter(
+        (tx) => tx.department === waiterDept
+      ),
+      expenses: [],
+      approvals: [],
+      shiftReports: branchFiltered.shiftReports.filter((sh) => sh.department === waiterDept),
+      shiftLogs: branchFiltered.shiftLogs.filter((sl) => allowedUnits.includes(sl.unit)),
+      shiftHandovers: branchFiltered.shiftHandovers.filter(
+        (hv) => hv.moduleScope === 'POS' && allowedUnits.includes(hv.unit)
+      ),
+      auditFindings: [],
+      posTerminals: branchFiltered.posTerminals.filter((t) => allowedPoints.includes(t.salesPoint)),
+      posCatalogLogs: [],
+      voidRequests: branchFiltered.voidRequests.filter(
+        (vr) => vr.department === waiterDept && allowedPoints.includes(vr.salesPoint)
+      ),
+      activityLogs: branchFiltered.activityLogs.filter((a) => a.department === waiterDept),
     };
   }
 

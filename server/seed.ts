@@ -8,6 +8,7 @@ import type {
   CorporatePaymentRecord,
   DamagedStockReport,
   DepartmentAttachmentRecord,
+  EmailOutboxJob,
   EventBooking,
   ExecutiveReportReview,
   ExpenseRecord,
@@ -27,6 +28,7 @@ import type {
   MarketListRecord,
   MenuItem,
   OperationalUnitName,
+  PasswordResetTokenRecord,
   PendingFolioCharge,
   PosCatalogChangeLog,
   PosOrder,
@@ -108,6 +110,8 @@ export interface HotelDatabase {
   maintenanceRepairs: MaintenanceRepairRecord[];
   maintenancePurchaseRequests: MaintenancePurchaseRequest[];
   departmentAttachments?: DepartmentAttachmentRecord[];
+  passwordResetTokens?: PasswordResetTokenRecord[];
+  emailOutbox?: EmailOutboxJob[];
   ledgerTransactions: LedgerTransaction[];
   expenses: ExpenseRecord[];
   approvals: ApprovalRequest[];
@@ -312,6 +316,21 @@ export function createSeedDatabase(): HotelDatabase {
       department: 'Front Desk',
       assignedUnit: 'Front Desk' as OperationalUnitName,
       salesPoint: 'Front Desk',
+      shiftAssignment: SHIFT_WINDOW_LABEL,
+      branchId: 'br_vi',
+      active: true,
+      passwordHash: defaultPass,
+    },
+    {
+      id: 'stf_lnd_rec1',
+      staffCode: 'GLM-RC-03',
+      username: 'laundry.reception',
+      name: 'Halima Bello',
+      email: 'laundry.reception@gladmannhotel.ng',
+      role: 'Receptionist',
+      department: 'Laundry',
+      assignedUnit: 'Laundry Desk' as OperationalUnitName,
+      salesPoint: 'Laundry Desk',
       shiftAssignment: SHIFT_WINDOW_LABEL,
       branchId: 'br_vi',
       active: true,

@@ -64,6 +64,39 @@ export function validatePasswordPolicy(password: string): string | null {
   return null;
 }
 
+export function normalizeUsername(raw: unknown): string {
+  return String(raw ?? '').trim().toLowerCase();
+}
+
+export function validateUsername(raw: unknown): string | null {
+  const username = normalizeUsername(raw);
+  if (!username) {
+    return 'Username is required.';
+  }
+  if (username.includes('@')) {
+    return 'Email addresses cannot be used as usernames. Choose a username using letters, numbers, dots, underscores, or hyphens.';
+  }
+  if (!/^[a-z0-9][a-z0-9._-]{1,39}$/.test(username)) {
+    return 'Username must be 2–40 characters, start with a letter or number, and contain only lowercase letters, numbers, ".", "_", or "-".';
+  }
+  return null;
+}
+
+export function deriveUsernameFromEmail(email: string, fallbackCode?: string): string {
+  const local = String(email || '')
+    .trim()
+    .toLowerCase()
+    .split('@')[0]
+    .replace(/[^a-z0-9._-]/g, '');
+  if (/^[a-z0-9][a-z0-9._-]{1,39}$/.test(local)) return local;
+  const code = String(fallbackCode || 'staff')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, '');
+  if (/^[a-z0-9][a-z0-9._-]{1,39}$/.test(code)) return code;
+  return 'staff.user';
+}
+
 export function encryptSensitive(plaintext: string): string {
   if (!plaintext) return '';
   const iv = crypto.randomBytes(12);
@@ -463,6 +496,7 @@ export function sanitizeStaffUser(record: StoredStaffRecord): StaffUser {
   return {
     id: record.id,
     staffCode: record.staffCode,
+    username: record.username || deriveUsernameFromEmail(record.email, record.staffCode),
     name: record.name,
     email: record.email,
     role: record.role,
@@ -482,6 +516,8 @@ export function sanitizeStaffUser(record: StoredStaffRecord): StaffUser {
     failedLoginCount: record.failedLoginCount ?? 0,
     lastLoginAt: record.lastLoginAt ?? null,
     passwordUpdatedAt: record.passwordUpdatedAt ?? null,
+    mustChangePassword: Boolean(record.mustChangePassword),
+    onboardingEmailStatus: record.onboardingEmailStatus,
     active: record.active,
   };
 }

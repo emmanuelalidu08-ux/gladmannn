@@ -114,6 +114,25 @@ function getEffectiveStaffUnit(staff) {
   if (staff.department === "Finance") return "Finance & Accounts";
   return "Front Desk";
 }
+function isLaundryReceptionist(staff) {
+  return staff.role === "Receptionist" && (staff.department === "Laundry" || staff.assignedUnit === "Laundry Desk" || staff.salesPoint === "Laundry Desk");
+}
+function isBarWaiter(staff) {
+  if (staff.role !== "Waiter") return false;
+  return staff.department === "Bar" || staff.assignedUnit === "Bar" || staff.assignedUnit === "Pool Bar" || staff.salesPoint === "Sky Lounge Bar" || staff.salesPoint === "Pool Bar";
+}
+function getWaiterDepartment(staff) {
+  if (staff.role !== "Waiter") return null;
+  return isBarWaiter(staff) ? "Bar" : "Restaurant";
+}
+function getWaiterAllowedSalesPoints(staff) {
+  if (staff.role !== "Waiter") return [];
+  return isBarWaiter(staff) ? ["Sky Lounge Bar", "Pool Bar"] : ["Main Restaurant"];
+}
+function getWaiterAllowedUnits(staff) {
+  if (staff.role !== "Waiter") return [];
+  return isBarWaiter(staff) ? ["Bar", "Pool Bar"] : ["Main Restaurant"];
+}
 function isStaffInSupervisorScope(staff, scope) {
   const effectiveUnit = getEffectiveStaffUnit(staff);
   if (scope.operationalUnits.includes(effectiveUnit)) return true;
@@ -158,13 +177,12 @@ function doesHandoverTargetUser(handover, user, preferredUnit) {
     }
     return false;
   }
-  const effectiveUnit = getEffectiveStaffUnit(user);
   if (user.role === "Waiter") {
-    if (handover.unit === "Laundry Desk") return false;
-    return effectiveUnit === handover.unit || user.department === handover.department || (user.department === "Restaurant" || user.department === "Bar") && ["Main Restaurant", "Bar", "Pool Bar"].includes(handover.unit);
+    const allowedUnits = getWaiterAllowedUnits(user);
+    return allowedUnits.includes(handover.unit);
   }
   if (user.role === "Receptionist") {
-    return false;
+    return isLaundryReceptionist(user) && handover.unit === "Laundry Desk";
   }
   if (user.role === "Supervisor") {
     return getSupervisorScope(user.supervisorUnit).operationalUnits.includes(handover.unit);
@@ -230,6 +248,29 @@ function validatePasswordPolicy(password) {
     return "Password must include at least one special character (e.g. !@#$%).";
   }
   return null;
+}
+function normalizeUsername(raw) {
+  return String(raw ?? "").trim().toLowerCase();
+}
+function validateUsername(raw) {
+  const username = normalizeUsername(raw);
+  if (!username) {
+    return "Username is required.";
+  }
+  if (username.includes("@")) {
+    return "Email addresses cannot be used as usernames. Choose a username using letters, numbers, dots, underscores, or hyphens.";
+  }
+  if (!/^[a-z0-9][a-z0-9._-]{1,39}$/.test(username)) {
+    return 'Username must be 2\u201340 characters, start with a letter or number, and contain only lowercase letters, numbers, ".", "_", or "-".';
+  }
+  return null;
+}
+function deriveUsernameFromEmail(email, fallbackCode) {
+  const local = String(email || "").trim().toLowerCase().split("@")[0].replace(/[^a-z0-9._-]/g, "");
+  if (/^[a-z0-9][a-z0-9._-]{1,39}$/.test(local)) return local;
+  const code = String(fallbackCode || "staff").trim().toLowerCase().replace(/[^a-z0-9._-]/g, "");
+  if (/^[a-z0-9][a-z0-9._-]{1,39}$/.test(code)) return code;
+  return "staff.user";
 }
 function encryptSensitive(plaintext) {
   if (!plaintext) return "";
@@ -557,6 +598,7 @@ function sanitizeStaffUser(record) {
   return {
     id: record.id,
     staffCode: record.staffCode,
+    username: record.username || deriveUsernameFromEmail(record.email, record.staffCode),
     name: record.name,
     email: record.email,
     role: record.role,
@@ -576,6 +618,8 @@ function sanitizeStaffUser(record) {
     failedLoginCount: record.failedLoginCount ?? 0,
     lastLoginAt: record.lastLoginAt ?? null,
     passwordUpdatedAt: record.passwordUpdatedAt ?? null,
+    mustChangePassword: Boolean(record.mustChangePassword),
+    onboardingEmailStatus: record.onboardingEmailStatus,
     active: record.active
   };
 }
@@ -2905,6 +2949,21 @@ function createSeedDatabase() {
       department: "Front Desk",
       assignedUnit: "Front Desk",
       salesPoint: "Front Desk",
+      shiftAssignment: SHIFT_WINDOW_LABEL,
+      branchId: "br_vi",
+      active: true,
+      passwordHash: defaultPass
+    },
+    {
+      id: "stf_lnd_rec1",
+      staffCode: "GLM-RC-03",
+      username: "laundry.reception",
+      name: "Halima Bello",
+      email: "laundry.reception@gladmannhotel.ng",
+      role: "Receptionist",
+      department: "Laundry",
+      assignedUnit: "Laundry Desk",
+      salesPoint: "Laundry Desk",
       shiftAssignment: SHIFT_WINDOW_LABEL,
       branchId: "br_vi",
       active: true,
@@ -5686,6 +5745,39 @@ function recordSecurityAudit(db, params) {
     db.securityAuditTrails = db.securityAuditTrails.slice(0, 1e3);
   }
 }
+function ensureStaffUsernames(staff) {
+  let changed = false;
+  const taken = /* @__PURE__ */ new Set();
+  for (const s of staff) {
+    if (s.username) {
+      const normalized = normalizeUsername(s.username);
+      if (normalized && !normalized.includes("@") && !taken.has(normalized)) {
+        if (s.username !== normalized) {
+          s.username = normalized;
+          changed = true;
+        }
+        taken.add(normalized);
+        continue;
+      }
+      s.username = void 0;
+      changed = true;
+    }
+  }
+  for (const s of staff) {
+    if (s.username && taken.has(s.username)) continue;
+    const base = deriveUsernameFromEmail(s.email, s.staffCode);
+    let candidate = base;
+    let suffix = 2;
+    while (taken.has(candidate)) {
+      candidate = `${base.slice(0, 36)}${suffix}`;
+      suffix += 1;
+    }
+    s.username = candidate;
+    taken.add(candidate);
+    changed = true;
+  }
+  return changed;
+}
 function loadDb() {
   if (memoryDb) return memoryDb;
   if (!fs.existsSync(DATA_DIR)) {
@@ -5717,7 +5809,8 @@ function loadDb() {
         const hasMaintenanceSup = parsed.staff.some(
           (s) => s.role === "Supervisor" && s.supervisorUnit === "Maintenance & Utilities"
         );
-        const needsStaffMigration = parsed.staff.some((s) => !validRoles.has(s.role) || !s.staffCode) || parsed.staff.some((s) => s.role === "Supervisor" && !s.supervisorUnit) || !hasAuditor || !hasCostControl || !hasMd || !hasGm || !hasMaintenanceSup;
+        const hasLaundryReceptionist = parsed.staff.some((s) => isLaundryReceptionist(s));
+        const needsStaffMigration = parsed.staff.some((s) => !validRoles.has(s.role) || !s.staffCode) || parsed.staff.some((s) => s.role === "Supervisor" && !s.supervisorUnit) || !hasAuditor || !hasCostControl || !hasMd || !hasGm || !hasMaintenanceSup || !hasLaundryReceptionist;
         if (needsStaffMigration) {
           for (const freshMember of fresh.staff) {
             const existing = parsed.staff.find(
@@ -5772,6 +5865,9 @@ function loadDb() {
             s.allowedLanCidrs = Array.isArray(s.allowedLanCidrs) ? s.allowedLanCidrs : [];
             mutated = true;
           }
+        }
+        if (ensureStaffUsernames(parsed.staff)) {
+          mutated = true;
         }
         if (!Array.isArray(parsed.branches) || parsed.branches.length === 0) {
           parsed.branches = fresh.branches;
@@ -6182,6 +6278,7 @@ function loadDb() {
     }
   }
   memoryDb = createSeedDatabase();
+  ensureStaffUsernames(memoryDb.staff);
   persistSync(memoryDb);
   return memoryDb;
 }
@@ -6541,6 +6638,54 @@ function getManagementSnapshot(viewer) {
       encryptionAlgorithm: "AES-256-GCM + scrypt + RFC-6238 TOTP"
     }
   };
+  if (viewer && isLaundryReceptionist(viewer)) {
+    return {
+      ...branchFiltered,
+      categories: [],
+      rooms: branchFiltered.rooms.filter((r) => r.status === "Occupied" && Boolean(r.activeFolioId)),
+      reservations: [],
+      roomChanges: [],
+      folios: branchFiltered.folios.filter((f) => f.status === "Open"),
+      folioEntries: [],
+      pendingFolioCharges: [],
+      corporateAccounts: [],
+      corporatePayments: [],
+      halls: [],
+      eventBookings: [],
+      menuItems: [],
+      posOrders: [],
+      inventoryItems: [],
+      stockRequisitions: [],
+      damagedStockReports: [],
+      marketLists: [],
+      purchaseCommitments: [],
+      purchaseRequests: [],
+      goodsReceivedNotes: [],
+      inventoryMovements: [],
+      utilityLogs: [],
+      maintenanceRepairs: [],
+      maintenancePurchaseRequests: [],
+      departmentAttachments: [],
+      recipeCostings: [],
+      rfidCards: [],
+      rfidAccessLogs: [],
+      ledgerTransactions: branchFiltered.ledgerTransactions.filter(
+        (tx) => tx.department === "Laundry"
+      ),
+      expenses: [],
+      approvals: [],
+      shiftReports: branchFiltered.shiftReports.filter((sh) => sh.department === "Laundry"),
+      shiftLogs: branchFiltered.shiftLogs.filter((sl) => sl.unit === "Laundry Desk"),
+      shiftHandovers: branchFiltered.shiftHandovers.filter(
+        (hv) => hv.moduleScope === "POS" && hv.unit === "Laundry Desk"
+      ),
+      auditFindings: [],
+      posTerminals: branchFiltered.posTerminals.filter((t) => t.salesPoint === "Laundry Desk"),
+      posCatalogLogs: [],
+      voidRequests: branchFiltered.voidRequests.filter((vr) => vr.department === "Laundry"),
+      activityLogs: branchFiltered.activityLogs.filter((a) => a.department === "Laundry")
+    };
+  }
   if (viewer?.role === "Receptionist") {
     return {
       ...branchFiltered,
@@ -6567,6 +6712,71 @@ function getManagementSnapshot(viewer) {
       shiftHandovers: branchFiltered.shiftHandovers.filter(
         (hv) => hv.unit === "Front Desk" || hv.unit === "Finance & Accounts"
       )
+    };
+  }
+  if (viewer?.role === "Waiter") {
+    const waiterDept = getWaiterDepartment(viewer);
+    const allowedPoints = getWaiterAllowedSalesPoints(viewer);
+    const allowedUnits = getWaiterAllowedUnits(viewer);
+    return {
+      ...branchFiltered,
+      categories: [],
+      rooms: branchFiltered.rooms.filter((r) => r.status === "Occupied" && Boolean(r.activeFolioId)),
+      reservations: [],
+      roomChanges: [],
+      folios: branchFiltered.folios.filter((f) => f.status === "Open"),
+      folioEntries: [],
+      pendingFolioCharges: [],
+      corporateAccounts: [],
+      corporatePayments: [],
+      halls: [],
+      eventBookings: [],
+      menuItems: branchFiltered.menuItems.filter((m) => allowedPoints.includes(m.salesPoint)),
+      posOrders: branchFiltered.posOrders.filter(
+        (o) => o.department === waiterDept && allowedPoints.includes(o.salesPoint)
+      ),
+      laundryServices: [],
+      laundryOrders: [],
+      inventoryItems: branchFiltered.inventoryItems.filter((item) => item.department === waiterDept),
+      stockRequisitions: branchFiltered.stockRequisitions.filter(
+        (req) => req.department === waiterDept
+      ),
+      damagedStockReports: branchFiltered.damagedStockReports.filter(
+        (d) => d.department === waiterDept
+      ),
+      marketLists: [],
+      purchaseCommitments: [],
+      purchaseRequests: branchFiltered.purchaseRequests.filter(
+        (pr) => pr.department === waiterDept
+      ),
+      goodsReceivedNotes: [],
+      inventoryMovements: branchFiltered.inventoryMovements.filter(
+        (mv) => mv.department === waiterDept
+      ),
+      utilityLogs: [],
+      maintenanceRepairs: [],
+      maintenancePurchaseRequests: [],
+      departmentAttachments: [],
+      recipeCostings: [],
+      rfidCards: [],
+      rfidAccessLogs: [],
+      ledgerTransactions: branchFiltered.ledgerTransactions.filter(
+        (tx) => tx.department === waiterDept
+      ),
+      expenses: [],
+      approvals: [],
+      shiftReports: branchFiltered.shiftReports.filter((sh) => sh.department === waiterDept),
+      shiftLogs: branchFiltered.shiftLogs.filter((sl) => allowedUnits.includes(sl.unit)),
+      shiftHandovers: branchFiltered.shiftHandovers.filter(
+        (hv) => hv.moduleScope === "POS" && allowedUnits.includes(hv.unit)
+      ),
+      auditFindings: [],
+      posTerminals: branchFiltered.posTerminals.filter((t) => allowedPoints.includes(t.salesPoint)),
+      posCatalogLogs: [],
+      voidRequests: branchFiltered.voidRequests.filter(
+        (vr) => vr.department === waiterDept && allowedPoints.includes(vr.salesPoint)
+      ),
+      activityLogs: branchFiltered.activityLogs.filter((a) => a.department === waiterDept)
     };
   }
   if (!viewer || viewer.role !== "Supervisor") {
@@ -10386,6 +10596,362 @@ function registerExtendedRoutes(router, requireStaff) {
   );
 }
 
+// server/emailNotifications.ts
+import crypto3 from "node:crypto";
+var RESET_TOKEN_TTL_HOURS = 24;
+var MAX_OUTBOX_ATTEMPTS = 3;
+var RETRY_BASE_DELAY_MS = 15e3;
+var workerTimer = null;
+var workerRunning = false;
+function escapeHtml(raw) {
+  return String(raw ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function hashPasswordResetToken(rawToken) {
+  return crypto3.createHash("sha256").update(String(rawToken || "")).digest("hex");
+}
+function timingSafeTokenHashEqual(providedRawToken, storedHashHex) {
+  const providedHex = hashPasswordResetToken(providedRawToken);
+  const a = Buffer.from(providedHex, "hex");
+  const b = Buffer.from(storedHashHex || "", "hex");
+  if (a.length !== b.length || a.length === 0) return false;
+  return crypto3.timingSafeEqual(a, b);
+}
+function resolveSafeAppOrigin(requestOrigin) {
+  const candidates = [process.env.APP_URL, requestOrigin, `http://127.0.0.1:${process.env.PORT || 3e3}`];
+  for (const raw of candidates) {
+    if (!raw || raw === "MY_APP_URL") continue;
+    try {
+      const parsed = new URL(raw.trim());
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        return parsed.origin;
+      }
+    } catch {
+    }
+  }
+  return `http://127.0.0.1:${process.env.PORT || 3e3}`;
+}
+function createPasswordResetToken(staffId, email) {
+  const rawToken = crypto3.randomBytes(32).toString("base64url");
+  const now = /* @__PURE__ */ new Date();
+  const expiresAt = new Date(now.getTime() + RESET_TOKEN_TTL_HOURS * 36e5).toISOString();
+  const record = {
+    id: `prt_${now.getTime()}_${crypto3.randomBytes(4).toString("hex")}`,
+    staffId,
+    email: email.trim().toLowerCase(),
+    tokenHash: hashPasswordResetToken(rawToken),
+    expiresAt,
+    usedAt: null,
+    createdAt: now.toISOString()
+  };
+  return { record, rawToken };
+}
+function enqueueStaffWelcomeEmail(db, params) {
+  if (!Array.isArray(db.passwordResetTokens)) db.passwordResetTokens = [];
+  if (!Array.isArray(db.emailOutbox)) db.emailOutbox = [];
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  for (const t of db.passwordResetTokens) {
+    if (t.staffId === params.staffId && !t.usedAt) {
+      t.usedAt = nowIso;
+    }
+  }
+  const { record: tokenRecord, rawToken } = createPasswordResetToken(params.staffId, params.email);
+  db.passwordResetTokens.unshift(tokenRecord);
+  const branch = db.branches.find((b) => b.id === params.branchId);
+  const branchName = branch ? `${branch.name} (${branch.code})` : params.branchId;
+  const safeOrigin = resolveSafeAppOrigin(params.appOrigin);
+  const job = {
+    id: `emj_${Date.now()}_${crypto3.randomBytes(4).toString("hex")}`,
+    jobType: "staff_welcome_reset",
+    recipientEmail: params.email.trim().toLowerCase(),
+    recipientName: params.name,
+    username: params.username,
+    staffId: params.staffId,
+    staffCode: params.staffCode,
+    role: params.role,
+    branchName,
+    loginUrl: `${safeOrigin}/`,
+    resetUrlBase: `${safeOrigin}/reset-password`,
+    resetTokenId: tokenRecord.id,
+    // Encrypted at rest strictly until delivery completes, then deleted immediately.
+    encryptedResetToken: encryptSensitive(rawToken),
+    status: "Pending",
+    attempts: 0,
+    maxAttempts: MAX_OUTBOX_ATTEMPTS,
+    nextAttemptAt: nowIso,
+    lastError: null,
+    providerMessageId: null,
+    createdAt: nowIso,
+    sentAt: null
+  };
+  db.emailOutbox.unshift(job);
+  return job;
+}
+function buildStaffWelcomeEmail(params) {
+  const ttl = params.expiresInHours ?? RESET_TOKEN_TTL_HOURS;
+  const safeName = escapeHtml(params.recipientName);
+  const safeUsername = params.username ? escapeHtml(params.username) : "";
+  const safeCode = escapeHtml(params.staffCode);
+  const safeRole = escapeHtml(params.role);
+  const safeBranch = escapeHtml(params.branchName);
+  const safeLoginUrl = escapeHtml(params.loginUrl);
+  const safeResetUrl = escapeHtml(params.resetUrl);
+  const subject = `Welcome to Gladmann Hotel HMS \u2014 Set Your Password (${params.staffCode})`;
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(subject)}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#F4F6F8;font-family:Arial,Helvetica,sans-serif;color:#1E293B;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:32px 16px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="600" cellspacing="0" cellpadding="0" style="max-width:600px;width:100%;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:8px;overflow:hidden;">
+          <tr>
+            <td style="background:#0B192C;padding:24px 32px;border-bottom:3px solid #C59B43;">
+              <p style="margin:0;font-size:11px;letter-spacing:2px;text-transform:uppercase;color:#D6B265;font-weight:bold;">
+                Gladmann Hotel Group
+              </p>
+              <h1 style="margin:6px 0 0;font-size:20px;color:#FFFFFF;font-weight:700;">
+                Your Staff Account Is Ready
+              </h1>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:28px 32px;font-size:14px;line-height:1.6;">
+              <p style="margin:0 0 16px;">Hello <strong>${safeName}</strong>,</p>
+              <p style="margin:0 0 16px;">
+                An administrator has provisioned your staff account on the <strong>Gladmann Hotel Management System (HMS)</strong>.
+                For your security, please reset your initial password before signing in for the first time.
+              </p>
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#F8F9FA;border:1px solid #E2E8F0;border-radius:6px;margin:16px 0 24px;">
+                <tr>
+                  <td style="padding:14px 18px;font-size:13px;">
+                    ${safeUsername ? `<p style="margin:0 0 6px;"><strong>Sign-In Username:</strong> <span style="font-family:monospace;">${safeUsername}</span></p>` : ""}
+                    <p style="margin:0 0 6px;"><strong>Staff Code:</strong> <span style="font-family:monospace;">${safeCode}</span></p>
+                    <p style="margin:0 0 6px;"><strong>Role / User Group:</strong> ${safeRole}</p>
+                    <p style="margin:0;"><strong>Branch:</strong> ${safeBranch}</p>
+                  </td>
+                </tr>
+              </table>
+              <table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 0 20px;">
+                <tr>
+                  <td style="background:#0B192C;border-radius:6px;">
+                    <a href="${safeResetUrl}" style="display:inline-block;padding:12px 24px;color:#FFFFFF;text-decoration:none;font-weight:bold;font-size:14px;">
+                      Reset Your Password
+                    </a>
+                  </td>
+                </tr>
+              </table>
+              <p style="margin:0 0 12px;font-size:13px;color:#475569;">
+                After setting your new password, sign in here:<br />
+                <a href="${safeLoginUrl}" style="color:#A8802B;font-weight:bold;text-decoration:underline;">${safeLoginUrl}</a>
+              </p>
+              <p style="margin:16px 0 0;font-size:12px;color:#64748B;border-top:1px solid #E2E8F0;padding-top:16px;">
+                <strong>Security Notice:</strong> This password reset link is single-use and expires in <strong>${ttl} hours</strong>.
+                Never share your password or verification link with anyone. If you did not expect this email, contact IT / Super Administration immediately.
+              </p>
+            </td>
+          </tr>
+          <tr>
+            <td style="background:#F8F9FA;padding:14px 32px;font-size:11px;color:#64748B;text-align:center;border-top:1px solid #E2E8F0;">
+              Gladmann Hotel Management System &bull; Automated Security Notification
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+  const text = [
+    `Hello ${params.recipientName},`,
+    "",
+    "An administrator has created your account on the Gladmann Hotel Management System (HMS).",
+    "For your security, please reset your initial password before signing in.",
+    "",
+    ...params.username ? [`Sign-In Username: ${params.username}`] : [],
+    `Staff Code: ${params.staffCode}`,
+    `Role: ${params.role}`,
+    `Branch: ${params.branchName}`,
+    "",
+    `1. Reset your password (single-use link, expires in ${ttl} hours):`,
+    params.resetUrl,
+    "",
+    "2. Sign in at the HMS login page:",
+    params.loginUrl,
+    "",
+    "Security Notice: Never share your password or this link. If you were not expecting this account, contact your Super Administrator immediately."
+  ].join("\n");
+  return { subject, html, text };
+}
+async function sendEmailViaProvider(params) {
+  const apiKey = (process.env.RESEND_API_KEY || "").trim();
+  const from = (process.env.EMAIL_FROM || "Gladmann Hotel HMS <noreply@gladmannhotel.ng>").trim();
+  const replyTo = (process.env.EMAIL_REPLY_TO || "").trim();
+  if (!apiKey || apiKey === "REPLACE_WITH_RESEND_API_KEY") {
+    return {
+      delivered: false,
+      skipped: true,
+      messageId: "dev-email-skipped",
+      error: "RESEND_API_KEY is not configured; email delivery skipped in this environment."
+    };
+  }
+  try {
+    const res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        from,
+        to: [params.to],
+        ...replyTo ? { reply_to: replyTo } : {},
+        subject: params.subject,
+        html: params.html,
+        text: params.text
+      })
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      return {
+        delivered: false,
+        error: `Email provider returned HTTP ${res.status}${errText ? `: ${errText.slice(0, 140)}` : ""}`
+      };
+    }
+    const body = await res.json().catch(() => ({}));
+    return { delivered: true, messageId: body.id || "resend-ok" };
+  } catch (err) {
+    return {
+      delivered: false,
+      error: err instanceof Error ? err.message.slice(0, 180) : "Network error calling email provider."
+    };
+  }
+}
+async function processEmailOutboxJob(jobId) {
+  const snapshot = getDbSnapshot();
+  const job = (snapshot.emailOutbox || []).find((j) => j.id === jobId);
+  if (!job || job.status !== "Pending") return;
+  const rawToken = job.encryptedResetToken ? decryptSensitive(job.encryptedResetToken) : "";
+  if (!rawToken) {
+    await withTransaction((db) => {
+      const target = (db.emailOutbox || []).find((j) => j.id === jobId);
+      if (!target) return;
+      target.status = "Failed";
+      target.lastError = "Missing reset token payload.";
+      delete target.encryptedResetToken;
+      const staff = db.staff.find((s) => s.id === target.staffId);
+      if (staff) staff.onboardingEmailStatus = "Failed";
+    });
+    return;
+  }
+  const resetUrl = `${job.resetUrlBase}?token=${encodeURIComponent(rawToken)}`;
+  const email = buildStaffWelcomeEmail({
+    recipientName: job.recipientName,
+    username: job.username,
+    staffCode: job.staffCode,
+    role: job.role,
+    branchName: job.branchName,
+    loginUrl: job.loginUrl,
+    resetUrl
+  });
+  const outcome = await sendEmailViaProvider({
+    to: job.recipientEmail,
+    subject: email.subject,
+    html: email.html,
+    text: email.text
+  });
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  await withTransaction((db) => {
+    const target = (db.emailOutbox || []).find((j) => j.id === jobId);
+    if (!target) return;
+    target.attempts += 1;
+    const staff = db.staff.find((s) => s.id === target.staffId);
+    if (outcome.delivered) {
+      target.status = "Sent";
+      target.sentAt = nowIso;
+      target.lastError = null;
+      target.providerMessageId = outcome.messageId || null;
+      delete target.encryptedResetToken;
+      if (staff) staff.onboardingEmailStatus = "Sent";
+      recordSecurityAudit(db, {
+        actorStaffId: "system_email_worker",
+        actorName: "HMS Email Worker",
+        actorRole: "System",
+        branchId: staff?.branchId || "br_vi",
+        action: "Onboarding Email Sent",
+        resourceType: "StaffUser",
+        resourceId: target.staffCode,
+        summary: `Sent welcome & password-reset link email to ${target.recipientEmail} (msgId=${target.providerMessageId}).`
+      });
+      return;
+    }
+    if (outcome.skipped) {
+      target.status = "Failed";
+      target.lastError = outcome.error || "Email provider not configured.";
+      delete target.encryptedResetToken;
+      if (staff) staff.onboardingEmailStatus = "Skipped";
+      return;
+    }
+    if (target.attempts >= target.maxAttempts) {
+      target.status = "Failed";
+      target.lastError = outcome.error || "Max retry attempts reached.";
+      delete target.encryptedResetToken;
+      if (staff) staff.onboardingEmailStatus = "Failed";
+      recordSecurityAudit(db, {
+        actorStaffId: "system_email_worker",
+        actorName: "HMS Email Worker",
+        actorRole: "System",
+        branchId: staff?.branchId || "br_vi",
+        action: "Onboarding Email Failed",
+        resourceType: "StaffUser",
+        resourceId: target.staffCode,
+        summary: `Failed to deliver welcome email to ${target.recipientEmail} after ${target.attempts} attempts.`
+      });
+    } else {
+      const backoffMs = RETRY_BASE_DELAY_MS * Math.pow(3, target.attempts - 1);
+      const jitterMs = Math.floor(Math.random() * 2e3);
+      target.nextAttemptAt = new Date(now + backoffMs + jitterMs).toISOString();
+      target.lastError = outcome.error || "Transient email delivery failure.";
+    }
+  });
+}
+async function processDueEmailOutboxJobs() {
+  if (workerRunning) return;
+  workerRunning = true;
+  try {
+    const nowMs = Date.now();
+    const snapshot = getDbSnapshot();
+    const dueIds = (snapshot.emailOutbox || []).filter((j) => j.status === "Pending" && new Date(j.nextAttemptAt).getTime() <= nowMs).slice(0, 10).map((j) => j.id);
+    for (const id of dueIds) {
+      await processEmailOutboxJob(id);
+    }
+  } catch (err) {
+    console.error("Email outbox worker error:", err);
+  } finally {
+    workerRunning = false;
+  }
+}
+function scheduleOutboxDispatch(jobId) {
+  setImmediate(() => {
+    processEmailOutboxJob(jobId).catch((err) => {
+      console.error("Async welcome email dispatch error:", err);
+    });
+  });
+}
+function startEmailOutboxWorker() {
+  if (workerTimer) return;
+  workerTimer = setInterval(() => {
+    processDueEmailOutboxJobs().catch((err) => {
+      console.error("Scheduled email outbox sweep error:", err);
+    });
+  }, 3e4);
+  workerTimer.unref?.();
+}
+
 // server/routes.ts
 var VALID_SUPERVISOR_UNITS = [
   "Front Desk & Rooms",
@@ -10454,6 +11020,9 @@ function assertSupervisorUnit(user, allowedUnits) {
         `Supervisor unit "${user.supervisorUnit || "Unassigned"}" is not authorized for ${allowedUnits.join(" or ")} actions.`
       );
     }
+  }
+  if (isLaundryReceptionist(user) && !allowedUnits.includes("Laundry Desk")) {
+    throw new Error("Laundry Receptionist accounts are restricted to Laundry Desk operations.");
   }
 }
 function assertNoBlockingHandover(db, user, moduleScope, allowedUnits) {
@@ -10725,12 +11294,22 @@ data: ${JSON.stringify(data)}
     });
   });
   router.post("/auth/login", async (req, res) => {
-    const { email, password } = req.body ?? {};
-    if (!email || !password) {
-      res.status(400).json({ error: "Email and password are required." });
+    const { username, email, password } = req.body ?? {};
+    if (!username && email || String(username ?? "").includes("@")) {
+      res.status(400).json({
+        error: "Email sign-in is disabled. Please sign in with your assigned username and password."
+      });
       return;
     }
-    const cleanEmail = String(email).trim().toLowerCase();
+    if (!username || !password) {
+      res.status(400).json({ error: "Username and password are required." });
+      return;
+    }
+    const cleanUsername = normalizeUsername(username);
+    if (!cleanUsername) {
+      res.status(400).json({ error: "Username and password are required." });
+      return;
+    }
     const { ipAddress, deviceLabel } = extractDeviceMetadata(req);
     try {
       const outcome = await withTransaction((db) => {
@@ -10745,18 +11324,19 @@ data: ${JSON.stringify(data)}
           minPasswordLength: 10,
           automatedCheckoutTimeWat: "14:00 WAT (2:00 PM)"
         };
-        const user = db.staff.find((s) => s.email.toLowerCase() === cleanEmail);
+        const user = db.staff.find((s) => (s.username || "").toLowerCase() === cleanUsername);
         const now = Date.now();
         const nowIso = new Date(now).toISOString();
         if (!user || !user.active) {
           db.loginAttempts.unshift({
             id: `lga_${now}`,
-            email: cleanEmail,
+            email: cleanUsername,
+            username: cleanUsername,
             staffId: user?.id || null,
             staffName: user?.name || null,
             success: false,
             mfaStage: "Password",
-            reason: !user ? "Unknown account email" : "Inactive account",
+            reason: !user ? "Unknown username" : "Inactive account",
             ipAddress,
             deviceLabel,
             createdAt: nowIso
@@ -10767,7 +11347,8 @@ data: ${JSON.stringify(data)}
           const minsLeft = Math.max(1, Math.ceil((new Date(user.lockedUntil).getTime() - now) / 6e4));
           db.loginAttempts.unshift({
             id: `lga_${now}`,
-            email: cleanEmail,
+            email: cleanUsername,
+            username: cleanUsername,
             staffId: user.id,
             staffName: user.name,
             success: false,
@@ -10798,13 +11379,14 @@ data: ${JSON.stringify(data)}
               action: "Account Temporarily Locked",
               resourceType: "StaffUser",
               resourceId: user.staffCode,
-              summary: `Locked ${user.email} for ${policy.lockoutDurationMinutes}m after ${user.failedLoginCount} failed login attempts.`,
+              summary: `Locked ${user.username || user.staffCode} for ${policy.lockoutDurationMinutes}m after ${user.failedLoginCount} failed login attempts.`,
               ipAddress
             });
           }
           db.loginAttempts.unshift({
             id: `lga_${now}`,
-            email: cleanEmail,
+            email: cleanUsername,
+            username: cleanUsername,
             staffId: user.id,
             staffName: user.name,
             success: false,
@@ -10822,7 +11404,8 @@ data: ${JSON.stringify(data)}
         if (!netCheck.allowed) {
           db.loginAttempts.unshift({
             id: `lga_${now}`,
-            email: cleanEmail,
+            email: cleanUsername,
+            username: cleanUsername,
             staffId: user.id,
             staffName: user.name,
             success: false,
@@ -10840,7 +11423,7 @@ data: ${JSON.stringify(data)}
             action: "Sign-In Blocked by Network Policy",
             resourceType: "StaffUser",
             resourceId: user.staffCode,
-            summary: `Blocked login for ${user.email} from ${ipAddress}. ${netCheck.reason}`,
+            summary: `Blocked login for ${user.username || user.staffCode} from ${ipAddress}. ${netCheck.reason}`,
             ipAddress
           });
           return {
@@ -10853,7 +11436,8 @@ data: ${JSON.stringify(data)}
           const challenge = createMfaChallenge(user);
           db.loginAttempts.unshift({
             id: `lga_${now}`,
-            email: cleanEmail,
+            email: cleanUsername,
+            username: cleanUsername,
             staffId: user.id,
             staffName: user.name,
             success: true,
@@ -10899,7 +11483,8 @@ data: ${JSON.stringify(data)}
         });
         db.loginAttempts.unshift({
           id: `lga_${now}`,
-          email: cleanEmail,
+          email: cleanUsername,
+          username: cleanUsername,
           staffId: user.id,
           staffName: user.name,
           success: true,
@@ -10962,7 +11547,8 @@ data: ${JSON.stringify(data)}
           }
           db.loginAttempts.unshift({
             id: `lga_mfa_${now}`,
-            email: result.user?.email || "unknown",
+            email: result.user?.username || result.user?.staffCode || "unknown",
+            username: result.user?.username || void 0,
             staffId: result.user?.id || null,
             staffName: result.user?.name || null,
             success: false,
@@ -10979,7 +11565,8 @@ data: ${JSON.stringify(data)}
         if (!netCheck.allowed) {
           db.loginAttempts.unshift({
             id: `lga_mfa_${now}`,
-            email: user.email,
+            email: user.username || user.staffCode,
+            username: user.username,
             staffId: user.id,
             staffName: user.name,
             success: false,
@@ -11019,7 +11606,8 @@ data: ${JSON.stringify(data)}
         });
         db.loginAttempts.unshift({
           id: `lga_mfa_${now}`,
-          email: user.email,
+          email: user.username || user.staffCode,
+          username: user.username,
           staffId: user.id,
           staffName: user.name,
           success: true,
@@ -11112,6 +11700,61 @@ data: ${JSON.stringify(data)}
       res.json({ ok: true });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : "Unable to change password." });
+    }
+  });
+  router.post("/auth/reset-password", async (req, res) => {
+    const rawToken = String(req.body?.token || "").trim();
+    const newPassword = String(req.body?.newPassword || "");
+    if (!rawToken || rawToken.length < 20) {
+      res.status(400).json({ error: "A valid password reset token is required." });
+      return;
+    }
+    const policyErr = validatePasswordPolicy(newPassword);
+    if (policyErr) {
+      res.status(400).json({ error: policyErr });
+      return;
+    }
+    try {
+      await withTransaction((db) => {
+        const now = Date.now();
+        const nowIso = new Date(now).toISOString();
+        const tokenRec = (db.passwordResetTokens || []).find(
+          (t) => timingSafeTokenHashEqual(rawToken, t.tokenHash)
+        );
+        if (!tokenRec || tokenRec.usedAt || new Date(tokenRec.expiresAt).getTime() <= now) {
+          throw new Error("This password reset link is invalid or has expired. Please request a new one.");
+        }
+        const staff = db.staff.find((s) => s.id === tokenRec.staffId);
+        if (!staff || !staff.active) {
+          throw new Error("Account is unavailable for password reset.");
+        }
+        staff.passwordHash = hashPassword(newPassword);
+        staff.passwordUpdatedAt = nowIso;
+        staff.mustChangePassword = false;
+        staff.failedLoginCount = 0;
+        staff.lockedUntil = null;
+        tokenRec.usedAt = nowIso;
+        for (const sess of db.sessions) {
+          if (sess.staffId === staff.id && !sess.revoked) {
+            sess.revoked = true;
+            sess.revokedByName = "Password Reset";
+          }
+        }
+        recordSecurityAudit(db, {
+          actorStaffId: staff.id,
+          actorName: staff.name,
+          actorRole: staff.role,
+          branchId: staff.branchId || "br_vi",
+          action: "Staff Password Reset Completed",
+          resourceType: "StaffUser",
+          resourceId: staff.staffCode,
+          summary: `${staff.name} completed password reset via single-use email token; existing sessions revoked.`,
+          ipAddress: req.ip
+        });
+      });
+      res.json({ ok: true, message: "Password updated successfully. You may now sign in." });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Unable to reset password." });
     }
   });
   router.get("/auth/me", requireStaff(), (req, res) => {
@@ -12482,6 +13125,14 @@ data: ${JSON.stringify(data)}
       const order = await withTransaction((db) => {
         assertSupervisorUnit(req.staffUser, ["Restaurant & Bar POS", "Front Desk & Rooms"]);
         const sp = salesPoint === "Sky Lounge Bar" || salesPoint === "Pool Bar" ? salesPoint : "Main Restaurant";
+        if (req.staffUser.role === "Waiter") {
+          const allowedPoints = getWaiterAllowedSalesPoints(req.staffUser);
+          if (!allowedPoints.includes(sp)) {
+            throw new Error(
+              `Your waiter terminal (${getWaiterDepartment(req.staffUser)} Waiter) is restricted to ${allowedPoints.join(" / ")}.`
+            );
+          }
+        }
         const spUnit = sp === "Sky Lounge Bar" ? "Bar" : sp === "Pool Bar" ? "Pool Bar" : "Main Restaurant";
         assertNoBlockingHandover(db, req.staffUser, "POS", [spUnit]);
         const nowIso = (/* @__PURE__ */ new Date()).toISOString();
@@ -12694,6 +13345,14 @@ data: ${JSON.stringify(data)}
         assertSupervisorUnit(req.staffUser, ["Restaurant & Bar POS"]);
         const target = db.posOrders.find((o) => o.id === req.params.id);
         if (!target) throw new Error("Order not found.");
+        if (req.staffUser.role === "Waiter") {
+          const allowedPoints = getWaiterAllowedSalesPoints(req.staffUser);
+          if (!allowedPoints.includes(target.salesPoint)) {
+            throw new Error(
+              `Your waiter terminal (${getWaiterDepartment(req.staffUser)} Waiter) cannot update ${target.salesPoint} orders.`
+            );
+          }
+        }
         if (target.voidStatus === "Voided") {
           throw new Error("Voided orders cannot change fulfilment status.");
         }
@@ -12751,7 +13410,11 @@ data: ${JSON.stringify(data)}
       res.status(400).json({ error: err instanceof Error ? err.message : "Failed to update order status." });
     }
   });
-  router.post("/staff/laundry/orders", requireStaff(["Super Administrator", "Administrator", "Supervisor"]), async (req, res) => {
+  router.post("/staff/laundry/orders", requireStaff(["Super Administrator", "Administrator", "Supervisor", "Receptionist"]), async (req, res) => {
+    if (req.staffUser.role === "Receptionist" && !isLaundryReceptionist(req.staffUser)) {
+      res.status(403).json({ error: "Only Laundry Receptionists, Laundry Supervisors, or Administrators may log Laundry Desk dockets." });
+      return;
+    }
     const {
       items,
       paymentMethod,
@@ -12931,10 +13594,18 @@ data: ${JSON.stringify(data)}
       res.status(400).json({ error: err instanceof Error ? err.message : "Unable to create laundry order." });
     }
   });
-  router.patch("/staff/laundry/orders/:id/status", requireStaff(["Super Administrator", "Administrator", "Supervisor"]), async (req, res) => {
+  router.patch("/staff/laundry/orders/:id/status", requireStaff(["Super Administrator", "Administrator", "Supervisor", "Receptionist"]), async (req, res) => {
+    if (req.staffUser.role === "Receptionist" && !isLaundryReceptionist(req.staffUser)) {
+      res.status(403).json({ error: "Only Laundry Receptionists, Laundry Supervisors, or Administrators may update Laundry Desk dockets." });
+      return;
+    }
     const { status, note } = req.body ?? {};
     if (!["Received", "Washing", "Ironing", "Ready", "Delivered", "Cancelled"].includes(status)) {
       res.status(400).json({ error: "Invalid laundry status." });
+      return;
+    }
+    if (status === "Cancelled" && req.staffUser.role === "Receptionist") {
+      res.status(403).json({ error: "Laundry Receptionists cannot cancel dockets directly. Use Flag Void for Supervisor or Administrator approval." });
       return;
     }
     const cleanNote = sanitizePlainText(note || "", 200);
@@ -14882,8 +15553,18 @@ data: ${JSON.stringify(data)}
         res.status(400).json({ error: "Valid sourceType (POS, Laundry, Front Desk) and sourceId are required." });
         return;
       }
-      if (req.staffUser.role === "Receptionist" && sourceType !== "Front Desk") {
-        res.status(403).json({ error: "Receptionist may only flag Front Desk folio transactions for voiding." });
+      if (req.staffUser.role === "Receptionist") {
+        if (isLaundryReceptionist(req.staffUser) && sourceType !== "Laundry") {
+          res.status(403).json({ error: "Laundry Receptionist may only flag Laundry Desk dockets for voiding." });
+          return;
+        }
+        if (!isLaundryReceptionist(req.staffUser) && sourceType !== "Front Desk") {
+          res.status(403).json({ error: "Front Desk Receptionist may only flag Front Desk folio transactions for voiding." });
+          return;
+        }
+      }
+      if (req.staffUser.role === "Waiter" && sourceType !== "POS") {
+        res.status(403).json({ error: "Waiters may only flag POS orders from their assigned outlet for voiding." });
         return;
       }
       try {
@@ -14904,6 +15585,14 @@ data: ${JSON.stringify(data)}
           if (sourceType === "POS") {
             const ord = db.posOrders.find((o) => o.id === sourceId);
             if (!ord) throw new Error("POS order not found.");
+            if (req.staffUser.role === "Waiter") {
+              const allowedPoints = getWaiterAllowedSalesPoints(req.staffUser);
+              if (!allowedPoints.includes(ord.salesPoint)) {
+                throw new Error(
+                  `Your waiter terminal (${getWaiterDepartment(req.staffUser)} Waiter) cannot flag ${ord.salesPoint} orders for void.`
+                );
+              }
+            }
             if (ord.voidStatus === "Voided") throw new Error(`${ord.orderRef} has already been voided.`);
             ord.voidStatus = "Flagged for Void";
             ord.voidReason = cleanReason;
@@ -15445,6 +16134,7 @@ data: ${JSON.stringify(data)}
     async (req, res) => {
       const {
         name,
+        username,
         email,
         password,
         role,
@@ -15469,8 +16159,18 @@ data: ${JSON.stringify(data)}
         "Waiter",
         "Inventory"
       ];
-      if (!name || !email || !password || !validGroups.includes(role)) {
-        res.status(400).json({ error: "Name, email, password, and a valid User Group are required." });
+      if (!name || !username || !password || !validGroups.includes(role)) {
+        res.status(400).json({ error: "Name, username, password, and a valid User Group are required." });
+        return;
+      }
+      const usernameErr = validateUsername(username);
+      if (usernameErr) {
+        res.status(400).json({ error: usernameErr });
+        return;
+      }
+      const normalizedEmail = email ? String(email).trim().toLowerCase() : "";
+      if (normalizedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+        res.status(400).json({ error: "Please enter a valid optional contact email address or leave it blank." });
         return;
       }
       const pwdErr = validatePasswordPolicy(String(password));
@@ -15490,9 +16190,12 @@ data: ${JSON.stringify(data)}
       }
       try {
         const created = await withTransaction((db) => {
-          const normalizedEmail = String(email).trim().toLowerCase();
-          if (db.staff.some((s) => s.email.toLowerCase() === normalizedEmail)) {
-            throw new Error(`Staff email ${normalizedEmail} is already registered.`);
+          const normalizedUsername = normalizeUsername(username);
+          if (db.staff.some((s) => (s.username || "").toLowerCase() === normalizedUsername)) {
+            throw new Error(`Username "${normalizedUsername}" is already taken.`);
+          }
+          if (normalizedEmail && db.staff.some((s) => s.email && s.email.toLowerCase() === normalizedEmail)) {
+            throw new Error(`Contact email ${normalizedEmail} is already assigned to another staff account.`);
           }
           const prefixMap = {
             "Super Administrator": "SA",
@@ -15510,15 +16213,20 @@ data: ${JSON.stringify(data)}
           const staffCode = `GLM-${prefixMap[role]}-${String(countInGroup).padStart(2, "0")}`;
           const targetBranchId = branchId && db.branches.some((b) => b.id === branchId) ? String(branchId) : req.staffUser.branchId || "br_vi";
           const enableMfa = typeof mfaEnabled === "boolean" ? mfaEnabled : isPrivilegedRole(role);
+          const resolvedDepartment = department || (role === "Cost Control" || role === "Managing Director" ? "Finance" : role === "General Manager" ? "Accommodation" : role === "Waiter" ? "Restaurant" : "Front Desk");
+          const resolvedSalesPoint = salesPoint ? salesPoint : role === "Receptionist" && resolvedDepartment === "Laundry" ? "Laundry Desk" : role === "Receptionist" ? "Front Desk" : role === "Waiter" && resolvedDepartment === "Bar" ? "Sky Lounge Bar" : role === "Waiter" ? "Main Restaurant" : void 0;
+          const resolvedAssignedUnit = resolvedSalesPoint === "Pool Bar" ? "Pool Bar" : resolvedSalesPoint === "Sky Lounge Bar" || resolvedDepartment === "Bar" ? "Bar" : resolvedSalesPoint === "Main Restaurant" || resolvedDepartment === "Restaurant" ? "Main Restaurant" : resolvedSalesPoint === "Laundry Desk" || resolvedDepartment === "Laundry" ? "Laundry Desk" : resolvedDepartment === "Housekeeping" ? "Housekeeping" : resolvedDepartment === "Inventory" ? "Inventory & Store" : resolvedDepartment === "Maintenance" ? "Maintenance & Utilities" : resolvedDepartment === "Finance" ? "Finance & Accounts" : "Front Desk";
           const newRecord = {
             id: `stf_${Date.now()}`,
             staffCode,
+            username: normalizedUsername,
             name: sanitizePlainText(name, 100),
             email: normalizedEmail,
             role,
-            department: department || (role === "Cost Control" || role === "Managing Director" ? "Finance" : role === "General Manager" ? "Accommodation" : "Front Desk"),
+            department: resolvedDepartment,
             ...role === "Supervisor" ? { supervisorUnit } : {},
-            salesPoint: salesPoint ? salesPoint : void 0,
+            assignedUnit: resolvedAssignedUnit,
+            salesPoint: resolvedSalesPoint,
             shiftAssignment: sanitizePlainText(shiftAssignment || SHIFT_WINDOW_LABEL, 80),
             branchId: targetBranchId,
             ...role === "Managing Director" || role === "General Manager" ? {
@@ -15529,9 +16237,21 @@ data: ${JSON.stringify(data)}
             ...enableMfa ? { mfaSecretEncrypted: encryptSensitive(generateMfaSecretHex()) } : {},
             active: true,
             passwordHash: hashPassword(String(password)),
-            passwordUpdatedAt: (/* @__PURE__ */ new Date()).toISOString()
+            passwordUpdatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+            mustChangePassword: true,
+            onboardingEmailStatus: normalizedEmail ? "Queued" : "Skipped"
           };
           db.staff.push(newRecord);
+          const emailJob = normalizedEmail ? enqueueStaffWelcomeEmail(db, {
+            staffId: newRecord.id,
+            staffCode: newRecord.staffCode,
+            username: newRecord.username,
+            name: newRecord.name,
+            email: newRecord.email,
+            role: newRecord.role,
+            branchId: targetBranchId,
+            appOrigin: resolveSafeAppOrigin(`${req.protocol}://${req.get("host")}`)
+          }) : null;
           db.activityLogs.unshift({
             id: `act_${Date.now()}`,
             branchId: targetBranchId,
@@ -15539,7 +16259,7 @@ data: ${JSON.stringify(data)}
             department: "Finance",
             actorName: req.staffUser.name,
             actorRole: req.staffUser.role,
-            details: `Added ${newRecord.name} (${newRecord.staffCode}) to User Group "${newRecord.role}"${newRecord.supervisorUnit ? ` [${newRecord.supervisorUnit}]` : ""}`,
+            details: `Added ${newRecord.name} (${newRecord.staffCode}, username: ${newRecord.username}) to User Group "${newRecord.role}"${newRecord.supervisorUnit ? ` [${newRecord.supervisorUnit}]` : ""}.${emailJob ? " Welcome email queued." : ""}`,
             createdAt: (/* @__PURE__ */ new Date()).toISOString()
           });
           recordSecurityAudit(db, {
@@ -15550,14 +16270,64 @@ data: ${JSON.stringify(data)}
             action: "Staff Account Provisioned",
             resourceType: "StaffUser",
             resourceId: newRecord.staffCode,
-            summary: `Created ${newRecord.name} (${newRecord.email}) with role ${newRecord.role}, branch ${targetBranchId}, MFA=${enableMfa}.`,
+            summary: `Created ${newRecord.name} (username: ${newRecord.username}) with role ${newRecord.role}, branch ${targetBranchId}, MFA=${enableMfa}.${emailJob ? ` Onboarding email job ${emailJob.id} queued.` : ""}`,
             ipAddress: req.ip
           });
-          return sanitizeStaffUser(newRecord);
+          return { user: sanitizeStaffUser(newRecord), emailJobId: emailJob?.id || null };
         });
-        res.status(201).json({ user: created });
+        if (created.emailJobId) {
+          scheduleOutboxDispatch(created.emailJobId);
+        }
+        res.status(201).json({
+          user: created.user,
+          onboardingEmail: created.emailJobId ? { status: "Queued", jobId: created.emailJobId } : { status: "Skipped", jobId: null }
+        });
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : "Unable to create staff account." });
+      }
+    }
+  );
+  router.post(
+    "/staff/users/:id/resend-welcome-email",
+    requireStaff(["Super Administrator", "Administrator"]),
+    async (req, res) => {
+      try {
+        const result = await withTransaction((db) => {
+          const target = db.staff.find((s) => s.id === req.params.id);
+          if (!target) throw new Error("Staff account not found.");
+          if (!target.active) throw new Error("Cannot send onboarding email to an inactive account.");
+          if (!target.email) throw new Error("This staff account does not have a contact email configured.");
+          const requestOrigin = `${req.protocol}://${req.get("host")}`;
+          const emailJob = enqueueStaffWelcomeEmail(db, {
+            staffId: target.id,
+            staffCode: target.staffCode,
+            username: target.username,
+            name: target.name,
+            email: target.email,
+            role: target.role,
+            branchId: target.branchId || "br_vi",
+            appOrigin: resolveSafeAppOrigin(requestOrigin)
+          });
+          target.onboardingEmailStatus = "Queued";
+          recordSecurityAudit(db, {
+            actorStaffId: req.staffUser.id,
+            actorName: req.staffUser.name,
+            actorRole: req.staffUser.role,
+            branchId: target.branchId || "br_vi",
+            action: "Onboarding Email Re-Queued",
+            resourceType: "StaffUser",
+            resourceId: target.staffCode,
+            summary: `Re-queued welcome & password-reset email for ${target.username || target.staffCode} (job ${emailJob.id}).`,
+            ipAddress: req.ip
+          });
+          return { emailJobId: emailJob.id };
+        });
+        scheduleOutboxDispatch(result.emailJobId);
+        res.status(202).json({ status: "Queued", jobId: result.emailJobId });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to queue welcome email."
+        });
       }
     }
   );
@@ -15566,9 +16336,13 @@ data: ${JSON.stringify(data)}
     requireStaff(["Super Administrator", "Administrator"]),
     async (req, res) => {
       const {
+        username,
+        email,
         role,
         department,
         supervisorUnit,
+        salesPoint,
+        assignedUnit,
         shiftAssignment,
         active,
         branchId,
@@ -15600,11 +16374,51 @@ data: ${JSON.stringify(data)}
           if (target.id === req.staffUser.id && active === false) {
             throw new Error("You cannot deactivate your own active session account.");
           }
+          if (username !== void 0) {
+            const usernameErr = validateUsername(username);
+            if (usernameErr) throw new Error(usernameErr);
+            const normalizedUsername = normalizeUsername(username);
+            if (db.staff.some(
+              (s) => s.id !== target.id && (s.username || "").toLowerCase() === normalizedUsername
+            )) {
+              throw new Error(`Username "${normalizedUsername}" is already taken.`);
+            }
+            target.username = normalizedUsername;
+          }
+          if (email !== void 0) {
+            const normalizedEmail = String(email ?? "").trim().toLowerCase();
+            if (normalizedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+              throw new Error("Please enter a valid contact email address or leave it blank.");
+            }
+            if (normalizedEmail && db.staff.some(
+              (s) => s.id !== target.id && s.email && s.email.toLowerCase() === normalizedEmail
+            )) {
+              throw new Error(`Contact email ${normalizedEmail} is already assigned to another staff account.`);
+            }
+            target.email = normalizedEmail;
+          }
           if (role !== void 0) {
             if (!validGroups.includes(role)) throw new Error("Invalid User Group.");
             target.role = role;
           }
           if (department !== void 0) target.department = department;
+          if (salesPoint !== void 0) target.salesPoint = salesPoint ? salesPoint : void 0;
+          if (assignedUnit !== void 0 && VALID_OPERATIONAL_UNITS.includes(assignedUnit)) {
+            applyStaffUnitAssignment(target, assignedUnit, shiftAssignment);
+          } else if (department !== void 0 && (target.role === "Waiter" || target.role === "Receptionist")) {
+            if (target.role === "Receptionist" && target.department === "Laundry") {
+              applyStaffUnitAssignment(target, "Laundry Desk");
+            } else if (target.role === "Receptionist") {
+              applyStaffUnitAssignment(target, "Front Desk");
+            } else if (target.role === "Waiter" && target.department === "Bar") {
+              applyStaffUnitAssignment(
+                target,
+                target.salesPoint === "Pool Bar" ? "Pool Bar" : "Bar"
+              );
+            } else if (target.role === "Waiter") {
+              applyStaffUnitAssignment(target, "Main Restaurant");
+            }
+          }
           if (supervisorUnit !== void 0) {
             if (supervisorUnit && !VALID_SUPERVISOR_UNITS.includes(supervisorUnit)) {
               throw new Error("Invalid Supervisor Unit.");
@@ -15641,7 +16455,7 @@ data: ${JSON.stringify(data)}
             department: "Finance",
             actorName: req.staffUser.name,
             actorRole: req.staffUser.role,
-            details: `Updated ${target.name} (${target.staffCode}): Group=${target.role}${target.supervisorUnit ? ` [${target.supervisorUnit}]` : ""}, Branch=${target.branchId}, Active=${target.active}`,
+            details: `Updated ${target.name} (${target.staffCode}, username: ${target.username}): Group=${target.role}${target.supervisorUnit ? ` [${target.supervisorUnit}]` : ""}, Branch=${target.branchId}, Active=${target.active}`,
             createdAt: (/* @__PURE__ */ new Date()).toISOString()
           });
           recordSecurityAudit(db, {
@@ -15665,7 +16479,7 @@ data: ${JSON.stringify(data)}
   );
   router.post(
     "/staff/shift-handovers",
-    requireStaff(["Super Administrator", "Administrator", "Supervisor", "Waiter", "Inventory"]),
+    requireStaff(["Super Administrator", "Administrator", "Supervisor", "Waiter", "Receptionist", "Inventory"]),
     async (req, res) => {
       const {
         moduleScope,
@@ -15702,8 +16516,18 @@ data: ${JSON.stringify(data)}
               );
             }
           }
-          if (viewer.role === "Waiter" && (resolvedScope !== "POS" || unit === "Laundry Desk")) {
-            throw new Error("Waitstaff may only submit Restaurant or Bar POS shift handovers.");
+          if (viewer.role === "Receptionist") {
+            if (!isLaundryReceptionist(viewer) || resolvedScope !== "POS" || unit !== "Laundry Desk") {
+              throw new Error("Only Laundry Receptionists may submit Laundry Desk shift handovers.");
+            }
+          }
+          if (viewer.role === "Waiter") {
+            const allowedWaiterUnits = getWaiterAllowedUnits(viewer);
+            if (resolvedScope !== "POS" || !allowedWaiterUnits.includes(unit)) {
+              throw new Error(
+                `Your waiter account may only submit shift handovers for ${allowedWaiterUnits.join(" / ")}.`
+              );
+            }
           }
           if (viewer.role === "Inventory" && resolvedScope !== "Inventory") {
             throw new Error("Inventory staff may only submit Inventory & Store shift handovers.");
@@ -15779,7 +16603,7 @@ data: ${JSON.stringify(data)}
   );
   router.post(
     "/staff/shift-handovers/:id/acknowledge",
-    requireStaff(["Super Administrator", "Administrator", "Supervisor", "Waiter", "Inventory"]),
+    requireStaff(["Super Administrator", "Administrator", "Supervisor", "Waiter", "Receptionist", "Inventory"]),
     async (req, res) => {
       const { acknowledgmentNote, discrepancyFlagged } = req.body ?? {};
       const flagged = Boolean(discrepancyFlagged);
@@ -15799,6 +16623,12 @@ data: ${JSON.stringify(data)}
             throw new Error(`Shift handover ${target.handoverRef} has already been acknowledged.`);
           }
           const viewer = req.staffUser;
+          if (viewer.role === "Receptionist" && (!isLaundryReceptionist(viewer) || target.unit !== "Laundry Desk")) {
+            throw new Error("Only Laundry Receptionists may acknowledge Laundry Desk handovers.");
+          }
+          if (viewer.role === "Waiter" && !getWaiterAllowedUnits(viewer).includes(target.unit)) {
+            throw new Error(`You are not authorized to acknowledge ${target.unit} shift handovers.`);
+          }
           if (target.outgoingStaffId === viewer.id) {
             throw new Error("Outgoing staff cannot acknowledge their own submitted shift handover.");
           }
@@ -15888,6 +16718,7 @@ async function startServer() {
     });
   }, 6e4);
   checkoutInterval.unref?.();
+  startEmailOutboxWorker();
   const app = express2();
   app.set("trust proxy", true);
   app.disable("x-powered-by");

@@ -124,11 +124,56 @@ export function formatLagosDateTime(iso: string | null): string {
   }).format(dt);
 }
 
-export function formatRoleLabel(role: StaffRole, supervisorUnit?: SupervisorUnit): string {
+export function formatRoleLabel(
+  role: StaffRole,
+  supervisorUnit?: SupervisorUnit,
+  department?: string,
+  salesPoint?: string,
+  assignedUnit?: string
+): string {
   if (role === 'Supervisor' && supervisorUnit) {
     return `Supervisor (${supervisorUnit})`;
   }
+  if (
+    role === 'Receptionist' &&
+    (department === 'Laundry' || assignedUnit === 'Laundry Desk' || salesPoint === 'Laundry Desk')
+  ) {
+    return 'Laundry Receptionist';
+  }
+  if (role === 'Receptionist') {
+    return 'Front Desk Receptionist';
+  }
+  if (role === 'Waiter') {
+    if (
+      department === 'Bar' ||
+      assignedUnit === 'Bar' ||
+      assignedUnit === 'Pool Bar' ||
+      salesPoint === 'Sky Lounge Bar' ||
+      salesPoint === 'Pool Bar'
+    ) {
+      return 'Bar Waiter';
+    }
+    if (department === 'Restaurant' || assignedUnit === 'Main Restaurant' || salesPoint === 'Main Restaurant') {
+      return 'Restaurant Waiter';
+    }
+  }
   return role;
+}
+
+export function formatStaffRoleLabel(staff: {
+  role: StaffRole;
+  supervisorUnit?: SupervisorUnit;
+  department?: string;
+  salesPoint?: string;
+  assignedUnit?: string;
+}): string {
+  return formatRoleLabel(
+    staff.role,
+    staff.supervisorUnit,
+    staff.department,
+    staff.salesPoint,
+    staff.assignedUnit
+  );
 }
 
 export function getUserGroupDescription(role: StaffRole): string {

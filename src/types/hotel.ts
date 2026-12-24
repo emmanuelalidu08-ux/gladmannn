@@ -99,6 +99,7 @@ export type NetworkRestrictionMode = 'Unrestricted' | 'Static IP' | 'LAN' | 'Sta
 export interface StaffUser {
   id: string;
   staffCode: string;
+  username?: string;
   name: string;
   email: string;
   role: StaffRole;
@@ -118,7 +119,44 @@ export interface StaffUser {
   failedLoginCount?: number;
   lastLoginAt?: string | null;
   passwordUpdatedAt?: string | null;
+  mustChangePassword?: boolean;
+  onboardingEmailStatus?: 'Queued' | 'Sent' | 'Failed' | 'Skipped';
   active: boolean;
+}
+
+export interface PasswordResetTokenRecord {
+  id: string;
+  staffId: string;
+  email: string;
+  tokenHash: string;
+  expiresAt: string;
+  usedAt: string | null;
+  createdAt: string;
+}
+
+export interface EmailOutboxJob {
+  id: string;
+  jobType: 'staff_welcome_reset';
+  recipientEmail: string;
+  recipientName: string;
+  username?: string;
+  staffId: string;
+  staffCode: string;
+  role: StaffRole;
+  branchName: string;
+  loginUrl: string;
+  resetUrlBase: string;
+  resetTokenId: string;
+  /** Temporarily AES-256-GCM encrypted until sent, then immediately cleared. */
+  encryptedResetToken?: string;
+  status: 'Pending' | 'Sent' | 'Failed';
+  attempts: number;
+  maxAttempts: number;
+  nextAttemptAt: string;
+  lastError: string | null;
+  providerMessageId: string | null;
+  createdAt: string;
+  sentAt: string | null;
 }
 
 export interface StaffSession {
@@ -140,6 +178,7 @@ export interface StaffSession {
 export interface LoginAttemptRecord {
   id: string;
   email: string;
+  username?: string;
   staffId: string | null;
   staffName: string | null;
   success: boolean;

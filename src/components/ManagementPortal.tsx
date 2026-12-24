@@ -30,8 +30,13 @@ import {
   X,
 } from 'lucide-react';
 import { api, subscribeToHotelEvents } from '../lib/api';
-import { formatLagosDateTime, formatRoleLabel } from '../lib/format';
+import { formatLagosDateTime, formatStaffRoleLabel } from '../lib/format';
 import { getBlockingHandoverForUser, getPendingHandoversForUser } from '../lib/shiftHandover';
+import {
+  isBarWaiter,
+  isLaundryReceptionist,
+  isRestaurantWaiter,
+} from '../lib/supervisorScope';
 import type { ManagementStateSnapshot, StaffRole, StaffUser, SupervisorUnit } from '../types/hotel';
 import { DashboardView } from './management/DashboardView';
 import { PerformanceDashboardView } from './management/PerformanceDashboardView';
@@ -58,6 +63,7 @@ import {
 } from './management/OperationsViews';
 import { MaintenanceView } from './management/MaintenanceView';
 import { DepartmentAttachmentsView } from './management/DepartmentAttachmentsView';
+import { LaundryReceptionDashboardView } from './management/LaundryReceptionDashboardView';
 
 interface ManagementPortalProps {
   user: StaffUser;
@@ -158,10 +164,17 @@ const NAV_ITEMS: NavItem[] = [
     supervisorUnits: ['Restaurant & Bar POS'],
   },
   {
-    id: 'laundry',
-    label: 'Laundry Desk',
+    id: 'laundry_dashboard',
+    label: 'Laundry Reception',
     icon: Shirt,
-    roles: ['Super Administrator', 'Administrator', 'Supervisor'],
+    roles: ['Super Administrator', 'Administrator', 'Supervisor', 'Receptionist'],
+    supervisorUnits: ['Laundry Desk'],
+  },
+  {
+    id: 'laundry',
+    label: 'Laundry Desk POS',
+    icon: Shirt,
+    roles: ['Super Administrator', 'Administrator', 'Supervisor', 'Receptionist'],
     supervisorUnits: ['Laundry Desk'],
   },
   {
@@ -248,6 +261,7 @@ const NAV_ITEMS: NavItem[] = [
       'Supervisor',
       'Auditor',
       'Waiter',
+      'Receptionist',
       'Inventory',
     ],
     supervisorUnits: [
@@ -308,22 +322,19 @@ const NAV_ITEMS: NavItem[] = [
 ];
 
 function defaultTabForRole(
-  role: StaffRole,
-  supervisorUnit?: SupervisorUnit,
-  department?: string,
-  salesPoint?: string
+  user: Pick<StaffUser, 'role' | 'supervisorUnit' | 'department' | 'salesPoint' | 'assignedUnit'>
 ): string {
+  const { role, supervisorUnit } = user;
   if (role === 'Managing Director') return 'md_dashboard';
   if (role === 'General Manager') return 'gm_dashboard';
   if (role === 'Auditor') return 'audit';
   if (role === 'Cost Control') return 'cost_control';
   if (role === 'Waiter') {
-    if (department === 'Bar' || salesPoint === 'Sky Lounge Bar' || salesPoint === 'Pool Bar') {
-      return 'bar_pos';
-    }
-    return 'pos';
+    return isBarWaiter(user) ? 'bar_pos' : 'pos';
   }
-  if (role === 'Receptionist') return 'front_desk';
+  if (role === 'Receptionist') {
+    return isLaundryReceptionist(user) ? 'laundry_dashboard' : 'front_desk';
+  }
   if (role === 'Inventory') return 'inventory';
   if (role === 'Supervisor') {
     switch (supervisorUnit) {
@@ -332,7 +343,7 @@ function defaultTabForRole(
       case 'Restaurant & Bar POS':
         return 'pos';
       case 'Laundry Desk':
-        return 'laundry';
+        return 'laundry_dashboard';
       case 'Housekeeping':
         return 'housekeeping';
       case 'Inventory & Store':
@@ -352,17 +363,34 @@ export const ManagementPortal: React.FC<ManagementPortalProps> = ({
   onLogout,
   onViewPublicSite,
 }) => {
+  const laundryRec = isLaundryReceptionist(user);
   const allowedTabs = NAV_ITEMS.filter((item) => {
     if (!item.roles.includes(user.role)) return false;
+    if (user.role === 'Receptionist') {
+      if (
+        laundryRec &&
+        ['front_desk', 'corporate', 'city_ledger', 'events', 'finance'].includes(item.id)
+      ) {
+        return false;
+      }
+      if (
+        !laundryRec &&
+        ['laundry_dashboard', 'laundry', 'shift_handovers'].includes(item.id)
+      ) {
+        return false;
+      }
+    }
+    if (user.role === 'Waiter') {
+      if (item.id === 'pos' && !isRestaurantWaiter(user)) return false;
+      if (item.id === 'bar_pos' && !isBarWaiter(user)) return false;
+    }
     if (user.role === 'Supervisor' && item.supervisorUnits) {
       if (!user.supervisorUnit) return item.id === 'finance' || item.id === 'inventory';
       return item.supervisorUnits.includes(user.supervisorUnit);
     }
     return true;
   });
-  const [activeTab, setActiveTab] = useState<string>(() =>
-    defaultTabForRole(user.role, user.supervisorUnit, user.department, user.salesPoint)
-  );
+  const [activeTab, setActiveTab] = useState<string>(() => defaultTabForRole(user));
   const [state, setState] = useState<ManagementStateSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -426,8 +454,10 @@ export const ManagementPortal: React.FC<ManagementPortalProps> = ({
       return false;
     }).length || 0;
 
-  const posBlockingHandover = getBlockingHandoverForUser(state?.shiftHandovers, user, 'POS', [
+  const restaurantBlockingHandover = getBlockingHandoverForUser(state?.shiftHandovers, user, 'POS', [
     'Main Restaurant',
+  ]);
+  const barBlockingHandover = getBlockingHandoverForUser(state?.shiftHandovers, user, 'POS', [
     'Bar',
     'Pool Bar',
   ]);
@@ -502,8 +532,9 @@ export const ManagementPortal: React.FC<ManagementPortalProps> = ({
                     ({pendingHandoverCount})
                   </span>
                 )}
-                {(((item.id === 'pos' || item.id === 'bar_pos') && posBlockingHandover) ||
-                  (item.id === 'laundry' && laundryBlockingHandover) ||
+                {((item.id === 'pos' && restaurantBlockingHandover) ||
+                  (item.id === 'bar_pos' && barBlockingHandover) ||
+                  ((item.id === 'laundry' || item.id === 'laundry_dashboard') && laundryBlockingHandover) ||
                   (item.id === 'inventory' && invBlockingHandover)) && (
                   <span className="font-mono text-[10px] font-bold shrink-0">
                     (Ack)
@@ -518,7 +549,7 @@ export const ManagementPortal: React.FC<ManagementPortalProps> = ({
           <div>
             <p className="font-semibold text-white truncate">{user.name}</p>
             <p className="text-[11px] text-[#D6B265]">
-              {formatRoleLabel(user.role, user.supervisorUnit)}
+              {formatStaffRoleLabel(user)}
             </p>
             <p className="text-[10px] text-slate-400 mt-0.5">{user.department} · {user.shiftAssignment}</p>
           </div>
@@ -564,7 +595,7 @@ export const ManagementPortal: React.FC<ManagementPortalProps> = ({
           <div className="flex items-center gap-3 shrink-0 text-xs relative">
             <span className="hidden md:inline font-mono text-slate-500">
               {activeBranch ? `${activeBranch.code} · ` : ''}
-              {formatRoleLabel(user.role, user.supervisorUnit)} · WAT (Africa/Lagos) · NGN
+              {formatStaffRoleLabel(user)} · WAT (Africa/Lagos) · NGN
             </span>
             {/* Staff Notifications Popover */}
             <div className="relative">
@@ -693,7 +724,7 @@ export const ManagementPortal: React.FC<ManagementPortalProps> = ({
               <div className="pt-4 border-t border-white/10 space-y-2 text-xs">
                 <p className="font-semibold">{user.name}</p>
                 <p className="text-[11px] text-[#D6B265]">
-                  {formatRoleLabel(user.role, user.supervisorUnit)}
+                  {formatStaffRoleLabel(user)}
                 </p>
                 <button type="button" onClick={onLogout} className="text-rose-300 py-1 cursor-pointer">
                   Sign Out
@@ -749,9 +780,9 @@ export const ManagementPortal: React.FC<ManagementPortalProps> = ({
                 <EventsManagementView state={state} user={user} onRefresh={fetchState} />
               )}
               {activeItem?.id === 'pos' &&
-                (posBlockingHandover ? (
+                (restaurantBlockingHandover ? (
                   <ShiftHandoverGate
-                    handover={posBlockingHandover}
+                    handover={restaurantBlockingHandover}
                     user={user}
                     moduleLabel="Restaurant POS"
                     onRefresh={fetchState}
@@ -760,15 +791,26 @@ export const ManagementPortal: React.FC<ManagementPortalProps> = ({
                   <PosView state={state} user={user} onRefresh={fetchState} unitFilter="Restaurant" />
                 ))}
               {activeItem?.id === 'bar_pos' &&
-                (posBlockingHandover ? (
+                (barBlockingHandover ? (
                   <ShiftHandoverGate
-                    handover={posBlockingHandover}
+                    handover={barBlockingHandover}
                     user={user}
                     moduleLabel="Bar & Lounge POS"
                     onRefresh={fetchState}
                   />
                 ) : (
                   <PosView state={state} user={user} onRefresh={fetchState} unitFilter="Bar" />
+                ))}
+              {activeItem?.id === 'laundry_dashboard' &&
+                (laundryBlockingHandover ? (
+                  <ShiftHandoverGate
+                    handover={laundryBlockingHandover}
+                    user={user}
+                    moduleLabel="Laundry Reception"
+                    onRefresh={fetchState}
+                  />
+                ) : (
+                  <LaundryReceptionDashboardView state={state} user={user} onRefresh={fetchState} />
                 ))}
               {activeItem?.id === 'laundry' &&
                 (laundryBlockingHandover ? (

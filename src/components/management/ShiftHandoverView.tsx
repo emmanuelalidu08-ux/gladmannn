@@ -17,7 +17,11 @@ import {
   HANDOVER_INVENTORY_UNITS,
   HANDOVER_POS_UNITS,
 } from '../../lib/shiftHandover';
-import { getSupervisorScope } from '../../lib/supervisorScope';
+import {
+  getSupervisorScope,
+  getWaiterAllowedUnits,
+  isLaundryReceptionist,
+} from '../../lib/supervisorScope';
 import type {
   HandoverModuleScope,
   ManagementStateSnapshot,
@@ -45,13 +49,14 @@ function getAllowedUnitsForUser(
     return filtered.length > 0 ? filtered : base;
   }
   if (user.role === 'Waiter') {
-    return base.filter((u) => ['Main Restaurant', 'Bar', 'Pool Bar'].includes(u));
+    const allowed = getWaiterAllowedUnits(user);
+    return base.filter((u) => allowed.includes(u));
   }
   if (user.role === 'Inventory') {
     return base.filter((u) => u === 'Inventory & Store');
   }
   if (user.role === 'Receptionist') {
-    return [];
+    return isLaundryReceptionist(user) ? base.filter((u) => u === 'Laundry Desk') : [];
   }
   return base;
 }
@@ -610,6 +615,7 @@ export const ShiftHandoverView: React.FC<ShiftHandoverViewProps> = ({
     user.role === 'Super Administrator' ||
     user.role === 'Administrator' ||
     user.role === 'Waiter' ||
+    isLaundryReceptionist(user) ||
     (isSupervisor &&
       Boolean(
         supScope?.operationalUnits.some((u) => HANDOVER_POS_UNITS.includes(u))

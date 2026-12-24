@@ -5,6 +5,7 @@ import dotenv from 'dotenv';
 import express from 'express';
 import { createApiRouter } from './server/routes.ts';
 import { getDbSnapshot, runAutomatedCheckoutSweep } from './server/db.ts';
+import { startEmailOutboxWorker } from './server/emailNotifications.ts';
 
 dotenv.config();
 
@@ -41,6 +42,7 @@ async function startServer() {
     });
   }, 60_000);
   checkoutInterval.unref?.();
+  startEmailOutboxWorker();
 
   const app = express();
   app.set('trust proxy', true);

@@ -781,7 +781,7 @@ export const SecurityConsoleView: React.FC<SecurityConsoleViewProps> = ({
                 <div key={att.id} className="p-3.5 text-xs flex items-start justify-between gap-2">
                   <div>
                     <p className="font-semibold text-[#0B192C]">
-                      {att.staffName || att.email}{' '}
+                      {att.staffName || att.username || att.email}{' '}
                       <span className="font-mono text-[11px] text-slate-400">({att.mfaStage})</span>
                     </p>
                     <p className="text-slate-600">{att.reason}</p>

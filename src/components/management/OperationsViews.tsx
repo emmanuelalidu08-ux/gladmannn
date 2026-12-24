@@ -26,6 +26,7 @@ import {
   formatLagosDateTime,
   formatNgn,
   formatRoleLabel,
+  formatStaffRoleLabel,
   getLagosShiftDateFromIso,
   getLagosToday,
   getRoomStatusTone,
@@ -5322,8 +5323,11 @@ export const UsersView: React.FC<SharedModuleProps> = ({ state, user, onRefresh 
   const defaultBranchId = user.branchId || branches[0]?.id || 'br_vi';
   const [groupFilter, setGroupFilter] = useState<string>('All');
   const [expandedUserId, setExpandedUserId] = useState<string | null>(null);
+  const [editingUsername, setEditingUsername] = useState<Record<string, string>>({});
+  const [editingEmail, setEditingEmail] = useState<Record<string, string>>({});
   const [form, setForm] = useState({
     name: '',
+    username: '',
     email: '',
     password: '',
     role: 'Waiter' as StaffRole,
@@ -5346,14 +5350,41 @@ export const UsersView: React.FC<SharedModuleProps> = ({ state, user, onRefresh 
     setBusy(true);
     setMsg(null);
     try {
+      const normalizedSalesPoint =
+        form.role === 'Receptionist'
+          ? form.department === 'Laundry'
+            ? 'Laundry Desk'
+            : 'Front Desk'
+          : form.role === 'Waiter'
+            ? form.salesPoint === 'Sky Lounge Bar' || form.salesPoint === 'Pool Bar'
+              ? form.salesPoint
+              : form.department === 'Bar'
+                ? 'Sky Lounge Bar'
+                : 'Main Restaurant'
+            : form.salesPoint;
+      const normalizedDepartment =
+        form.role === 'Receptionist'
+          ? form.department === 'Laundry'
+            ? 'Laundry'
+            : 'Front Desk'
+          : form.role === 'Waiter'
+            ? normalizedSalesPoint === 'Main Restaurant'
+              ? 'Restaurant'
+              : 'Bar'
+            : form.department;
       const payload = {
         ...form,
+        department: normalizedDepartment,
+        salesPoint: normalizedSalesPoint,
+        username: form.username.trim().toLowerCase(),
+        email: form.email.trim(),
         supervisorUnit: form.role === 'Supervisor' ? form.supervisorUnit : undefined,
       };
       const res = await api.createStaffUser(payload);
       await onRefresh();
       setForm({
         name: '',
+        username: '',
         email: '',
         password: '',
         role: 'Waiter',
@@ -5366,10 +5397,9 @@ export const UsersView: React.FC<SharedModuleProps> = ({ state, user, onRefresh 
       });
       setMsg({
         type: 'ok',
-        text: `Provisioned ${res.user.name} (${res.user.staffCode}) under "${formatRoleLabel(
-          res.user.role,
-          res.user.supervisorUnit
-        )}".`,
+        text: `Provisioned ${res.user.name} (${res.user.staffCode}) — Sign-In Username: ${
+          res.user.username || payload.username
+        } under "${formatStaffRoleLabel(res.user)}".`,
       });
     } catch (err) {
       setMsg({ type: 'err', text: err instanceof Error ? err.message : 'Unable to create user.' });
@@ -5468,6 +5498,7 @@ export const UsersView: React.FC<SharedModuleProps> = ({ state, user, onRefresh 
                     columns: [
                       { header: 'Code' },
                       { header: 'Name' },
+                      { header: 'Username' },
                       { header: 'User Group & Unit' },
                       { header: 'Department' },
                       { header: 'Shift' },
@@ -5476,7 +5507,8 @@ export const UsersView: React.FC<SharedModuleProps> = ({ state, user, onRefresh 
                     rows: visibleStaff.map((s) => [
                       s.staffCode,
                       s.name,
-                      formatRoleLabel(s.role, s.supervisorUnit),
+                      s.username || '—',
+                      formatStaffRoleLabel(s),
                       s.department,
                       s.shiftAssignment,
                       s.active ? 'Active' : 'Suspended',
@@ -5497,10 +5529,12 @@ export const UsersView: React.FC<SharedModuleProps> = ({ state, user, onRefresh 
                     [
                       { header: 'Staff Code', value: (s) => s.staffCode },
                       { header: 'Name', value: (s) => s.name },
-                      { header: 'Email', value: (s) => s.email },
-                      { header: 'User Group', value: (s) => s.role },
+                      { header: 'Username', value: (s) => s.username || '' },
+                      { header: 'Contact Email (Optional)', value: (s) => s.email || '' },
+                      { header: 'User Group', value: (s) => formatStaffRoleLabel(s) },
                       { header: 'Supervisor Unit', value: (s) => s.supervisorUnit || 'N/A' },
                       { header: 'Department', value: (s) => s.department },
+                      { header: 'Sales Point / Desk', value: (s) => s.salesPoint || s.assignedUnit || '' },
                       { header: 'Shift', value: (s) => s.shiftAssignment },
                       { header: 'Active', value: (s) => (s.active ? 'Active' : 'Suspended') },
                     ],
@@ -5521,7 +5555,7 @@ export const UsersView: React.FC<SharedModuleProps> = ({ state, user, onRefresh 
                 <tr className="border-b border-slate-200 text-left text-slate-500">
                   <th className="py-2 pr-2 w-7" aria-label="Expand staff details" />
                   <th className="py-2 pr-3">Code</th>
-                  <th className="py-2 pr-3">Staff Member</th>
+                  <th className="py-2 pr-3">Staff Member / Username</th>
                   <th className="py-2 pr-3">User Group &amp; Unit</th>
                   <th className="py-2 pr-3">Branch &amp; Dept</th>
                   <th className="py-2 pr-3">Status / MFA</th>
@@ -5555,7 +5589,12 @@ export const UsersView: React.FC<SharedModuleProps> = ({ state, user, onRefresh 
                         <td className="py-2 pr-3 font-mono text-slate-500">{member.staffCode}</td>
                         <td className="py-2 pr-3">
                           <p className="font-semibold text-[#0B192C]">{member.name}</p>
-                          <p className="text-[11px] font-mono text-slate-500">{member.email}</p>
+                          <p className="text-[11px] font-mono font-semibold text-[#A8802B]">
+                            {member.username || '—'}
+                          </p>
+                          {member.email && (
+                            <p className="text-[10px] font-mono text-slate-400">{member.email}</p>
+                          )}
                         </td>
                         <td className="py-2 pr-3 space-y-1">
                           <select
@@ -5601,6 +5640,65 @@ export const UsersView: React.FC<SharedModuleProps> = ({ state, user, onRefresh 
                               ))}
                             </select>
                           )}
+                          {member.role === 'Receptionist' && (
+                            <select
+                              disabled={busy}
+                              value={
+                                member.department === 'Laundry' ||
+                                member.assignedUnit === 'Laundry Desk' ||
+                                member.salesPoint === 'Laundry Desk'
+                                  ? 'Laundry Desk'
+                                  : 'Front Desk'
+                              }
+                              onChange={(e) => {
+                                const desk = e.target.value;
+                                handleUpdateUser(member, {
+                                  department: desk === 'Laundry Desk' ? 'Laundry' : 'Front Desk',
+                                  salesPoint: desk,
+                                  assignedUnit: desk === 'Laundry Desk' ? 'Laundry Desk' : 'Front Desk',
+                                });
+                              }}
+                              className="h-7 px-2 border border-slate-300 rounded text-[11px] bg-slate-50 text-[#0B192C] font-medium w-full"
+                            >
+                              <option value="Front Desk">Desk: Front Desk</option>
+                              <option value="Laundry Desk">Desk: Laundry Desk</option>
+                            </select>
+                          )}
+                          {member.role === 'Waiter' && (
+                            <select
+                              disabled={busy}
+                              value={
+                                member.salesPoint === 'Pool Bar' || member.assignedUnit === 'Pool Bar'
+                                  ? 'Pool Bar'
+                                  : member.department === 'Bar' ||
+                                      member.salesPoint === 'Sky Lounge Bar' ||
+                                      member.assignedUnit === 'Bar'
+                                    ? 'Sky Lounge Bar'
+                                    : 'Main Restaurant'
+                              }
+                              onChange={(e) => {
+                                const outlet = e.target.value;
+                                handleUpdateUser(member, {
+                                  department: outlet === 'Main Restaurant' ? 'Restaurant' : 'Bar',
+                                  salesPoint: outlet,
+                                  assignedUnit:
+                                    outlet === 'Pool Bar'
+                                      ? 'Pool Bar'
+                                      : outlet === 'Sky Lounge Bar'
+                                        ? 'Bar'
+                                        : 'Main Restaurant',
+                                });
+                              }}
+                              className="h-7 px-2 border border-slate-300 rounded text-[11px] bg-slate-50 text-[#0B192C] font-medium w-full"
+                            >
+                              <option value="Main Restaurant">Outlet: Main Restaurant</option>
+                              <option value="Sky Lounge Bar">Outlet: Sky Lounge Bar</option>
+                              <option value="Pool Bar">Outlet: Pool Bar</option>
+                            </select>
+                          )}
+                          <p className="text-[10px] font-semibold text-slate-500">
+                            {formatStaffRoleLabel(member)}
+                          </p>
                         </td>
                         <td className="py-2 pr-3 text-slate-600">
                           <p className="font-medium text-[#0B192C]">
@@ -5673,6 +5771,43 @@ export const UsersView: React.FC<SharedModuleProps> = ({ state, user, onRefresh 
                               </div>
                               {!lockedElevated && (
                                 <div className="flex flex-wrap items-center gap-2">
+                                  <input
+                                    type="text"
+                                    value={editingUsername[member.id] ?? member.username ?? ''}
+                                    onChange={(e) =>
+                                      setEditingUsername((prev) => ({
+                                        ...prev,
+                                        [member.id]: e.target.value,
+                                      }))
+                                    }
+                                    placeholder="Username"
+                                    className="h-7 px-2 border border-slate-300 rounded bg-white text-[11px] font-mono w-32"
+                                  />
+                                  <input
+                                    type="email"
+                                    value={editingEmail[member.id] ?? member.email ?? ''}
+                                    onChange={(e) =>
+                                      setEditingEmail((prev) => ({
+                                        ...prev,
+                                        [member.id]: e.target.value,
+                                      }))
+                                    }
+                                    placeholder="Contact email (optional)"
+                                    className="h-7 px-2 border border-slate-300 rounded bg-white text-[11px] font-mono w-44"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      handleUpdateUser(member, {
+                                        username: (editingUsername[member.id] ?? member.username ?? '').trim().toLowerCase(),
+                                        email: (editingEmail[member.id] ?? member.email ?? '').trim(),
+                                      })
+                                    }
+                                    className="h-7 px-2.5 border border-[#0B192C] rounded bg-[#0B192C] text-white font-semibold hover:bg-[#132844] cursor-pointer"
+                                  >
+                                    Save Credentials
+                                  </button>
                                   {branches.length > 0 && (
                                     <select
                                       disabled={busy}
@@ -5732,13 +5867,28 @@ export const UsersView: React.FC<SharedModuleProps> = ({ state, user, onRefresh 
               />
             </div>
             <div>
-              <label className="block text-slate-600 mb-1">Staff Email</label>
+              <label className="block text-slate-600 mb-1">Sign-In Username (Required)</label>
+              <input
+                type="text"
+                required
+                autoCapitalize="none"
+                spellCheck={false}
+                value={form.username}
+                onChange={(e) => setForm({ ...form, username: e.target.value.replace(/\s+/g, '') })}
+                placeholder="e.g. zainab.musa"
+                className="w-full h-9 px-3 border border-slate-300 rounded font-mono"
+              />
+              <p className="text-[10px] text-slate-500 mt-1">
+                2–40 chars: letters, numbers, dots, underscores, or hyphens (no email / @).
+              </p>
+            </div>
+            <div>
+              <label className="block text-slate-600 mb-1">Contact Email (Optional — notifications only)</label>
               <input
                 type="email"
-                required
                 value={form.email}
                 onChange={(e) => setForm({ ...form, email: e.target.value })}
-                placeholder="zainab@gladmannhotel.ng"
+                placeholder="zainab@gladmannhotel.ng (optional)"
                 className="w-full h-9 px-3 border border-slate-300 rounded"
               />
             </div>
@@ -5770,7 +5920,35 @@ export const UsersView: React.FC<SharedModuleProps> = ({ state, user, onRefresh 
                       'Supervisor',
                       'Cost Control',
                     ].includes(nextRole);
-                    setForm({ ...form, role: nextRole, mfaEnabled: autoMfa });
+                    const nextDept =
+                      nextRole === 'Receptionist'
+                        ? form.department === 'Laundry'
+                          ? 'Laundry'
+                          : 'Front Desk'
+                        : nextRole === 'Waiter'
+                          ? form.department === 'Bar'
+                            ? 'Bar'
+                            : 'Restaurant'
+                          : nextRole === 'Inventory'
+                            ? 'Inventory'
+                            : form.department;
+                    const nextSalesPoint =
+                      nextRole === 'Receptionist'
+                        ? nextDept === 'Laundry'
+                          ? 'Laundry Desk'
+                          : 'Front Desk'
+                        : nextRole === 'Waiter'
+                          ? nextDept === 'Bar'
+                            ? 'Sky Lounge Bar'
+                            : 'Main Restaurant'
+                          : form.salesPoint;
+                    setForm({
+                      ...form,
+                      role: nextRole,
+                      department: nextDept,
+                      salesPoint: nextSalesPoint,
+                      mfaEnabled: autoMfa,
+                    });
                   }}
                   className="w-full h-9 px-2 border border-slate-300 rounded bg-white"
                 >
@@ -5792,7 +5970,20 @@ export const UsersView: React.FC<SharedModuleProps> = ({ state, user, onRefresh 
                 <label className="block text-slate-600 mb-1">Department</label>
                 <select
                   value={form.department}
-                  onChange={(e) => setForm({ ...form, department: e.target.value })}
+                  onChange={(e) => {
+                    const dept = e.target.value;
+                    const syncedSalesPoint =
+                      form.role === 'Receptionist'
+                        ? dept === 'Laundry'
+                          ? 'Laundry Desk'
+                          : 'Front Desk'
+                        : form.role === 'Waiter'
+                          ? dept === 'Bar'
+                            ? 'Sky Lounge Bar'
+                            : 'Main Restaurant'
+                          : form.salesPoint;
+                    setForm({ ...form, department: dept, salesPoint: syncedSalesPoint });
+                  }}
                   className="w-full h-9 px-2 border border-slate-300 rounded bg-white"
                 >
                   <option value="Front Desk">Front Desk</option>
@@ -5843,6 +6034,62 @@ export const UsersView: React.FC<SharedModuleProps> = ({ state, user, onRefresh 
                     </option>
                   ))}
                 </select>
+              </div>
+            )}
+
+            {form.role === 'Receptionist' && (
+              <div>
+                <label className="block text-slate-700 font-medium mb-1">
+                  Reception Desk (Required)
+                </label>
+                <select
+                  required
+                  value={form.department === 'Laundry' ? 'Laundry Desk' : 'Front Desk'}
+                  onChange={(e) => {
+                    const desk = e.target.value;
+                    setForm({
+                      ...form,
+                      department: desk === 'Laundry Desk' ? 'Laundry' : 'Front Desk',
+                      salesPoint: desk,
+                    });
+                  }}
+                  className="w-full h-9 px-2 border border-amber-300 rounded bg-amber-50 font-medium"
+                >
+                  <option value="Front Desk">Front Desk Receptionist</option>
+                  <option value="Laundry Desk">Laundry Receptionist (Laundry Desk)</option>
+                </select>
+              </div>
+            )}
+
+            {form.role === 'Waiter' && (
+              <div>
+                <label className="block text-slate-700 font-medium mb-1">
+                  Waiter Outlet (Required)
+                </label>
+                <select
+                  required
+                  value={
+                    form.salesPoint === 'Pool Bar' || form.salesPoint === 'Sky Lounge Bar'
+                      ? form.salesPoint
+                      : 'Main Restaurant'
+                  }
+                  onChange={(e) => {
+                    const outlet = e.target.value;
+                    setForm({
+                      ...form,
+                      department: outlet === 'Main Restaurant' ? 'Restaurant' : 'Bar',
+                      salesPoint: outlet,
+                    });
+                  }}
+                  className="w-full h-9 px-2 border border-amber-300 rounded bg-amber-50 font-medium"
+                >
+                  <option value="Main Restaurant">Restaurant Waiter — Main Restaurant</option>
+                  <option value="Sky Lounge Bar">Bar Waiter — Sky Lounge Bar</option>
+                  <option value="Pool Bar">Bar Waiter — Pool Bar</option>
+                </select>
+                <p className="text-[10px] text-slate-500 mt-1">
+                  Reports to Supervisor (Restaurant &amp; Bar POS).
+                </p>
               </div>
             )}
 

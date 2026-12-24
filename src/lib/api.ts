@@ -174,10 +174,10 @@ export const api = {
       `/api/public/reservations/lookup?bookingRef=${encodeURIComponent(bookingRef)}&contact=${encodeURIComponent(contact)}`
     ),
 
-  login: async (email: string, password: string): Promise<LoginResponse> => {
+  login: async (username: string, password: string): Promise<LoginResponse> => {
     const res = await request<LoginResponse>('/api/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ username, password }),
     });
     if (!('mfaRequired' in res && res.mfaRequired)) {
       const authed = res as { user: StaffUser; token: string; csrfToken?: string };

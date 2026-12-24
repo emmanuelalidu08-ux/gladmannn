@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { exportToExcel, printDocument } from '../../lib/exportPrint';
-import { formatLagosDateTime, formatNgn, formatRoleLabel, getLagosToday } from '../../lib/format';
+import { formatLagosDateTime, formatNgn, formatStaffRoleLabel, getLagosToday } from '../../lib/format';
 import type { ManagementStateSnapshot, MenuItem, PosOrder, StaffUser } from '../../types/hotel';
 import { ShiftRecordsPanel } from './ShiftRecordsPanel';
 import { ShiftSummaryReport } from './ShiftSummaryReport';
@@ -358,10 +358,15 @@ export const PosView: React.FC<PosViewProps> = ({
       <div className="bg-white border border-slate-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
           <span className="font-semibold text-[#0B192C]">
-            Waiter / Operator: {user.name}
+            {unitFilter === 'Restaurant'
+              ? 'Restaurant Terminal'
+              : unitFilter === 'Bar'
+                ? 'Bar & Lounge Terminal'
+                : 'Operator'}
+            : {user.name}
           </span>
           <span className="font-mono text-slate-500">{user.staffCode}</span>
-          <span className="text-slate-600">{formatRoleLabel(user.role, user.supervisorUnit)}</span>
+          <span className="text-slate-600">{formatStaffRoleLabel(user)}</span>
           <span className="text-slate-500">{user.shiftAssignment}</span>
         </div>
 

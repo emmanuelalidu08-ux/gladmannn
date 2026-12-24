@@ -127,6 +127,63 @@ export function getEffectiveStaffUnit(staff: StaffUser): OperationalUnitName {
   return 'Front Desk';
 }
 
+export function isLaundryReceptionist(
+  staff: Pick<StaffUser, 'role' | 'department' | 'assignedUnit' | 'salesPoint'>
+): boolean {
+  return (
+    staff.role === 'Receptionist' &&
+    (staff.department === 'Laundry' ||
+      staff.assignedUnit === 'Laundry Desk' ||
+      staff.salesPoint === 'Laundry Desk')
+  );
+}
+
+export function isFrontDeskReceptionist(
+  staff: Pick<StaffUser, 'role' | 'department' | 'assignedUnit' | 'salesPoint'>
+): boolean {
+  return staff.role === 'Receptionist' && !isLaundryReceptionist(staff);
+}
+
+export function isBarWaiter(
+  staff: Pick<StaffUser, 'role' | 'department' | 'assignedUnit' | 'salesPoint'>
+): boolean {
+  if (staff.role !== 'Waiter') return false;
+  return (
+    staff.department === 'Bar' ||
+    staff.assignedUnit === 'Bar' ||
+    staff.assignedUnit === 'Pool Bar' ||
+    staff.salesPoint === 'Sky Lounge Bar' ||
+    staff.salesPoint === 'Pool Bar'
+  );
+}
+
+export function isRestaurantWaiter(
+  staff: Pick<StaffUser, 'role' | 'department' | 'assignedUnit' | 'salesPoint'>
+): boolean {
+  return staff.role === 'Waiter' && !isBarWaiter(staff);
+}
+
+export function getWaiterDepartment(
+  staff: Pick<StaffUser, 'role' | 'department' | 'assignedUnit' | 'salesPoint'>
+): 'Restaurant' | 'Bar' | null {
+  if (staff.role !== 'Waiter') return null;
+  return isBarWaiter(staff) ? 'Bar' : 'Restaurant';
+}
+
+export function getWaiterAllowedSalesPoints(
+  staff: Pick<StaffUser, 'role' | 'department' | 'assignedUnit' | 'salesPoint'>
+): SalesPointName[] {
+  if (staff.role !== 'Waiter') return [];
+  return isBarWaiter(staff) ? ['Sky Lounge Bar', 'Pool Bar'] : ['Main Restaurant'];
+}
+
+export function getWaiterAllowedUnits(
+  staff: Pick<StaffUser, 'role' | 'department' | 'assignedUnit' | 'salesPoint'>
+): OperationalUnitName[] {
+  if (staff.role !== 'Waiter') return [];
+  return isBarWaiter(staff) ? ['Bar', 'Pool Bar'] : ['Main Restaurant'];
+}
+
 export function isStaffInSupervisorScope(staff: StaffUser, scope: SupervisorScopeConfig): boolean {
   const effectiveUnit = getEffectiveStaffUnit(staff);
   if (scope.operationalUnits.includes(effectiveUnit)) return true;

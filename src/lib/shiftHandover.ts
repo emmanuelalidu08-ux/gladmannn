@@ -5,7 +5,11 @@ import type {
   ShiftHandover,
   StaffUser,
 } from '../types/hotel.ts';
-import { getEffectiveStaffUnit, getSupervisorScope } from './supervisorScope.ts';
+import {
+  getSupervisorScope,
+  getWaiterAllowedUnits,
+  isLaundryReceptionist,
+} from './supervisorScope.ts';
 
 export const HANDOVER_POS_UNITS: OperationalUnitName[] = [
   'Main Restaurant',
@@ -65,18 +69,12 @@ export function doesHandoverTargetUser(
   }
 
   // POS module scope
-  const effectiveUnit = getEffectiveStaffUnit(user);
   if (user.role === 'Waiter') {
-    if (handover.unit === 'Laundry Desk') return false;
-    return (
-      effectiveUnit === handover.unit ||
-      user.department === handover.department ||
-      ((user.department === 'Restaurant' || user.department === 'Bar') &&
-        ['Main Restaurant', 'Bar', 'Pool Bar'].includes(handover.unit))
-    );
+    const allowedUnits = getWaiterAllowedUnits(user);
+    return allowedUnits.includes(handover.unit);
   }
   if (user.role === 'Receptionist') {
-    return false;
+    return isLaundryReceptionist(user) && handover.unit === 'Laundry Desk';
   }
   if (user.role === 'Supervisor') {
     return getSupervisorScope(user.supervisorUnit).operationalUnits.includes(handover.unit);

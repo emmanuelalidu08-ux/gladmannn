@@ -19,7 +19,13 @@ import type {
   SupervisorUnit,
   TerminalPaymentDetails,
 } from '../src/types/hotel.ts';
-import { getSupervisorScope } from '../src/lib/supervisorScope.ts';
+import {
+  getSupervisorScope,
+  getWaiterAllowedSalesPoints,
+  getWaiterAllowedUnits,
+  getWaiterDepartment,
+  isLaundryReceptionist,
+} from '../src/lib/supervisorScope.ts';
 import {
   getBlockingHandoverForUser,
   getDepartmentForHandoverUnit,
@@ -40,11 +46,13 @@ import {
   hashPassword,
   isPrivilegedRole,
   maskSensitive,
+  normalizeUsername,
   sanitizePlainText,
   sanitizeStaffUser,
   SESSION_COOKIE_NAME,
   signSessionToken,
   validatePasswordPolicy,
+  validateUsername,
   verifyMfaChallengeToken,
   verifyPassword,
   type AuthedRequest,
@@ -63,6 +71,12 @@ import {
   withTransaction,
 } from './db.ts';
 import { registerExtendedRoutes } from './routesExtensions.ts';
+import {
+  enqueueStaffWelcomeEmail,
+  resolveSafeAppOrigin,
+  scheduleOutboxDispatch,
+  timingSafeTokenHashEqual,
+} from './emailNotifications.ts';
 import { buildScheduledCheckOutIso } from './seedExtensions.ts';
 import {
   datesOverlap,
@@ -152,6 +166,12 @@ function assertSupervisorUnit(user: StaffUser, allowedUnits: SupervisorUnit[]): 
         `Supervisor unit "${user.supervisorUnit || 'Unassigned'}" is not authorized for ${allowedUnits.join(' or ')} actions.`
       );
     }
+  }
+  if (
+    isLaundryReceptionist(user) &&
+    !allowedUnits.includes('Laundry Desk')
+  ) {
+    throw new Error('Laundry Receptionist accounts are restricted to Laundry Desk operations.');
   }
 }
 
@@ -530,13 +550,23 @@ export function createApiRouter() {
   // AUTHENTICATION ENDPOINTS (PASSWORD POLICY + LOCKOUT + MFA + SESSION TRACKING)
   // ---------------------------------------------------------------------------
   router.post('/auth/login', async (req, res) => {
-    const { email, password } = req.body ?? {};
-    if (!email || !password) {
-      res.status(400).json({ error: 'Email and password are required.' });
+    const { username, email, password } = req.body ?? {};
+    if ((!username && email) || String(username ?? '').includes('@')) {
+      res.status(400).json({
+        error: 'Email sign-in is disabled. Please sign in with your assigned username and password.',
+      });
+      return;
+    }
+    if (!username || !password) {
+      res.status(400).json({ error: 'Username and password are required.' });
       return;
     }
 
-    const cleanEmail = String(email).trim().toLowerCase();
+    const cleanUsername = normalizeUsername(username);
+    if (!cleanUsername) {
+      res.status(400).json({ error: 'Username and password are required.' });
+      return;
+    }
     const { ipAddress, deviceLabel } = extractDeviceMetadata(req);
 
     try {
@@ -553,19 +583,21 @@ export function createApiRouter() {
           automatedCheckoutTimeWat: '14:00 WAT (2:00 PM)',
         };
 
-        const user = db.staff.find((s) => s.email.toLowerCase() === cleanEmail);
+        // Strictly match assigned username (never fall back to email)
+        const user = db.staff.find((s) => (s.username || '').toLowerCase() === cleanUsername);
         const now = Date.now();
         const nowIso = new Date(now).toISOString();
 
         if (!user || !user.active) {
           db.loginAttempts.unshift({
             id: `lga_${now}`,
-            email: cleanEmail,
+            email: cleanUsername,
+            username: cleanUsername,
             staffId: user?.id || null,
             staffName: user?.name || null,
             success: false,
             mfaStage: 'Password',
-            reason: !user ? 'Unknown account email' : 'Inactive account',
+            reason: !user ? 'Unknown username' : 'Inactive account',
             ipAddress,
             deviceLabel,
             createdAt: nowIso,
@@ -577,7 +609,8 @@ export function createApiRouter() {
           const minsLeft = Math.max(1, Math.ceil((new Date(user.lockedUntil).getTime() - now) / 60000));
           db.loginAttempts.unshift({
             id: `lga_${now}`,
-            email: cleanEmail,
+            email: cleanUsername,
+            username: cleanUsername,
             staffId: user.id,
             staffName: user.name,
             success: false,
@@ -609,13 +642,14 @@ export function createApiRouter() {
               action: 'Account Temporarily Locked',
               resourceType: 'StaffUser',
               resourceId: user.staffCode,
-              summary: `Locked ${user.email} for ${policy.lockoutDurationMinutes}m after ${user.failedLoginCount} failed login attempts.`,
+              summary: `Locked ${user.username || user.staffCode} for ${policy.lockoutDurationMinutes}m after ${user.failedLoginCount} failed login attempts.`,
               ipAddress,
             });
           }
           db.loginAttempts.unshift({
             id: `lga_${now}`,
-            email: cleanEmail,
+            email: cleanUsername,
+            username: cleanUsername,
             staffId: user.id,
             staffName: user.name,
             success: false,
@@ -637,7 +671,8 @@ export function createApiRouter() {
         if (!netCheck.allowed) {
           db.loginAttempts.unshift({
             id: `lga_${now}`,
-            email: cleanEmail,
+            email: cleanUsername,
+            username: cleanUsername,
             staffId: user.id,
             staffName: user.name,
             success: false,
@@ -655,7 +690,7 @@ export function createApiRouter() {
             action: 'Sign-In Blocked by Network Policy',
             resourceType: 'StaffUser',
             resourceId: user.staffCode,
-            summary: `Blocked login for ${user.email} from ${ipAddress}. ${netCheck.reason}`,
+            summary: `Blocked login for ${user.username || user.staffCode} from ${ipAddress}. ${netCheck.reason}`,
             ipAddress,
           });
           return {
@@ -672,7 +707,8 @@ export function createApiRouter() {
           const challenge = createMfaChallenge(user);
           db.loginAttempts.unshift({
             id: `lga_${now}`,
-            email: cleanEmail,
+            email: cleanUsername,
+            username: cleanUsername,
             staffId: user.id,
             staffName: user.name,
             success: true,
@@ -721,7 +757,8 @@ export function createApiRouter() {
         });
         db.loginAttempts.unshift({
           id: `lga_${now}`,
-          email: cleanEmail,
+          email: cleanUsername,
+          username: cleanUsername,
           staffId: user.id,
           staffName: user.name,
           success: true,
@@ -786,7 +823,8 @@ export function createApiRouter() {
           }
           db.loginAttempts.unshift({
             id: `lga_mfa_${now}`,
-            email: result.user?.email || 'unknown',
+            email: result.user?.username || result.user?.staffCode || 'unknown',
+            username: result.user?.username || undefined,
             staffId: result.user?.id || null,
             staffName: result.user?.name || null,
             success: false,
@@ -804,7 +842,8 @@ export function createApiRouter() {
         if (!netCheck.allowed) {
           db.loginAttempts.unshift({
             id: `lga_mfa_${now}`,
-            email: user.email,
+            email: user.username || user.staffCode,
+            username: user.username,
             staffId: user.id,
             staffName: user.name,
             success: false,
@@ -846,7 +885,8 @@ export function createApiRouter() {
         });
         db.loginAttempts.unshift({
           id: `lga_mfa_${now}`,
-          email: user.email,
+          email: user.username || user.staffCode,
+          username: user.username,
           staffId: user.id,
           staffName: user.name,
           success: true,
@@ -942,6 +982,70 @@ export function createApiRouter() {
       res.json({ ok: true });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to change password.' });
+    }
+  });
+
+  // Public single-use password reset completion endpoint (triggered from welcome/reset email link)
+  router.post('/auth/reset-password', async (req, res) => {
+    const rawToken = String(req.body?.token || '').trim();
+    const newPassword = String(req.body?.newPassword || '');
+    if (!rawToken || rawToken.length < 20) {
+      res.status(400).json({ error: 'A valid password reset token is required.' });
+      return;
+    }
+    const policyErr = validatePasswordPolicy(newPassword);
+    if (policyErr) {
+      res.status(400).json({ error: policyErr });
+      return;
+    }
+
+    try {
+      await withTransaction((db) => {
+        const now = Date.now();
+        const nowIso = new Date(now).toISOString();
+        const tokenRec = (db.passwordResetTokens || []).find((t) =>
+          timingSafeTokenHashEqual(rawToken, t.tokenHash)
+        );
+        if (!tokenRec || tokenRec.usedAt || new Date(tokenRec.expiresAt).getTime() <= now) {
+          throw new Error('This password reset link is invalid or has expired. Please request a new one.');
+        }
+
+        const staff = db.staff.find((s) => s.id === tokenRec.staffId);
+        if (!staff || !staff.active) {
+          throw new Error('Account is unavailable for password reset.');
+        }
+
+        staff.passwordHash = hashPassword(newPassword);
+        staff.passwordUpdatedAt = nowIso;
+        staff.mustChangePassword = false;
+        staff.failedLoginCount = 0;
+        staff.lockedUntil = null;
+        tokenRec.usedAt = nowIso;
+
+        // Revoke any existing sessions for this staff member after a password reset
+        for (const sess of db.sessions) {
+          if (sess.staffId === staff.id && !sess.revoked) {
+            sess.revoked = true;
+            sess.revokedByName = 'Password Reset';
+          }
+        }
+
+        recordSecurityAudit(db, {
+          actorStaffId: staff.id,
+          actorName: staff.name,
+          actorRole: staff.role,
+          branchId: staff.branchId || 'br_vi',
+          action: 'Staff Password Reset Completed',
+          resourceType: 'StaffUser',
+          resourceId: staff.staffCode,
+          summary: `${staff.name} completed password reset via single-use email token; existing sessions revoked.`,
+          ipAddress: req.ip,
+        });
+      });
+
+      res.json({ ok: true, message: 'Password updated successfully. You may now sign in.' });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to reset password.' });
     }
   });
 
@@ -2546,6 +2650,14 @@ export function createApiRouter() {
         assertSupervisorUnit(req.staffUser!, ['Restaurant & Bar POS', 'Front Desk & Rooms']);
         const sp: 'Main Restaurant' | 'Sky Lounge Bar' | 'Pool Bar' =
           salesPoint === 'Sky Lounge Bar' || salesPoint === 'Pool Bar' ? salesPoint : 'Main Restaurant';
+        if (req.staffUser!.role === 'Waiter') {
+          const allowedPoints = getWaiterAllowedSalesPoints(req.staffUser!);
+          if (!allowedPoints.includes(sp)) {
+            throw new Error(
+              `Your waiter terminal (${getWaiterDepartment(req.staffUser!)} Waiter) is restricted to ${allowedPoints.join(' / ')}.`
+            );
+          }
+        }
         const spUnit: OperationalUnitName =
           sp === 'Sky Lounge Bar' ? 'Bar' : sp === 'Pool Bar' ? 'Pool Bar' : 'Main Restaurant';
         assertNoBlockingHandover(db, req.staffUser!, 'POS', [spUnit]);
@@ -2791,6 +2903,14 @@ export function createApiRouter() {
         assertSupervisorUnit(req.staffUser!, ['Restaurant & Bar POS']);
         const target = db.posOrders.find((o) => o.id === req.params.id);
         if (!target) throw new Error('Order not found.');
+        if (req.staffUser!.role === 'Waiter') {
+          const allowedPoints = getWaiterAllowedSalesPoints(req.staffUser!);
+          if (!allowedPoints.includes(target.salesPoint)) {
+            throw new Error(
+              `Your waiter terminal (${getWaiterDepartment(req.staffUser!)} Waiter) cannot update ${target.salesPoint} orders.`
+            );
+          }
+        }
         if (target.voidStatus === 'Voided') {
           throw new Error('Voided orders cannot change fulfilment status.');
         }
@@ -2858,7 +2978,11 @@ export function createApiRouter() {
   // ---------------------------------------------------------------------------
   // LAUNDRY OPERATIONS (POS DOCKET STYLE + CUSTOM CUSTOMER NAME + FRONT DESK FOLIO QUEUE)
   // ---------------------------------------------------------------------------
-  router.post('/staff/laundry/orders', requireStaff(['Super Administrator', 'Administrator', 'Supervisor']), async (req: AuthedRequest, res) => {
+  router.post('/staff/laundry/orders', requireStaff(['Super Administrator', 'Administrator', 'Supervisor', 'Receptionist']), async (req: AuthedRequest, res) => {
+    if (req.staffUser!.role === 'Receptionist' && !isLaundryReceptionist(req.staffUser!)) {
+      res.status(403).json({ error: 'Only Laundry Receptionists, Laundry Supervisors, or Administrators may log Laundry Desk dockets.' });
+      return;
+    }
     const {
       items,
       paymentMethod,
@@ -3065,10 +3189,18 @@ export function createApiRouter() {
     }
   });
 
-  router.patch('/staff/laundry/orders/:id/status', requireStaff(['Super Administrator', 'Administrator', 'Supervisor']), async (req: AuthedRequest, res) => {
+  router.patch('/staff/laundry/orders/:id/status', requireStaff(['Super Administrator', 'Administrator', 'Supervisor', 'Receptionist']), async (req: AuthedRequest, res) => {
+    if (req.staffUser!.role === 'Receptionist' && !isLaundryReceptionist(req.staffUser!)) {
+      res.status(403).json({ error: 'Only Laundry Receptionists, Laundry Supervisors, or Administrators may update Laundry Desk dockets.' });
+      return;
+    }
     const { status, note } = req.body ?? {};
     if (!['Received', 'Washing', 'Ironing', 'Ready', 'Delivered', 'Cancelled'].includes(status)) {
       res.status(400).json({ error: 'Invalid laundry status.' });
+      return;
+    }
+    if (status === 'Cancelled' && req.staffUser!.role === 'Receptionist') {
+      res.status(403).json({ error: 'Laundry Receptionists cannot cancel dockets directly. Use Flag Void for Supervisor or Administrator approval.' });
       return;
     }
     const cleanNote = sanitizePlainText(note || '', 200);
@@ -5285,8 +5417,18 @@ export function createApiRouter() {
         res.status(400).json({ error: 'Valid sourceType (POS, Laundry, Front Desk) and sourceId are required.' });
         return;
       }
-      if (req.staffUser!.role === 'Receptionist' && sourceType !== 'Front Desk') {
-        res.status(403).json({ error: 'Receptionist may only flag Front Desk folio transactions for voiding.' });
+      if (req.staffUser!.role === 'Receptionist') {
+        if (isLaundryReceptionist(req.staffUser!) && sourceType !== 'Laundry') {
+          res.status(403).json({ error: 'Laundry Receptionist may only flag Laundry Desk dockets for voiding.' });
+          return;
+        }
+        if (!isLaundryReceptionist(req.staffUser!) && sourceType !== 'Front Desk') {
+          res.status(403).json({ error: 'Front Desk Receptionist may only flag Front Desk folio transactions for voiding.' });
+          return;
+        }
+      }
+      if (req.staffUser!.role === 'Waiter' && sourceType !== 'POS') {
+        res.status(403).json({ error: 'Waiters may only flag POS orders from their assigned outlet for voiding.' });
         return;
       }
 
@@ -5311,6 +5453,14 @@ export function createApiRouter() {
           if (sourceType === 'POS') {
             const ord = db.posOrders.find((o) => o.id === sourceId);
             if (!ord) throw new Error('POS order not found.');
+            if (req.staffUser!.role === 'Waiter') {
+              const allowedPoints = getWaiterAllowedSalesPoints(req.staffUser!);
+              if (!allowedPoints.includes(ord.salesPoint)) {
+                throw new Error(
+                  `Your waiter terminal (${getWaiterDepartment(req.staffUser!)} Waiter) cannot flag ${ord.salesPoint} orders for void.`
+                );
+              }
+            }
             if (ord.voidStatus === 'Voided') throw new Error(`${ord.orderRef} has already been voided.`);
             ord.voidStatus = 'Flagged for Void';
             ord.voidReason = cleanReason;
@@ -5928,6 +6078,7 @@ export function createApiRouter() {
     async (req: AuthedRequest, res) => {
       const {
         name,
+        username,
         email,
         password,
         role,
@@ -5952,8 +6103,18 @@ export function createApiRouter() {
         'Waiter',
         'Inventory',
       ];
-      if (!name || !email || !password || !validGroups.includes(role)) {
-        res.status(400).json({ error: 'Name, email, password, and a valid User Group are required.' });
+      if (!name || !username || !password || !validGroups.includes(role)) {
+        res.status(400).json({ error: 'Name, username, password, and a valid User Group are required.' });
+        return;
+      }
+      const usernameErr = validateUsername(username);
+      if (usernameErr) {
+        res.status(400).json({ error: usernameErr });
+        return;
+      }
+      const normalizedEmail = email ? String(email).trim().toLowerCase() : '';
+      if (normalizedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+        res.status(400).json({ error: 'Please enter a valid optional contact email address or leave it blank.' });
         return;
       }
       const pwdErr = validatePasswordPolicy(String(password));
@@ -5977,9 +6138,15 @@ export function createApiRouter() {
 
       try {
         const created = await withTransaction((db) => {
-          const normalizedEmail = String(email).trim().toLowerCase();
-          if (db.staff.some((s) => s.email.toLowerCase() === normalizedEmail)) {
-            throw new Error(`Staff email ${normalizedEmail} is already registered.`);
+          const normalizedUsername = normalizeUsername(username);
+          if (db.staff.some((s) => (s.username || '').toLowerCase() === normalizedUsername)) {
+            throw new Error(`Username "${normalizedUsername}" is already taken.`);
+          }
+          if (
+            normalizedEmail &&
+            db.staff.some((s) => s.email && s.email.toLowerCase() === normalizedEmail)
+          ) {
+            throw new Error(`Contact email ${normalizedEmail} is already assigned to another staff account.`);
           }
           const prefixMap: Record<StaffRole, string> = {
             'Super Administrator': 'SA',
@@ -6002,20 +6169,55 @@ export function createApiRouter() {
           const enableMfa =
             typeof mfaEnabled === 'boolean' ? mfaEnabled : isPrivilegedRole(role as StaffRole);
 
+          const resolvedDepartment = (department ||
+            (role === 'Cost Control' || role === 'Managing Director'
+              ? 'Finance'
+              : role === 'General Manager'
+                ? 'Accommodation'
+                : role === 'Waiter'
+                  ? 'Restaurant'
+                  : 'Front Desk')) as DepartmentName;
+          const resolvedSalesPoint: SalesPointName | undefined = salesPoint
+            ? (salesPoint as SalesPointName)
+            : role === 'Receptionist' && resolvedDepartment === 'Laundry'
+              ? 'Laundry Desk'
+              : role === 'Receptionist'
+                ? 'Front Desk'
+                : role === 'Waiter' && resolvedDepartment === 'Bar'
+                  ? 'Sky Lounge Bar'
+                  : role === 'Waiter'
+                    ? 'Main Restaurant'
+                    : undefined;
+          const resolvedAssignedUnit: OperationalUnitName | undefined =
+            resolvedSalesPoint === 'Pool Bar'
+              ? 'Pool Bar'
+              : resolvedSalesPoint === 'Sky Lounge Bar' || resolvedDepartment === 'Bar'
+                ? 'Bar'
+                : resolvedSalesPoint === 'Main Restaurant' || resolvedDepartment === 'Restaurant'
+                  ? 'Main Restaurant'
+                  : resolvedSalesPoint === 'Laundry Desk' || resolvedDepartment === 'Laundry'
+                    ? 'Laundry Desk'
+                    : resolvedDepartment === 'Housekeeping'
+                      ? 'Housekeeping'
+                      : resolvedDepartment === 'Inventory'
+                        ? 'Inventory & Store'
+                        : resolvedDepartment === 'Maintenance'
+                          ? 'Maintenance & Utilities'
+                          : resolvedDepartment === 'Finance'
+                            ? 'Finance & Accounts'
+                            : 'Front Desk';
+
           const newRecord = {
             id: `stf_${Date.now()}`,
             staffCode,
+            username: normalizedUsername,
             name: sanitizePlainText(name, 100),
             email: normalizedEmail,
             role: role as StaffRole,
-            department: (department ||
-              (role === 'Cost Control' || role === 'Managing Director'
-                ? 'Finance'
-                : role === 'General Manager'
-                  ? 'Accommodation'
-                  : 'Front Desk')) as DepartmentName,
+            department: resolvedDepartment,
             ...(role === 'Supervisor' ? { supervisorUnit: supervisorUnit as SupervisorUnit } : {}),
-            salesPoint: salesPoint ? (salesPoint as SalesPointName) : undefined,
+            assignedUnit: resolvedAssignedUnit,
+            salesPoint: resolvedSalesPoint,
             shiftAssignment: sanitizePlainText(shiftAssignment || SHIFT_WINDOW_LABEL, 80),
             branchId: targetBranchId,
             ...(role === 'Managing Director' || role === 'General Manager'
@@ -6032,8 +6234,24 @@ export function createApiRouter() {
             active: true,
             passwordHash: hashPassword(String(password)),
             passwordUpdatedAt: new Date().toISOString(),
+            mustChangePassword: true,
+            onboardingEmailStatus: normalizedEmail ? ('Queued' as const) : ('Skipped' as const),
           };
           db.staff.push(newRecord);
+
+          const emailJob = normalizedEmail
+            ? enqueueStaffWelcomeEmail(db, {
+                staffId: newRecord.id,
+                staffCode: newRecord.staffCode,
+                username: newRecord.username,
+                name: newRecord.name,
+                email: newRecord.email,
+                role: newRecord.role,
+                branchId: targetBranchId,
+                appOrigin: resolveSafeAppOrigin(`${req.protocol}://${req.get('host')}`),
+              })
+            : null;
+
           db.activityLogs.unshift({
             id: `act_${Date.now()}`,
             branchId: targetBranchId,
@@ -6041,9 +6259,9 @@ export function createApiRouter() {
             department: 'Finance',
             actorName: req.staffUser!.name,
             actorRole: req.staffUser!.role,
-            details: `Added ${newRecord.name} (${newRecord.staffCode}) to User Group "${newRecord.role}"${
+            details: `Added ${newRecord.name} (${newRecord.staffCode}, username: ${newRecord.username}) to User Group "${newRecord.role}"${
               newRecord.supervisorUnit ? ` [${newRecord.supervisorUnit}]` : ''
-            }`,
+            }.${emailJob ? ' Welcome email queued.' : ''}`,
             createdAt: new Date().toISOString(),
           });
           recordSecurityAudit(db, {
@@ -6054,14 +6272,76 @@ export function createApiRouter() {
             action: 'Staff Account Provisioned',
             resourceType: 'StaffUser',
             resourceId: newRecord.staffCode,
-            summary: `Created ${newRecord.name} (${newRecord.email}) with role ${newRecord.role}, branch ${targetBranchId}, MFA=${enableMfa}.`,
+            summary: `Created ${newRecord.name} (username: ${newRecord.username}) with role ${newRecord.role}, branch ${targetBranchId}, MFA=${enableMfa}.${
+              emailJob ? ` Onboarding email job ${emailJob.id} queued.` : ''
+            }`,
             ipAddress: req.ip,
           });
-          return sanitizeStaffUser(newRecord);
+          return { user: sanitizeStaffUser(newRecord), emailJobId: emailJob?.id || null };
         });
-        res.status(201).json({ user: created });
+
+        // Fire-and-forget async email dispatch after DB commit so HTTP 201 returns immediately
+        if (created.emailJobId) {
+          scheduleOutboxDispatch(created.emailJobId);
+        }
+
+        res.status(201).json({
+          user: created.user,
+          onboardingEmail: created.emailJobId
+            ? { status: 'Queued', jobId: created.emailJobId }
+            : { status: 'Skipped', jobId: null },
+        });
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create staff account.' });
+      }
+    }
+  );
+
+  // Admin endpoint to resend a fresh onboarding / password-reset email asynchronously
+  router.post(
+    '/staff/users/:id/resend-welcome-email',
+    requireStaff(['Super Administrator', 'Administrator']),
+    async (req: AuthedRequest, res) => {
+      try {
+        const result = await withTransaction((db) => {
+          const target = db.staff.find((s) => s.id === req.params.id);
+          if (!target) throw new Error('Staff account not found.');
+          if (!target.active) throw new Error('Cannot send onboarding email to an inactive account.');
+          if (!target.email) throw new Error('This staff account does not have a contact email configured.');
+
+          const requestOrigin = `${req.protocol}://${req.get('host')}`;
+          const emailJob = enqueueStaffWelcomeEmail(db, {
+            staffId: target.id,
+            staffCode: target.staffCode,
+            username: target.username,
+            name: target.name,
+            email: target.email,
+            role: target.role,
+            branchId: target.branchId || 'br_vi',
+            appOrigin: resolveSafeAppOrigin(requestOrigin),
+          });
+          target.onboardingEmailStatus = 'Queued';
+
+          recordSecurityAudit(db, {
+            actorStaffId: req.staffUser!.id,
+            actorName: req.staffUser!.name,
+            actorRole: req.staffUser!.role,
+            branchId: target.branchId || 'br_vi',
+            action: 'Onboarding Email Re-Queued',
+            resourceType: 'StaffUser',
+            resourceId: target.staffCode,
+            summary: `Re-queued welcome & password-reset email for ${target.username || target.staffCode} (job ${emailJob.id}).`,
+            ipAddress: req.ip,
+          });
+          return { emailJobId: emailJob.id };
+        });
+
+        scheduleOutboxDispatch(result.emailJobId);
+        res.status(202).json({ status: 'Queued', jobId: result.emailJobId });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Unable to queue welcome email.',
+        });
       }
     }
   );
@@ -6071,9 +6351,13 @@ export function createApiRouter() {
     requireStaff(['Super Administrator', 'Administrator']),
     async (req: AuthedRequest, res) => {
       const {
+        username,
+        email,
         role,
         department,
         supervisorUnit,
+        salesPoint,
+        assignedUnit,
         shiftAssignment,
         active,
         branchId,
@@ -6110,11 +6394,57 @@ export function createApiRouter() {
             throw new Error('You cannot deactivate your own active session account.');
           }
 
+          if (username !== undefined) {
+            const usernameErr = validateUsername(username);
+            if (usernameErr) throw new Error(usernameErr);
+            const normalizedUsername = normalizeUsername(username);
+            if (
+              db.staff.some(
+                (s) => s.id !== target.id && (s.username || '').toLowerCase() === normalizedUsername
+              )
+            ) {
+              throw new Error(`Username "${normalizedUsername}" is already taken.`);
+            }
+            target.username = normalizedUsername;
+          }
+          if (email !== undefined) {
+            const normalizedEmail = String(email ?? '').trim().toLowerCase();
+            if (normalizedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+              throw new Error('Please enter a valid contact email address or leave it blank.');
+            }
+            if (
+              normalizedEmail &&
+              db.staff.some(
+                (s) => s.id !== target.id && s.email && s.email.toLowerCase() === normalizedEmail
+              )
+            ) {
+              throw new Error(`Contact email ${normalizedEmail} is already assigned to another staff account.`);
+            }
+            target.email = normalizedEmail;
+          }
+
           if (role !== undefined) {
             if (!validGroups.includes(role)) throw new Error('Invalid User Group.');
             target.role = role;
           }
           if (department !== undefined) target.department = department as DepartmentName;
+          if (salesPoint !== undefined) target.salesPoint = salesPoint ? (salesPoint as SalesPointName) : undefined;
+          if (assignedUnit !== undefined && VALID_OPERATIONAL_UNITS.includes(assignedUnit)) {
+            applyStaffUnitAssignment(target, assignedUnit as OperationalUnitName, shiftAssignment);
+          } else if (department !== undefined && (target.role === 'Waiter' || target.role === 'Receptionist')) {
+            if (target.role === 'Receptionist' && target.department === 'Laundry') {
+              applyStaffUnitAssignment(target, 'Laundry Desk');
+            } else if (target.role === 'Receptionist') {
+              applyStaffUnitAssignment(target, 'Front Desk');
+            } else if (target.role === 'Waiter' && target.department === 'Bar') {
+              applyStaffUnitAssignment(
+                target,
+                target.salesPoint === 'Pool Bar' ? 'Pool Bar' : 'Bar'
+              );
+            } else if (target.role === 'Waiter') {
+              applyStaffUnitAssignment(target, 'Main Restaurant');
+            }
+          }
           if (supervisorUnit !== undefined) {
             if (supervisorUnit && !VALID_SUPERVISOR_UNITS.includes(supervisorUnit)) {
               throw new Error('Invalid Supervisor Unit.');
@@ -6152,7 +6482,7 @@ export function createApiRouter() {
             department: 'Finance',
             actorName: req.staffUser!.name,
             actorRole: req.staffUser!.role,
-            details: `Updated ${target.name} (${target.staffCode}): Group=${target.role}${
+            details: `Updated ${target.name} (${target.staffCode}, username: ${target.username}): Group=${target.role}${
               target.supervisorUnit ? ` [${target.supervisorUnit}]` : ''
             }, Branch=${target.branchId}, Active=${target.active}`,
             createdAt: new Date().toISOString(),
@@ -6182,7 +6512,7 @@ export function createApiRouter() {
   // ---------------------------------------------------------------------------
   router.post(
     '/staff/shift-handovers',
-    requireStaff(['Super Administrator', 'Administrator', 'Supervisor', 'Waiter', 'Inventory']),
+    requireStaff(['Super Administrator', 'Administrator', 'Supervisor', 'Waiter', 'Receptionist', 'Inventory']),
     async (req: AuthedRequest, res) => {
       const {
         moduleScope,
@@ -6225,8 +6555,18 @@ export function createApiRouter() {
               );
             }
           }
-          if (viewer.role === 'Waiter' && (resolvedScope !== 'POS' || unit === 'Laundry Desk')) {
-            throw new Error('Waitstaff may only submit Restaurant or Bar POS shift handovers.');
+          if (viewer.role === 'Receptionist') {
+            if (!isLaundryReceptionist(viewer) || resolvedScope !== 'POS' || unit !== 'Laundry Desk') {
+              throw new Error('Only Laundry Receptionists may submit Laundry Desk shift handovers.');
+            }
+          }
+          if (viewer.role === 'Waiter') {
+            const allowedWaiterUnits = getWaiterAllowedUnits(viewer);
+            if (resolvedScope !== 'POS' || !allowedWaiterUnits.includes(unit)) {
+              throw new Error(
+                `Your waiter account may only submit shift handovers for ${allowedWaiterUnits.join(' / ')}.`
+              );
+            }
           }
           if (viewer.role === 'Inventory' && resolvedScope !== 'Inventory') {
             throw new Error('Inventory staff may only submit Inventory & Store shift handovers.');
@@ -6312,7 +6652,7 @@ export function createApiRouter() {
 
   router.post(
     '/staff/shift-handovers/:id/acknowledge',
-    requireStaff(['Super Administrator', 'Administrator', 'Supervisor', 'Waiter', 'Inventory']),
+    requireStaff(['Super Administrator', 'Administrator', 'Supervisor', 'Waiter', 'Receptionist', 'Inventory']),
     async (req: AuthedRequest, res) => {
       const { acknowledgmentNote, discrepancyFlagged } = req.body ?? {};
       const flagged = Boolean(discrepancyFlagged);
@@ -6335,6 +6675,12 @@ export function createApiRouter() {
           }
 
           const viewer = req.staffUser!;
+          if (viewer.role === 'Receptionist' && (!isLaundryReceptionist(viewer) || target.unit !== 'Laundry Desk')) {
+            throw new Error('Only Laundry Receptionists may acknowledge Laundry Desk handovers.');
+          }
+          if (viewer.role === 'Waiter' && !getWaiterAllowedUnits(viewer).includes(target.unit)) {
+            throw new Error(`You are not authorized to acknowledge ${target.unit} shift handovers.`);
+          }
           if (target.outgoingStaffId === viewer.id) {
             throw new Error('Outgoing staff cannot acknowledge their own submitted shift handover.');
           }

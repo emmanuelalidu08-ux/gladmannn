@@ -14,49 +14,51 @@ const USER_GROUP_ACCOUNTS: Array<{
   name: string;
   userGroup: StaffRole;
   supervisorUnit?: SupervisorUnit;
-  email: string;
+  department?: string;
+  salesPoint?: string;
+  username: string;
   station: string;
 }> = [
   {
     staffCode: 'GLM-SA-01',
     name: 'Adaobi Okafor',
     userGroup: 'Super Administrator',
-    email: 'superadmin@gladmannhotel.ng',
+    username: 'superadmin',
     station: 'Group Governance, Multi-Branch & Security',
   },
   {
     staffCode: 'GLM-MD-01',
     name: 'Chief Oladipo Adebayo',
     userGroup: 'Managing Director',
-    email: 'md@gladmannhotel.ng',
+    username: 'md',
     station: 'Executive Financials & Group Oversight',
   },
   {
     staffCode: 'GLM-GM-01',
     name: 'Amina Mohammed',
     userGroup: 'General Manager',
-    email: 'gm@gladmannhotel.ng',
+    username: 'gm',
     station: 'Group Operations & Service Delivery',
   },
   {
     staffCode: 'GLM-AD-01',
     name: 'Folake Balogun',
     userGroup: 'Administrator',
-    email: 'admin@gladmannhotel.ng',
+    username: 'admin',
     station: 'Finance, Approvals & Room Rates',
   },
   {
     staffCode: 'GLM-AU-01',
     name: 'Chukwudi Nnamdi',
     userGroup: 'Auditor',
-    email: 'auditor@gladmannhotel.ng',
+    username: 'auditor',
     station: 'Internal Audit & Write-Off Approvals',
   },
   {
     staffCode: 'GLM-CC-01',
     name: 'Kikelomo Adesina',
     userGroup: 'Cost Control',
-    email: 'costcontrol@gladmannhotel.ng',
+    username: 'costcontrol',
     station: 'R&B Recipe Costing & Market Lists',
   },
   {
@@ -64,7 +66,7 @@ const USER_GROUP_ACCOUNTS: Array<{
     name: 'Uchechi Eze',
     userGroup: 'Supervisor',
     supervisorUnit: 'Front Desk & Rooms',
-    email: 'frontdesk.sup@gladmannhotel.ng',
+    username: 'frontdesk.sup',
     station: 'Front Desk, Events/Halls & Branch Transfers',
   },
   {
@@ -72,7 +74,7 @@ const USER_GROUP_ACCOUNTS: Array<{
     name: 'Tunde Ogunleye',
     userGroup: 'Supervisor',
     supervisorUnit: 'Restaurant & Bar POS',
-    email: 'pos.sup@gladmannhotel.ng',
+    username: 'pos.sup',
     station: 'Restaurant & Bar POS Unit',
   },
   {
@@ -80,7 +82,7 @@ const USER_GROUP_ACCOUNTS: Array<{
     name: 'Bamidele Yusuf',
     userGroup: 'Supervisor',
     supervisorUnit: 'Laundry Desk',
-    email: 'laundry.sup@gladmannhotel.ng',
+    username: 'laundry.sup',
     station: 'Laundry Desk Unit',
   },
   {
@@ -88,7 +90,7 @@ const USER_GROUP_ACCOUNTS: Array<{
     name: 'Ngozi Nwosu',
     userGroup: 'Supervisor',
     supervisorUnit: 'Housekeeping',
-    email: 'supervisor@gladmannhotel.ng',
+    username: 'supervisor',
     station: 'Housekeeping & Room Turnover Unit',
   },
   {
@@ -96,34 +98,56 @@ const USER_GROUP_ACCOUNTS: Array<{
     name: 'Engr. Tunde Bakare',
     userGroup: 'Supervisor',
     supervisorUnit: 'Maintenance & Utilities',
-    email: 'maintenance.sup@gladmannhotel.ng',
+    username: 'maintenance.sup',
     station: 'Electricity, Cooking Gas, Generator Fuel & Repairs',
   },
   {
     staffCode: 'GLM-RC-01',
     name: 'Chinedu Eze',
     userGroup: 'Receptionist',
-    email: 'reception@gladmannhotel.ng',
+    department: 'Front Desk',
+    salesPoint: 'Front Desk',
+    username: 'reception',
     station: 'Front Desk, Extensions, Corporate & RFID',
+  },
+  {
+    staffCode: 'GLM-RC-03',
+    name: 'Halima Bello',
+    userGroup: 'Receptionist',
+    department: 'Laundry',
+    salesPoint: 'Laundry Desk',
+    username: 'laundry.reception',
+    station: 'Laundry Desk Reception, Garment Tracking & Billing',
   },
   {
     staffCode: 'GLM-WT-01',
     name: 'Toluwanimi Adeyemi',
     userGroup: 'Waiter',
-    email: 'waiter@gladmannhotel.ng',
-    station: 'Main Restaurant & Bar POS',
+    department: 'Restaurant',
+    salesPoint: 'Main Restaurant',
+    username: 'waiter',
+    station: 'Main Restaurant POS (under R&B Supervisor)',
+  },
+  {
+    staffCode: 'GLM-WT-02',
+    name: 'Samuel Osei',
+    userGroup: 'Waiter',
+    department: 'Bar',
+    salesPoint: 'Sky Lounge Bar',
+    username: 'waiter.bar',
+    station: 'Sky Lounge & Pool Bar POS (under R&B Supervisor)',
   },
   {
     staffCode: 'GLM-IN-01',
     name: 'Ibrahim Danjuma',
     userGroup: 'Inventory',
-    email: 'inventory@gladmannhotel.ng',
+    username: 'inventory',
     station: 'Central Store, Bin Cards & Releases',
   },
 ];
 
 export const StaffLogin: React.FC<StaffLoginProps> = ({ onSuccess, onBackToPublic }) => {
-  const [email, setEmail] = useState('reception@gladmannhotel.ng');
+  const [username, setUsername] = useState('reception');
   const [password, setPassword] = useState('Gladmann2026!');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -138,15 +162,24 @@ export const StaffLogin: React.FC<StaffLoginProps> = ({ onSuccess, onBackToPubli
   const [mfaCode, setMfaCode] = useState('');
 
   const selectedAccount = USER_GROUP_ACCOUNTS.find(
-    (a) => a.email.toLowerCase() === email.trim().toLowerCase()
+    (a) => a.username.toLowerCase() === username.trim().toLowerCase()
   );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleaned = username.trim();
+    if (!cleaned) {
+      setError('Please enter your assigned username.');
+      return;
+    }
+    if (cleaned.includes('@')) {
+      setError('Email sign-in is disabled. Please sign in with your admin-assigned username and password.');
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
-      const res = await api.login(email, password);
+      const res = await api.login(cleaned, password);
       if ('mfaRequired' in res && res.mfaRequired) {
         setMfaChallenge({
           challengeToken: res.challengeToken,
@@ -290,21 +323,25 @@ export const StaffLogin: React.FC<StaffLoginProps> = ({ onSuccess, onBackToPubli
                   Hotel Management System
                 </h1>
                 <p className="text-sm text-slate-600 mb-6">
-                  Sign in with your assigned staff terminal credentials. RBAC, MFA, session timeouts,
-                  and branch isolation are enforced server-side.
+                  Sign in with the username and password assigned by your administrator. RBAC, MFA,
+                  session timeouts, and branch isolation are enforced server-side.
                 </p>
 
                 <form onSubmit={handleSubmit} className="space-y-4">
                   <div>
                     <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                      Staff Email
+                      Username
                     </label>
                     <input
-                      type="email"
+                      type="text"
                       required
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      className="w-full h-11 px-3 border border-slate-300 rounded-md text-sm focus:outline-none focus:border-[#0B192C]"
+                      autoComplete="username"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      placeholder="e.g. reception"
+                      className="w-full h-11 px-3 border border-slate-300 rounded-md text-sm font-mono focus:outline-none focus:border-[#0B192C]"
                     />
                   </div>
 
@@ -324,7 +361,13 @@ export const StaffLogin: React.FC<StaffLoginProps> = ({ onSuccess, onBackToPubli
                   {selectedAccount && (
                     <div className="p-3 bg-[#F8F9FA] border border-slate-200 rounded-md text-xs">
                       <p className="font-semibold text-[#0B192C]">
-                        User Group: {formatRoleLabel(selectedAccount.userGroup, selectedAccount.supervisorUnit)}
+                        User Group:{' '}
+                        {formatRoleLabel(
+                          selectedAccount.userGroup,
+                          selectedAccount.supervisorUnit,
+                          selectedAccount.department,
+                          selectedAccount.salesPoint
+                        )}
                       </p>
                       <p className="text-slate-600 mt-0.5">
                         {getUserGroupDescription(selectedAccount.userGroup)}
@@ -371,17 +414,17 @@ export const StaffLogin: React.FC<StaffLoginProps> = ({ onSuccess, onBackToPubli
                   <th className="py-2.5 px-3 font-semibold">Staff</th>
                   <th className="py-2.5 px-3 font-semibold">User Group</th>
                   <th className="py-2.5 px-3 font-semibold">Assigned Unit / Scope</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Email</th>
+                  <th className="py-2.5 px-3 font-semibold text-right">Username</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {USER_GROUP_ACCOUNTS.map((acc) => {
-                  const selected = email.toLowerCase() === acc.email;
+                  const selected = username.trim().toLowerCase() === acc.username;
                   return (
                     <tr
-                      key={acc.email}
+                      key={acc.username}
                       onClick={() => {
-                        setEmail(acc.email);
+                        setUsername(acc.username);
                         setPassword('Gladmann2026!');
                         setMfaChallenge(null);
                         setError(null);
@@ -395,11 +438,16 @@ export const StaffLogin: React.FC<StaffLoginProps> = ({ onSuccess, onBackToPubli
                         <p className="font-mono text-[11px] text-slate-400">{acc.staffCode}</p>
                       </td>
                       <td className="py-2 px-3 font-semibold text-[#0B192C] whitespace-nowrap">
-                        {formatRoleLabel(acc.userGroup, acc.supervisorUnit)}
+                        {formatRoleLabel(
+                          acc.userGroup,
+                          acc.supervisorUnit,
+                          acc.department,
+                          acc.salesPoint
+                        )}
                       </td>
                       <td className="py-2 px-3 text-slate-600">{acc.station}</td>
-                      <td className="py-2 px-3 text-right font-mono text-[11px] text-slate-500">
-                        {acc.email}
+                      <td className="py-2 px-3 text-right font-mono text-[11px] text-slate-700 font-semibold">
+                        {acc.username}
                       </td>
                     </tr>
                   );
@@ -409,10 +457,11 @@ export const StaffLogin: React.FC<StaffLoginProps> = ({ onSuccess, onBackToPubli
           </div>
 
           <p className="text-xs text-slate-500 mt-4 leading-relaxed">
+            Sign in using your assigned username and password only (email sign-in is disabled).
             Privileged tiers (Super Admin, MD, GM, Admin, Auditor, Supervisor, Cost Control) complete
-            2-step MFA verification. Additional Abuja Maitama branch staff accounts (e.g.{' '}
-            <span className="font-mono">frontdesk.abj@gladmannhotel.ng</span>,{' '}
-            <span className="font-mono">reception.abj@gladmannhotel.ng</span>) also use password{' '}
+            2-step MFA verification. Additional Abuja Maitama branch staff usernames (e.g.{' '}
+            <span className="font-mono">frontdesk.abj</span>,{' '}
+            <span className="font-mono">reception.abj</span>) also use password{' '}
             <span className="font-mono">Gladmann2026!</span>.
           </p>
         </div>

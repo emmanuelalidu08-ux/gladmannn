@@ -7,7 +7,7 @@ import type { ManagementStateSnapshot, SalesPointName, StaffUser } from '../../t
 interface ShiftSummaryReportProps {
   state: ManagementStateSnapshot;
   user: StaffUser;
-  unitFilter?: 'Restaurant' | 'Bar';
+  unitFilter?: 'Restaurant' | 'Bar' | 'Laundry';
   initialPoint?: 'All' | SalesPointName;
 }
 
@@ -26,11 +26,18 @@ export const ShiftSummaryReport: React.FC<ShiftSummaryReportProps> = ({
   const availablePoints = useMemo(() => {
     if (unitFilter === 'Restaurant') return ['Main Restaurant'] as const;
     if (unitFilter === 'Bar') return ['Sky Lounge Bar', 'Pool Bar'] as const;
+    if (unitFilter === 'Laundry') return ['Laundry Desk'] as const;
     return ['All', 'Main Restaurant', 'Sky Lounge Bar', 'Pool Bar', 'Laundry Desk'] as const;
   }, [unitFilter]);
 
   const [selectedPoint, setSelectedPoint] = useState<string>(
-    () => initialPoint || (unitFilter === 'Restaurant' ? 'Main Restaurant' : 'All')
+    () =>
+      initialPoint ||
+      (unitFilter === 'Restaurant'
+        ? 'Main Restaurant'
+        : unitFilter === 'Laundry'
+          ? 'Laundry Desk'
+          : 'All')
   );
   const [selectedUser, setSelectedUser] = useState<string>('All');
   const [dateFrom, setDateFrom] = useState<string>(today);
@@ -45,16 +52,21 @@ export const ShiftSummaryReport: React.FC<ShiftSummaryReportProps> = ({
 
   const staffOptions = useMemo(() => {
     const names = new Set<string>();
-    for (const o of state.posOrders) names.add(o.staffName);
-    for (const o of state.laundryOrders) names.add(o.staffName);
+    if (unitFilter !== 'Laundry') {
+      for (const o of state.posOrders) names.add(o.staffName);
+    }
+    if (!unitFilter || unitFilter === 'Laundry') {
+      for (const o of state.laundryOrders) names.add(o.staffName);
+    }
     return ['All', ...Array.from(names).sort()];
-  }, [state.posOrders, state.laundryOrders]);
+  }, [state.posOrders, state.laundryOrders, unitFilter]);
 
   const reportData = useMemo(() => {
     const matchesPoint = (sp: SalesPointName) => {
       if (selectedPoint === 'All') {
         if (unitFilter === 'Restaurant') return sp === 'Main Restaurant';
         if (unitFilter === 'Bar') return sp === 'Sky Lounge Bar' || sp === 'Pool Bar';
+        if (unitFilter === 'Laundry') return sp === 'Laundry Desk';
         return true;
       }
       return sp === selectedPoint;
@@ -67,15 +79,18 @@ export const ShiftSummaryReport: React.FC<ShiftSummaryReportProps> = ({
       return true;
     };
 
-    const matchingPos = state.posOrders.filter(
-      (o) =>
-        matchesPoint(o.salesPoint) &&
-        matchesDate(o.createdAt) &&
-        (selectedUser === 'All' || o.staffName === selectedUser)
-    );
+    const matchingPos =
+      unitFilter === 'Laundry'
+        ? []
+        : state.posOrders.filter(
+            (o) =>
+              matchesPoint(o.salesPoint) &&
+              matchesDate(o.createdAt) &&
+              (selectedUser === 'All' || o.staffName === selectedUser)
+          );
 
     const includeLaundry =
-      !unitFilter && (selectedPoint === 'All' || selectedPoint === 'Laundry Desk');
+      unitFilter === 'Laundry' || (!unitFilter && (selectedPoint === 'All' || selectedPoint === 'Laundry Desk'));
     const matchingLaundry = includeLaundry
       ? state.laundryOrders.filter(
           (l) =>
