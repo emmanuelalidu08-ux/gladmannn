@@ -7780,7 +7780,9 @@
       "targetTab": "inventory",
       "resourceType": "PurchaseRequest",
       "resourceId": "pr_1",
-      "readByStaffIds": [],
+      "readByStaffIds": [
+        "stf_gm"
+      ],
       "createdAt": "2026-11-24T08:15:00+01:00"
     },
     {

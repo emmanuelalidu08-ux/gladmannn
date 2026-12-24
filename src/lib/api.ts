@@ -973,6 +973,7 @@ export const api = {
     email?: Partial<import('../types/hotel').SystemSettingsConfig['email']>;
     paymentGateways?: Array<Partial<import('../types/hotel').PaymentGatewaySetting> & { id: string }>;
     security?: Partial<import('../types/hotel').SystemSettingsConfig['security']>;
+    customWebhookEvents?: string[];
   }) =>
     request<import('../types/hotel').SystemSettingsPayload>('/api/staff/settings', {
       method: 'PATCH',
@@ -1021,6 +1022,179 @@ export const api = {
   deleteExternalSite: (id: string) =>
     request<import('../types/hotel').SystemSettingsPayload & { ok: boolean }>(
       `/api/staff/settings/external-sites/${id}`,
+      { method: 'DELETE' }
+    ),
+
+  addPaymentGateway: (payload: {
+    provider: string;
+    enabled?: boolean;
+    mode?: 'Test' | 'Live';
+    settlementCurrency?: string;
+    envSecretName?: string;
+    notes?: string;
+  }) =>
+    request<
+      import('../types/hotel').SystemSettingsPayload & {
+        gateway: import('../types/hotel').PaymentGatewaySetting;
+      }
+    >('/api/staff/settings/payment-gateways', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updatePaymentGateway: (
+    id: string,
+    patch: Partial<import('../types/hotel').PaymentGatewaySetting>
+  ) =>
+    request<
+      import('../types/hotel').SystemSettingsPayload & {
+        gateway: import('../types/hotel').PaymentGatewaySetting;
+      }
+    >(`/api/staff/settings/payment-gateways/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  deletePaymentGateway: (id: string) =>
+    request<import('../types/hotel').SystemSettingsPayload & { ok: boolean }>(
+      `/api/staff/settings/payment-gateways/${id}`,
+      { method: 'DELETE' }
+    ),
+
+  addCustomSetting: (payload: {
+    section: import('../types/hotel').CustomSettingSection;
+    key: string;
+    label: string;
+    valueType: import('../types/hotel').CustomSettingValueType;
+    value: string | number | boolean;
+    description?: string;
+  }) =>
+    request<
+      import('../types/hotel').SystemSettingsPayload & {
+        customSetting: import('../types/hotel').CustomSettingRecord;
+      }
+    >('/api/staff/settings/custom', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateCustomSetting: (
+    id: string,
+    patch: Partial<{
+      section: import('../types/hotel').CustomSettingSection;
+      key: string;
+      label: string;
+      valueType: import('../types/hotel').CustomSettingValueType;
+      value: string | number | boolean;
+      description: string;
+    }>
+  ) =>
+    request<
+      import('../types/hotel').SystemSettingsPayload & {
+        customSetting: import('../types/hotel').CustomSettingRecord;
+      }
+    >(`/api/staff/settings/custom/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  deleteCustomSetting: (id: string) =>
+    request<import('../types/hotel').SystemSettingsPayload & { ok: boolean }>(
+      `/api/staff/settings/custom/${id}`,
+      { method: 'DELETE' }
+    ),
+
+  addCustomEnvVar: (payload: {
+    name: string;
+    category: import('../types/hotel').EnvVarStatusItem['category'];
+    description?: string;
+    required?: boolean;
+  }) =>
+    request<
+      import('../types/hotel').SystemSettingsPayload & {
+        envVar: import('../types/hotel').CustomEnvVarDefinition;
+      }
+    >('/api/staff/settings/env-vars', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteCustomEnvVar: (id: string) =>
+    request<import('../types/hotel').SystemSettingsPayload & { ok: boolean }>(
+      `/api/staff/settings/env-vars/${id}`,
+      { method: 'DELETE' }
+    ),
+
+  addStorageProfile: (payload: {
+    label: string;
+    bucketName: string;
+    tableName?: string;
+    provider: import('../types/hotel').StorageBucketProfile['provider'];
+    useSignedUrls?: boolean;
+    isDefault?: boolean;
+    notes?: string;
+  }) =>
+    request<
+      import('../types/hotel').SystemSettingsPayload & {
+        profile: import('../types/hotel').StorageBucketProfile;
+      }
+    >('/api/staff/settings/storage-profiles', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateStorageProfile: (
+    id: string,
+    patch: Partial<import('../types/hotel').StorageBucketProfile>
+  ) =>
+    request<
+      import('../types/hotel').SystemSettingsPayload & {
+        profile: import('../types/hotel').StorageBucketProfile;
+      }
+    >(`/api/staff/settings/storage-profiles/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  deleteStorageProfile: (id: string) =>
+    request<import('../types/hotel').SystemSettingsPayload & { ok: boolean }>(
+      `/api/staff/settings/storage-profiles/${id}`,
+      { method: 'DELETE' }
+    ),
+
+  addEmailProfile: (payload: {
+    label: string;
+    senderName?: string;
+    fromAddress: string;
+    replyToAddress?: string;
+    purpose?: string;
+    isDefault?: boolean;
+  }) =>
+    request<
+      import('../types/hotel').SystemSettingsPayload & {
+        profile: import('../types/hotel').EmailSenderProfile;
+      }
+    >('/api/staff/settings/email-profiles', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateEmailProfile: (
+    id: string,
+    patch: Partial<import('../types/hotel').EmailSenderProfile>
+  ) =>
+    request<
+      import('../types/hotel').SystemSettingsPayload & {
+        profile: import('../types/hotel').EmailSenderProfile;
+      }
+    >(`/api/staff/settings/email-profiles/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  deleteEmailProfile: (id: string) =>
+    request<import('../types/hotel').SystemSettingsPayload & { ok: boolean }>(
+      `/api/staff/settings/email-profiles/${id}`,
       { method: 'DELETE' }
     ),
 

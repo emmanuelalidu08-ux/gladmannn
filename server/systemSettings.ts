@@ -1,12 +1,14 @@
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import type {
+  CustomEnvVarDefinition,
+  CustomSettingSection,
+  CustomSettingValueType,
   EnvVarStatusItem,
   EnvVarStatusState,
   ExternalSiteCategory,
   PaymentGatewaySetting,
   SystemSettingsConfig,
-  WebhookEventType,
 } from '../src/types/hotel.ts';
 
 export const ALLOWED_EXTERNAL_SITE_CATEGORIES: ExternalSiteCategory[] = [
@@ -17,7 +19,7 @@ export const ALLOWED_EXTERNAL_SITE_CATEGORIES: ExternalSiteCategory[] = [
   'Custom Integration',
 ];
 
-export const ALLOWED_WEBHOOK_EVENTS: WebhookEventType[] = [
+export const DEFAULT_WEBHOOK_EVENTS: string[] = [
   'reservation.created',
   'guest.checked_in',
   'guest.checked_out',
@@ -31,6 +33,97 @@ export const ALLOWED_STORAGE_MIMES: Array<'image/jpeg' | 'image/png' | 'image/we
   'image/webp',
 ];
 
+export const ALLOWED_CUSTOM_SECTIONS: CustomSettingSection[] = [
+  'general',
+  'external',
+  'storage',
+  'email',
+  'payments',
+  'security',
+  'custom',
+];
+
+export const ALLOWED_CUSTOM_VALUE_TYPES: CustomSettingValueType[] = [
+  'text',
+  'number',
+  'boolean',
+  'url',
+  'json',
+];
+
+export const ALLOWED_ENV_CATEGORIES: EnvVarStatusItem['category'][] = [
+  'Supabase Storage',
+  'Email & Notifications',
+  'AI Services',
+  'Payments',
+  'Core & Security',
+  'Custom Integration',
+];
+
+export function normalizeWebhookEventName(raw: unknown): string | null {
+  const cleaned = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_.-]/g, '')
+    .slice(0, 48);
+  if (cleaned.length < 2) return null;
+  return cleaned;
+}
+
+export function validateEnvVarName(raw: unknown): string {
+  const cleaned = String(raw || '').trim().toUpperCase();
+  if (!/^[A-Z][A-Z0-9_]{1,63}$/.test(cleaned)) {
+    throw new Error(
+      'Environment variable name must start with a letter and use only uppercase letters, digits, and underscores (e.g. STRIPE_SECRET_KEY).'
+    );
+  }
+  return cleaned;
+}
+
+export function validateCustomSettingKey(raw: unknown): string {
+  const cleaned = String(raw || '').trim();
+  if (!/^[a-zA-Z][a-zA-Z0-9_.-]{1,63}$/.test(cleaned)) {
+    throw new Error(
+      'Setting key must start with a letter and use only letters, digits, dots, underscores, or hyphens.'
+    );
+  }
+  return cleaned;
+}
+
+export function coerceCustomSettingValue(
+  valueType: CustomSettingValueType,
+  raw: unknown
+): string | number | boolean {
+  if (valueType === 'boolean') {
+    if (typeof raw === 'boolean') return raw;
+    const str = String(raw ?? '').trim().toLowerCase();
+    return str === 'true' || str === '1' || str === 'yes';
+  }
+  if (valueType === 'number') {
+    const n = Number(raw);
+    if (!Number.isFinite(n)) {
+      throw new Error('Provide a valid numeric value.');
+    }
+    return n;
+  }
+  if (valueType === 'url') {
+    const str = String(raw ?? '').trim();
+    if (!str) return '';
+    return validateSafeExternalUrl(str, false);
+  }
+  if (valueType === 'json') {
+    const str = typeof raw === 'string' ? raw.trim() : JSON.stringify(raw ?? {});
+    if (!str) return '{}';
+    try {
+      const parsed = JSON.parse(str);
+      return JSON.stringify(parsed);
+    } catch {
+      throw new Error('Value must be valid JSON.');
+    }
+  }
+  return String(raw ?? '').trim().slice(0, 1000);
+}
+
 export function createDefaultPaymentGateways(): PaymentGatewaySetting[] {
   return [
     {
@@ -40,6 +133,7 @@ export function createDefaultPaymentGateways(): PaymentGatewaySetting[] {
       mode: 'Test',
       settlementCurrency: 'NGN',
       envSecretName: 'PAYSTACK_SECRET_KEY',
+      notes: 'Primary online card & transfer gateway.',
     },
     {
       id: 'pg_flutterwave',
@@ -48,6 +142,7 @@ export function createDefaultPaymentGateways(): PaymentGatewaySetting[] {
       mode: 'Test',
       settlementCurrency: 'NGN',
       envSecretName: 'FLUTTERWAVE_SECRET_KEY',
+      notes: 'Secondary online checkout provider.',
     },
     {
       id: 'pg_moniepoint',
@@ -118,6 +213,11 @@ export function createDefaultSystemSettings(): SystemSettingsConfig {
     },
     paymentGateways: createDefaultPaymentGateways(),
     externalSites: [],
+    customWebhookEvents: [],
+    storageProfiles: [],
+    emailProfiles: [],
+    customEnvVars: [],
+    customSettings: [],
     security: {
       mfaRequiredForPrivileged: true,
       sessionIdleTimeoutMinutes: 30,
@@ -152,11 +252,17 @@ export function ensureSystemSettings(
       ...defaults.email,
       ...(raw.email || {}),
     },
-    paymentGateways:
-      Array.isArray(raw.paymentGateways) && raw.paymentGateways.length > 0
-        ? raw.paymentGateways
-        : defaults.paymentGateways,
+    paymentGateways: Array.isArray(raw.paymentGateways)
+      ? raw.paymentGateways
+      : defaults.paymentGateways,
     externalSites: Array.isArray(raw.externalSites) ? raw.externalSites : [],
+    customWebhookEvents: Array.isArray(raw.customWebhookEvents)
+      ? raw.customWebhookEvents
+      : [],
+    storageProfiles: Array.isArray(raw.storageProfiles) ? raw.storageProfiles : [],
+    emailProfiles: Array.isArray(raw.emailProfiles) ? raw.emailProfiles : [],
+    customEnvVars: Array.isArray(raw.customEnvVars) ? raw.customEnvVars : [],
+    customSettings: Array.isArray(raw.customSettings) ? raw.customSettings : [],
     security: {
       ...defaults.security,
       ...(raw.security || {}),
@@ -189,36 +295,44 @@ function checkEnvItem(
   category: EnvVarStatusItem['category'],
   description: string,
   required: boolean,
-  fallbackName?: string
+  fallbackName?: string,
+  meta?: { id?: string; isCustom?: boolean }
 ): EnvVarStatusItem {
   const primaryStatus = classifyEnvValue(process.env[name]);
   if (primaryStatus !== 'missing' || !fallbackName) {
     return {
+      id: meta?.id,
       name,
       category,
       description,
       required,
       status: primaryStatus,
       fallbackUsed: null,
+      isCustom: meta?.isCustom,
     };
   }
   const fallbackStatus = classifyEnvValue(process.env[fallbackName]);
   return {
+    id: meta?.id,
     name,
     category,
     description,
     required,
     status: fallbackStatus,
     fallbackUsed: fallbackStatus !== 'missing' ? fallbackName : null,
+    isCustom: meta?.isCustom,
   };
 }
 
 /**
  * Returns strictly non-secret presence statuses for Render / server environment
- * variables. Never returns secret values, prefixes, or lengths.
+ * variables (built-in plus Super Admin–registered custom variable names).
+ * Never returns secret values, prefixes, or lengths.
  */
-export function getEnvironmentIntegrationChecklist(): EnvVarStatusItem[] {
-  return [
+export function getEnvironmentIntegrationChecklist(
+  customEnvVars: CustomEnvVarDefinition[] = []
+): EnvVarStatusItem[] {
+  const builtIns: EnvVarStatusItem[] = [
     checkEnvItem(
       'SUPABASE_URL',
       'Supabase Storage',
@@ -302,11 +416,30 @@ export function getEnvironmentIntegrationChecklist(): EnvVarStatusItem[] {
       false
     ),
   ];
+
+  const builtInNames = new Set(builtIns.map((b) => b.name));
+  const extras: EnvVarStatusItem[] = [];
+  for (const def of customEnvVars) {
+    if (builtInNames.has(def.name)) continue;
+    extras.push(
+      checkEnvItem(def.name, def.category, def.description, def.required, undefined, {
+        id: def.id,
+        isCustom: true,
+      })
+    );
+  }
+  return [...builtIns, ...extras];
 }
 
 function isBlockedIpAddress(ip: string): boolean {
   const normalized = ip.toLowerCase();
-  if (normalized === '::1' || normalized === '::' || normalized.startsWith('fe80:') || normalized.startsWith('fc') || normalized.startsWith('fd')) {
+  if (
+    normalized === '::1' ||
+    normalized === '::' ||
+    normalized.startsWith('fe80:') ||
+    normalized.startsWith('fc') ||
+    normalized.startsWith('fd')
+  ) {
     return true;
   }
   const v4Match = normalized.startsWith('::ffff:') ? normalized.slice(7) : normalized;
@@ -324,10 +457,6 @@ function isBlockedIpAddress(ip: string): boolean {
   return false;
 }
 
-/**
- * Validates an external site or webhook URL and blocks unsafe schemes and
- * internal/loopback/metadata hostnames.
- */
 export function validateSafeExternalUrl(rawUrl: string, requireHttps = true): string {
   const trimmed = String(rawUrl || '').trim();
   if (!trimmed) return '';
@@ -366,10 +495,6 @@ export function validateSafeExternalUrl(rawUrl: string, requireHttps = true): st
   return parsed.toString();
 }
 
-/**
- * Performs DNS resolution check before an outbound webhook test request to
- * prevent SSRF / DNS rebinding against private or loopback addresses.
- */
 export async function assertSafePublicWebhookTarget(rawUrl: string): Promise<URL> {
   const validated = validateSafeExternalUrl(rawUrl, true);
   const parsed = new URL(validated);

@@ -7492,7 +7492,7 @@ var ALLOWED_EXTERNAL_SITE_CATEGORIES = [
   "CRM & Analytics",
   "Custom Integration"
 ];
-var ALLOWED_WEBHOOK_EVENTS = [
+var DEFAULT_WEBHOOK_EVENTS = [
   "reservation.created",
   "guest.checked_in",
   "guest.checked_out",
@@ -7504,6 +7504,83 @@ var ALLOWED_STORAGE_MIMES = [
   "image/png",
   "image/webp"
 ];
+var ALLOWED_CUSTOM_SECTIONS = [
+  "general",
+  "external",
+  "storage",
+  "email",
+  "payments",
+  "security",
+  "custom"
+];
+var ALLOWED_CUSTOM_VALUE_TYPES = [
+  "text",
+  "number",
+  "boolean",
+  "url",
+  "json"
+];
+var ALLOWED_ENV_CATEGORIES = [
+  "Supabase Storage",
+  "Email & Notifications",
+  "AI Services",
+  "Payments",
+  "Core & Security",
+  "Custom Integration"
+];
+function normalizeWebhookEventName(raw) {
+  const cleaned = String(raw || "").trim().toLowerCase().replace(/[^a-z0-9_.-]/g, "").slice(0, 48);
+  if (cleaned.length < 2) return null;
+  return cleaned;
+}
+function validateEnvVarName(raw) {
+  const cleaned = String(raw || "").trim().toUpperCase();
+  if (!/^[A-Z][A-Z0-9_]{1,63}$/.test(cleaned)) {
+    throw new Error(
+      "Environment variable name must start with a letter and use only uppercase letters, digits, and underscores (e.g. STRIPE_SECRET_KEY)."
+    );
+  }
+  return cleaned;
+}
+function validateCustomSettingKey(raw) {
+  const cleaned = String(raw || "").trim();
+  if (!/^[a-zA-Z][a-zA-Z0-9_.-]{1,63}$/.test(cleaned)) {
+    throw new Error(
+      "Setting key must start with a letter and use only letters, digits, dots, underscores, or hyphens."
+    );
+  }
+  return cleaned;
+}
+function coerceCustomSettingValue(valueType, raw) {
+  if (valueType === "boolean") {
+    if (typeof raw === "boolean") return raw;
+    const str = String(raw ?? "").trim().toLowerCase();
+    return str === "true" || str === "1" || str === "yes";
+  }
+  if (valueType === "number") {
+    const n = Number(raw);
+    if (!Number.isFinite(n)) {
+      throw new Error("Provide a valid numeric value.");
+    }
+    return n;
+  }
+  if (valueType === "url") {
+    const str = String(raw ?? "").trim();
+    if (!str) return "";
+    return validateSafeExternalUrl(str, false);
+  }
+  if (valueType === "json") {
+    const str = typeof raw === "string" ? raw.trim() : JSON.stringify(raw ?? {});
+    if (!str) return "{}";
+    try {
+      const parsed = JSON.parse(str);
+      return JSON.stringify(parsed);
+    } catch {
+      throw new Error("Value must be valid JSON.");
+    }
+  }
+  return String(raw ?? "").trim().slice(0, 1e3);
+}
 function createDefaultPaymentGateways() {
   return [
     {
@@ -7512,7 +7589,8 @@ function createDefaultPaymentGateways() {
       enabled: true,
       mode: "Test",
       settlementCurrency: "NGN",
-      envSecretName: "PAYSTACK_SECRET_KEY"
+      envSecretName: "PAYSTACK_SECRET_KEY",
+      notes: "Primary online card & transfer gateway."
     },
     {
       id: "pg_flutterwave",
@@ -7520,7 +7598,8 @@ function createDefaultPaymentGateways() {
       enabled: false,
       mode: "Test",
       settlementCurrency: "NGN",
-      envSecretName: "FLUTTERWAVE_SECRET_KEY"
+      envSecretName: "FLUTTERWAVE_SECRET_KEY",
+      notes: "Secondary online checkout provider."
     },
     {
       id: "pg_moniepoint",
@@ -7584,6 +7663,11 @@ function createDefaultSystemSettings() {
     },
     paymentGateways: createDefaultPaymentGateways(),
     externalSites: [],
+    customWebhookEvents: [],
+    storageProfiles: [],
+    emailProfiles: [],
+    customEnvVars: [],
+    customSettings: [],
     security: {
       mfaRequiredForPrivileged: true,
       sessionIdleTimeoutMinutes: 30,
@@ -7611,8 +7695,13 @@ function ensureSystemSettings(raw) {
       ...defaults.email,
       ...raw.email || {}
     },
-    paymentGateways: Array.isArray(raw.paymentGateways) && raw.paymentGateways.length > 0 ? raw.paymentGateways : defaults.paymentGateways,
+    paymentGateways: Array.isArray(raw.paymentGateways) ? raw.paymentGateways : defaults.paymentGateways,
     externalSites: Array.isArray(raw.externalSites) ? raw.externalSites : [],
+    customWebhookEvents: Array.isArray(raw.customWebhookEvents) ? raw.customWebhookEvents : [],
+    storageProfiles: Array.isArray(raw.storageProfiles) ? raw.storageProfiles : [],
+    emailProfiles: Array.isArray(raw.emailProfiles) ? raw.emailProfiles : [],
+    customEnvVars: Array.isArray(raw.customEnvVars) ? raw.customEnvVars : [],
+    customSettings: Array.isArray(raw.customSettings) ? raw.customSettings : [],
     security: {
       ...defaults.security,
       ...raw.security || {},
@@ -7630,30 +7719,34 @@ function classifyEnvValue(raw) {
   }
   return "configured";
 }
-function checkEnvItem(name, category, description, required, fallbackName) {
+function checkEnvItem(name, category, description, required, fallbackName, meta) {
   const primaryStatus = classifyEnvValue(process.env[name]);
   if (primaryStatus !== "missing" || !fallbackName) {
     return {
+      id: meta?.id,
       name,
       category,
       description,
       required,
       status: primaryStatus,
-      fallbackUsed: null
+      fallbackUsed: null,
+      isCustom: meta?.isCustom
     };
   }
   const fallbackStatus = classifyEnvValue(process.env[fallbackName]);
   return {
+    id: meta?.id,
     name,
     category,
     description,
     required,
     status: fallbackStatus,
-    fallbackUsed: fallbackStatus !== "missing" ? fallbackName : null
+    fallbackUsed: fallbackStatus !== "missing" ? fallbackName : null,
+    isCustom: meta?.isCustom
   };
 }
-function getEnvironmentIntegrationChecklist() {
-  return [
+function getEnvironmentIntegrationChecklist(customEnvVars = []) {
+  const builtIns = [
     checkEnvItem(
       "SUPABASE_URL",
       "Supabase Storage",
@@ -7737,6 +7830,18 @@ function getEnvironmentIntegrationChecklist() {
       false
     )
   ];
+  const builtInNames = new Set(builtIns.map((b) => b.name));
+  const extras = [];
+  for (const def of customEnvVars) {
+    if (builtInNames.has(def.name)) continue;
+    extras.push(
+      checkEnvItem(def.name, def.category, def.description, def.required, void 0, {
+        id: def.id,
+        isCustom: true
+      })
+    );
+  }
+  return [...builtIns, ...extras];
 }
 function isBlockedIpAddress(ip) {
   const normalized = ip.toLowerCase();
@@ -11619,7 +11724,7 @@ function registerExtendedRoutes(router, requireStaff) {
   const buildSettingsPayload = (db, req) => {
     const settings = ensureSystemSettings(db.systemSettings);
     const supabaseStatus = getSupabaseConfig();
-    const envChecklist = getEnvironmentIntegrationChecklist();
+    const envChecklist = getEnvironmentIntegrationChecklist(settings.customEnvVars);
     const resendItem = envChecklist.find((i) => i.name === "RESEND_API_KEY");
     return {
       settings,
@@ -11816,6 +11921,16 @@ function registerExtendedRoutes(router, requireStaff) {
               next.security.allowedCorsOrigins = Array.from(new Set(validated));
             }
           }
+          if (Array.isArray(body.customWebhookEvents)) {
+            const normalizedEvents = [];
+            for (const rawEv of body.customWebhookEvents.slice(0, 40)) {
+              const norm = normalizeWebhookEventName(rawEv);
+              if (norm && !DEFAULT_WEBHOOK_EVENTS.includes(norm)) {
+                normalizedEvents.push(norm);
+              }
+            }
+            next.customWebhookEvents = Array.from(new Set(normalizedEvents));
+          }
           next.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
           next.updatedByName = actor.name;
           db.systemSettings = next;
@@ -11863,9 +11978,7 @@ function registerExtendedRoutes(router, requireStaff) {
         const eventsRaw = Array.isArray(body.events) ? body.events : [];
         const events = Array.from(
           new Set(
-            eventsRaw.filter(
-              (e) => ALLOWED_WEBHOOK_EVENTS.includes(e)
-            )
+            eventsRaw.map((e) => normalizeWebhookEventName(e)).filter(Boolean)
           )
         );
         const notes = sanitizePlainText(body.notes || "", 260);
@@ -11936,9 +12049,7 @@ function registerExtendedRoutes(router, requireStaff) {
           const nextCategory = categoryRaw && ALLOWED_EXTERNAL_SITE_CATEGORIES.includes(categoryRaw) ? categoryRaw : existing.category;
           const nextEvents = Array.isArray(body.events) ? Array.from(
             new Set(
-              body.events.filter(
-                (e) => ALLOWED_WEBHOOK_EVENTS.includes(e)
-              )
+              body.events.map((e) => normalizeWebhookEventName(e)).filter(Boolean)
             )
           ) : existing.events;
           const nowIso = (/* @__PURE__ */ new Date()).toISOString();
@@ -12235,6 +12346,622 @@ function registerExtendedRoutes(router, requireStaff) {
           ok: false,
           configured: true,
           message: err instanceof Error ? err.message : "Unable to reach email provider."
+        });
+      }
+    }
+  );
+  router.post(
+    "/staff/settings/payment-gateways",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      const body = req.body ?? {};
+      const provider = sanitizePlainText(body.provider, 60);
+      if (provider.length < 2) {
+        res.status(400).json({ error: "Enter a payment provider name (at least 2 characters)." });
+        return;
+      }
+      try {
+        const envSecretName = body.envSecretName ? validateEnvVarName(body.envSecretName) : void 0;
+        const created = await withTransaction((db) => {
+          const settings = ensureSystemSettings(db.systemSettings);
+          const entry = {
+            id: `pg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            provider,
+            enabled: body.enabled !== false,
+            mode: body.mode === "Live" ? "Live" : "Test",
+            settlementCurrency: sanitizePlainText(body.settlementCurrency || "NGN", 8).toUpperCase() || "NGN",
+            ...envSecretName ? { envSecretName } : {},
+            notes: sanitizePlainText(body.notes || "", 200),
+            isCustom: true
+          };
+          settings.paymentGateways.push(entry);
+          settings.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+          settings.updatedByName = actor.name;
+          db.systemSettings = settings;
+          recordSecurityAudit(db, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: actor.branchId || "br_vi",
+            action: "Payment Gateway Added",
+            resourceType: "PaymentGatewaySetting",
+            resourceId: entry.id,
+            summary: `${actor.name} added payment gateway "${entry.provider}" (${entry.mode}).`,
+            ipAddress: req.ip
+          });
+          return entry;
+        });
+        res.status(201).json({ gateway: created, ...buildSettingsPayload(getDbSnapshot(), req) });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to add payment gateway."
+        });
+      }
+    }
+  );
+  router.patch(
+    "/staff/settings/payment-gateways/:id",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      const body = req.body ?? {};
+      try {
+        const updated = await withTransaction((db) => {
+          const settings = ensureSystemSettings(db.systemSettings);
+          const idx = settings.paymentGateways.findIndex((g) => g.id === req.params.id);
+          if (idx === -1) throw new Error("Payment gateway not found.");
+          const existing = settings.paymentGateways[idx];
+          const envSecretName = body.envSecretName !== void 0 ? String(body.envSecretName || "").trim() ? validateEnvVarName(body.envSecretName) : void 0 : existing.envSecretName;
+          const next = {
+            ...existing,
+            provider: body.provider !== void 0 ? sanitizePlainText(body.provider, 60) || existing.provider : existing.provider,
+            enabled: typeof body.enabled === "boolean" ? body.enabled : existing.enabled,
+            mode: body.mode === "Live" || body.mode === "Test" ? body.mode : existing.mode,
+            settlementCurrency: body.settlementCurrency !== void 0 ? sanitizePlainText(body.settlementCurrency, 8).toUpperCase() || existing.settlementCurrency : existing.settlementCurrency,
+            envSecretName,
+            notes: body.notes !== void 0 ? sanitizePlainText(body.notes, 200) : existing.notes
+          };
+          settings.paymentGateways[idx] = next;
+          settings.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+          settings.updatedByName = actor.name;
+          db.systemSettings = settings;
+          recordSecurityAudit(db, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: actor.branchId || "br_vi",
+            action: "Payment Gateway Updated",
+            resourceType: "PaymentGatewaySetting",
+            resourceId: next.id,
+            summary: `${actor.name} updated payment gateway "${next.provider}" (enabled=${next.enabled}, mode=${next.mode}).`,
+            ipAddress: req.ip
+          });
+          return next;
+        });
+        res.json({ gateway: updated, ...buildSettingsPayload(getDbSnapshot(), req) });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to update payment gateway."
+        });
+      }
+    }
+  );
+  router.delete(
+    "/staff/settings/payment-gateways/:id",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      try {
+        await withTransaction((db) => {
+          const settings = ensureSystemSettings(db.systemSettings);
+          const idx = settings.paymentGateways.findIndex((g) => g.id === req.params.id);
+          if (idx === -1) throw new Error("Payment gateway not found.");
+          const [removed] = settings.paymentGateways.splice(idx, 1);
+          settings.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+          settings.updatedByName = actor.name;
+          db.systemSettings = settings;
+          recordSecurityAudit(db, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: actor.branchId || "br_vi",
+            action: "Payment Gateway Removed",
+            resourceType: "PaymentGatewaySetting",
+            resourceId: removed.id,
+            summary: `${actor.name} removed payment gateway "${removed.provider}".`,
+            ipAddress: req.ip
+          });
+        });
+        res.json({ ok: true, ...buildSettingsPayload(getDbSnapshot(), req) });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to remove payment gateway."
+        });
+      }
+    }
+  );
+  router.post(
+    "/staff/settings/custom",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      const body = req.body ?? {};
+      try {
+        const key = validateCustomSettingKey(body.key);
+        const label = sanitizePlainText(body.label || key, 100);
+        const sectionRaw = String(body.section || "custom");
+        const section = ALLOWED_CUSTOM_SECTIONS.includes(sectionRaw) ? sectionRaw : "custom";
+        const valueTypeRaw = String(body.valueType || "text");
+        const valueType = ALLOWED_CUSTOM_VALUE_TYPES.includes(valueTypeRaw) ? valueTypeRaw : "text";
+        const value = coerceCustomSettingValue(valueType, body.value);
+        const description = sanitizePlainText(body.description || "", 240);
+        const created = await withTransaction((db) => {
+          const settings = ensureSystemSettings(db.systemSettings);
+          const duplicate = settings.customSettings.find(
+            (s) => s.section === section && s.key.toLowerCase() === key.toLowerCase()
+          );
+          if (duplicate) {
+            throw new Error(`Setting key "${key}" already exists in the "${section}" section.`);
+          }
+          const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+          const entry = {
+            id: `cs_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            section,
+            key,
+            label,
+            valueType,
+            value,
+            description,
+            updatedAt: nowIso,
+            updatedByName: actor.name
+          };
+          settings.customSettings.unshift(entry);
+          settings.updatedAt = nowIso;
+          settings.updatedByName = actor.name;
+          db.systemSettings = settings;
+          recordSecurityAudit(db, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: actor.branchId || "br_vi",
+            action: "Custom Setting Added",
+            resourceType: "CustomSettingRecord",
+            resourceId: `${section}:${key}`,
+            summary: `${actor.name} added custom setting "${label}" (${section}.${key}).`,
+            ipAddress: req.ip
+          });
+          return entry;
+        });
+        res.status(201).json({ customSetting: created, ...buildSettingsPayload(getDbSnapshot(), req) });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to add custom setting."
+        });
+      }
+    }
+  );
+  router.patch(
+    "/staff/settings/custom/:id",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      const body = req.body ?? {};
+      try {
+        const updated = await withTransaction((db) => {
+          const settings = ensureSystemSettings(db.systemSettings);
+          const idx = settings.customSettings.findIndex((s) => s.id === req.params.id);
+          if (idx === -1) throw new Error("Custom setting not found.");
+          const existing = settings.customSettings[idx];
+          const nextSectionRaw = body.section;
+          const nextSection = nextSectionRaw && ALLOWED_CUSTOM_SECTIONS.includes(nextSectionRaw) ? nextSectionRaw : existing.section;
+          const nextTypeRaw = body.valueType;
+          const nextType = nextTypeRaw && ALLOWED_CUSTOM_VALUE_TYPES.includes(nextTypeRaw) ? nextTypeRaw : existing.valueType;
+          const nextKey = body.key !== void 0 ? validateCustomSettingKey(body.key) : existing.key;
+          const conflict = settings.customSettings.find(
+            (s) => s.id !== existing.id && s.section === nextSection && s.key.toLowerCase() === nextKey.toLowerCase()
+          );
+          if (conflict) {
+            throw new Error(`Setting key "${nextKey}" already exists in "${nextSection}".`);
+          }
+          const nextValue = body.value !== void 0 ? coerceCustomSettingValue(nextType, body.value) : coerceCustomSettingValue(nextType, existing.value);
+          const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+          const next = {
+            ...existing,
+            section: nextSection,
+            key: nextKey,
+            label: body.label !== void 0 ? sanitizePlainText(body.label, 100) || existing.label : existing.label,
+            valueType: nextType,
+            value: nextValue,
+            description: body.description !== void 0 ? sanitizePlainText(body.description, 240) : existing.description,
+            updatedAt: nowIso,
+            updatedByName: actor.name
+          };
+          settings.customSettings[idx] = next;
+          settings.updatedAt = nowIso;
+          settings.updatedByName = actor.name;
+          db.systemSettings = settings;
+          recordSecurityAudit(db, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: actor.branchId || "br_vi",
+            action: "Custom Setting Updated",
+            resourceType: "CustomSettingRecord",
+            resourceId: `${next.section}:${next.key}`,
+            summary: `${actor.name} updated custom setting "${next.label}" (${next.section}.${next.key}).`,
+            ipAddress: req.ip
+          });
+          return next;
+        });
+        res.json({ customSetting: updated, ...buildSettingsPayload(getDbSnapshot(), req) });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to update custom setting."
+        });
+      }
+    }
+  );
+  router.delete(
+    "/staff/settings/custom/:id",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      try {
+        await withTransaction((db) => {
+          const settings = ensureSystemSettings(db.systemSettings);
+          const idx = settings.customSettings.findIndex((s) => s.id === req.params.id);
+          if (idx === -1) throw new Error("Custom setting not found.");
+          const [removed] = settings.customSettings.splice(idx, 1);
+          settings.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+          settings.updatedByName = actor.name;
+          db.systemSettings = settings;
+          recordSecurityAudit(db, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: actor.branchId || "br_vi",
+            action: "Custom Setting Deleted",
+            resourceType: "CustomSettingRecord",
+            resourceId: `${removed.section}:${removed.key}`,
+            summary: `${actor.name} removed custom setting "${removed.label}".`,
+            ipAddress: req.ip
+          });
+        });
+        res.json({ ok: true, ...buildSettingsPayload(getDbSnapshot(), req) });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to delete custom setting."
+        });
+      }
+    }
+  );
+  router.post(
+    "/staff/settings/env-vars",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      const body = req.body ?? {};
+      try {
+        const name = validateEnvVarName(body.name);
+        const catRaw = String(body.category || "Custom Integration");
+        const category = ALLOWED_ENV_CATEGORIES.includes(catRaw) ? catRaw : "Custom Integration";
+        const description = sanitizePlainText(body.description || "Server-side integration variable.", 220);
+        const required = Boolean(body.required);
+        const created = await withTransaction((db) => {
+          const settings = ensureSystemSettings(db.systemSettings);
+          const existingList = getEnvironmentIntegrationChecklist(settings.customEnvVars);
+          if (existingList.some((e) => e.name === name)) {
+            throw new Error(`Environment variable "${name}" is already tracked.`);
+          }
+          const entry = {
+            id: `env_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            name,
+            category,
+            description,
+            required
+          };
+          settings.customEnvVars.push(entry);
+          settings.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+          settings.updatedByName = actor.name;
+          db.systemSettings = settings;
+          recordSecurityAudit(db, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: actor.branchId || "br_vi",
+            action: "Tracked Env Var Added",
+            resourceType: "CustomEnvVarDefinition",
+            resourceId: name,
+            summary: `${actor.name} registered env var "${name}" for server status tracking.`,
+            ipAddress: req.ip
+          });
+          return entry;
+        });
+        res.status(201).json({ envVar: created, ...buildSettingsPayload(getDbSnapshot(), req) });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to register environment variable."
+        });
+      }
+    }
+  );
+  router.delete(
+    "/staff/settings/env-vars/:id",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      try {
+        await withTransaction((db) => {
+          const settings = ensureSystemSettings(db.systemSettings);
+          const idx = settings.customEnvVars.findIndex((e) => e.id === req.params.id);
+          if (idx === -1) throw new Error("Custom environment variable not found.");
+          const [removed] = settings.customEnvVars.splice(idx, 1);
+          settings.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+          settings.updatedByName = actor.name;
+          db.systemSettings = settings;
+          recordSecurityAudit(db, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: actor.branchId || "br_vi",
+            action: "Tracked Env Var Removed",
+            resourceType: "CustomEnvVarDefinition",
+            resourceId: removed.name,
+            summary: `${actor.name} removed tracked env var "${removed.name}".`,
+            ipAddress: req.ip
+          });
+        });
+        res.json({ ok: true, ...buildSettingsPayload(getDbSnapshot(), req) });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to remove environment variable."
+        });
+      }
+    }
+  );
+  router.post(
+    "/staff/settings/storage-profiles",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      const body = req.body ?? {};
+      const label = sanitizePlainText(body.label, 80);
+      const bucketName = sanitizePlainText(body.bucketName, 80);
+      const tableName = sanitizePlainText(body.tableName || "", 80);
+      if (label.length < 2 || bucketName.length < 2) {
+        res.status(400).json({ error: "Provide a profile label and bucket name." });
+        return;
+      }
+      const provider = body.provider === "Local Encrypted Store" || body.provider === "S3 Compatible" ? body.provider : "Supabase Storage";
+      try {
+        const created = await withTransaction((db) => {
+          const settings = ensureSystemSettings(db.systemSettings);
+          const isDefault = Boolean(body.isDefault);
+          if (isDefault) {
+            settings.storageProfiles = settings.storageProfiles.map((p) => ({
+              ...p,
+              isDefault: false
+            }));
+          }
+          const entry = {
+            id: `stp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            label,
+            bucketName,
+            tableName,
+            provider,
+            useSignedUrls: Boolean(body.useSignedUrls),
+            isDefault,
+            notes: sanitizePlainText(body.notes || "", 200)
+          };
+          settings.storageProfiles.push(entry);
+          settings.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+          settings.updatedByName = actor.name;
+          db.systemSettings = settings;
+          recordSecurityAudit(db, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: actor.branchId || "br_vi",
+            action: "Storage Profile Added",
+            resourceType: "StorageBucketProfile",
+            resourceId: entry.id,
+            summary: `${actor.name} added storage profile "${entry.label}" (${entry.bucketName}).`,
+            ipAddress: req.ip
+          });
+          return entry;
+        });
+        res.status(201).json({ profile: created, ...buildSettingsPayload(getDbSnapshot(), req) });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to add storage profile."
+        });
+      }
+    }
+  );
+  router.patch(
+    "/staff/settings/storage-profiles/:id",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      const body = req.body ?? {};
+      try {
+        const updated = await withTransaction((db) => {
+          const settings = ensureSystemSettings(db.systemSettings);
+          const idx = settings.storageProfiles.findIndex((p) => p.id === req.params.id);
+          if (idx === -1) throw new Error("Storage profile not found.");
+          if (body.isDefault === true) {
+            settings.storageProfiles = settings.storageProfiles.map((p) => ({
+              ...p,
+              isDefault: false
+            }));
+          }
+          const existing = settings.storageProfiles[idx];
+          const next = {
+            ...existing,
+            label: body.label !== void 0 ? sanitizePlainText(body.label, 80) || existing.label : existing.label,
+            bucketName: body.bucketName !== void 0 ? sanitizePlainText(body.bucketName, 80) || existing.bucketName : existing.bucketName,
+            tableName: body.tableName !== void 0 ? sanitizePlainText(body.tableName, 80) : existing.tableName,
+            provider: body.provider === "Local Encrypted Store" || body.provider === "S3 Compatible" || body.provider === "Supabase Storage" ? body.provider : existing.provider,
+            useSignedUrls: typeof body.useSignedUrls === "boolean" ? body.useSignedUrls : existing.useSignedUrls,
+            isDefault: typeof body.isDefault === "boolean" ? body.isDefault : existing.isDefault,
+            notes: body.notes !== void 0 ? sanitizePlainText(body.notes, 200) : existing.notes
+          };
+          settings.storageProfiles[idx] = next;
+          settings.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+          settings.updatedByName = actor.name;
+          db.systemSettings = settings;
+          return next;
+        });
+        res.json({ profile: updated, ...buildSettingsPayload(getDbSnapshot(), req) });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to update storage profile."
+        });
+      }
+    }
+  );
+  router.delete(
+    "/staff/settings/storage-profiles/:id",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      try {
+        await withTransaction((db) => {
+          const settings = ensureSystemSettings(db.systemSettings);
+          const idx = settings.storageProfiles.findIndex((p) => p.id === req.params.id);
+          if (idx === -1) throw new Error("Storage profile not found.");
+          settings.storageProfiles.splice(idx, 1);
+          settings.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+          settings.updatedByName = actor.name;
+          db.systemSettings = settings;
+        });
+        res.json({ ok: true, ...buildSettingsPayload(getDbSnapshot(), req) });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to delete storage profile."
+        });
+      }
+    }
+  );
+  router.post(
+    "/staff/settings/email-profiles",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      const body = req.body ?? {};
+      const label = sanitizePlainText(body.label, 80);
+      const fromAddress = String(body.fromAddress || "").trim().toLowerCase();
+      const replyToAddress = String(body.replyToAddress || "").trim().toLowerCase();
+      if (label.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(fromAddress)) {
+        res.status(400).json({ error: "Provide a profile label and a valid From email address." });
+        return;
+      }
+      if (replyToAddress && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(replyToAddress)) {
+        res.status(400).json({ error: "Provide a valid Reply-To email address." });
+        return;
+      }
+      try {
+        const created = await withTransaction((db) => {
+          const settings = ensureSystemSettings(db.systemSettings);
+          const isDefault = Boolean(body.isDefault);
+          if (isDefault) {
+            settings.emailProfiles = settings.emailProfiles.map((p) => ({
+              ...p,
+              isDefault: false
+            }));
+          }
+          const entry = {
+            id: `emp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            label,
+            senderName: sanitizePlainText(body.senderName || label, 80),
+            fromAddress,
+            replyToAddress,
+            purpose: sanitizePlainText(body.purpose || "", 180),
+            isDefault
+          };
+          settings.emailProfiles.push(entry);
+          settings.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+          settings.updatedByName = actor.name;
+          db.systemSettings = settings;
+          return entry;
+        });
+        res.status(201).json({ profile: created, ...buildSettingsPayload(getDbSnapshot(), req) });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to add email sender profile."
+        });
+      }
+    }
+  );
+  router.patch(
+    "/staff/settings/email-profiles/:id",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      const body = req.body ?? {};
+      try {
+        const updated = await withTransaction((db) => {
+          const settings = ensureSystemSettings(db.systemSettings);
+          const idx = settings.emailProfiles.findIndex((p) => p.id === req.params.id);
+          if (idx === -1) throw new Error("Email sender profile not found.");
+          if (body.isDefault === true) {
+            settings.emailProfiles = settings.emailProfiles.map((p) => ({
+              ...p,
+              isDefault: false
+            }));
+          }
+          const existing = settings.emailProfiles[idx];
+          const fromAddress = body.fromAddress !== void 0 ? String(body.fromAddress || "").trim().toLowerCase() : existing.fromAddress;
+          if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(fromAddress)) {
+            throw new Error("Provide a valid From email address.");
+          }
+          const replyToAddress = body.replyToAddress !== void 0 ? String(body.replyToAddress || "").trim().toLowerCase() : existing.replyToAddress;
+          if (replyToAddress && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(replyToAddress)) {
+            throw new Error("Provide a valid Reply-To email address.");
+          }
+          const next = {
+            ...existing,
+            label: body.label !== void 0 ? sanitizePlainText(body.label, 80) || existing.label : existing.label,
+            senderName: body.senderName !== void 0 ? sanitizePlainText(body.senderName, 80) || existing.senderName : existing.senderName,
+            fromAddress,
+            replyToAddress,
+            purpose: body.purpose !== void 0 ? sanitizePlainText(body.purpose, 180) : existing.purpose,
+            isDefault: typeof body.isDefault === "boolean" ? body.isDefault : existing.isDefault
+          };
+          settings.emailProfiles[idx] = next;
+          settings.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+          settings.updatedByName = actor.name;
+          db.systemSettings = settings;
+          return next;
+        });
+        res.json({ profile: updated, ...buildSettingsPayload(getDbSnapshot(), req) });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to update email sender profile."
+        });
+      }
+    }
+  );
+  router.delete(
+    "/staff/settings/email-profiles/:id",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      try {
+        await withTransaction((db) => {
+          const settings = ensureSystemSettings(db.systemSettings);
+          const idx = settings.emailProfiles.findIndex((p) => p.id === req.params.id);
+          if (idx === -1) throw new Error("Email sender profile not found.");
+          settings.emailProfiles.splice(idx, 1);
+          settings.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+          settings.updatedByName = actor.name;
+          db.systemSettings = settings;
+        });
+        res.json({ ok: true, ...buildSettingsPayload(getDbSnapshot(), req) });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to delete email sender profile."
         });
       }
     }

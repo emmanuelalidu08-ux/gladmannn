@@ -1597,12 +1597,59 @@ export type ExternalSiteCategory =
   | 'CRM & Analytics'
   | 'Custom Integration';
 
-export type WebhookEventType =
-  | 'reservation.created'
-  | 'guest.checked_in'
-  | 'guest.checked_out'
-  | 'payment.received'
-  | 'void.approved';
+export type WebhookEventType = string;
+
+export type CustomSettingSection =
+  | 'general'
+  | 'external'
+  | 'storage'
+  | 'email'
+  | 'payments'
+  | 'security'
+  | 'custom';
+
+export type CustomSettingValueType = 'text' | 'number' | 'boolean' | 'url' | 'json';
+
+export interface CustomSettingRecord {
+  id: string;
+  section: CustomSettingSection;
+  key: string;
+  label: string;
+  valueType: CustomSettingValueType;
+  value: string | number | boolean;
+  description: string;
+  updatedAt: string;
+  updatedByName: string;
+}
+
+export interface CustomEnvVarDefinition {
+  id: string;
+  name: string;
+  category: EnvVarStatusItem['category'];
+  description: string;
+  required: boolean;
+}
+
+export interface StorageBucketProfile {
+  id: string;
+  label: string;
+  bucketName: string;
+  tableName: string;
+  provider: 'Supabase Storage' | 'Local Encrypted Store' | 'S3 Compatible';
+  useSignedUrls: boolean;
+  isDefault: boolean;
+  notes: string;
+}
+
+export interface EmailSenderProfile {
+  id: string;
+  label: string;
+  senderName: string;
+  fromAddress: string;
+  replyToAddress: string;
+  purpose: string;
+  isDefault: boolean;
+}
 
 export interface ExternalSiteIntegration {
   id: string;
@@ -1624,17 +1671,13 @@ export interface ExternalSiteIntegration {
 
 export interface PaymentGatewaySetting {
   id: string;
-  provider:
-    | 'Paystack'
-    | 'Flutterwave'
-    | 'Moniepoint POS'
-    | 'Opay Business'
-    | 'Zenith NIBSS'
-    | 'GTBank Terminal';
+  provider: string;
   enabled: boolean;
   mode: 'Test' | 'Live';
   settlementCurrency: string;
   envSecretName?: string;
+  notes?: string;
+  isCustom?: boolean;
 }
 
 export interface SystemSettingsConfig {
@@ -1667,6 +1710,11 @@ export interface SystemSettingsConfig {
   };
   paymentGateways: PaymentGatewaySetting[];
   externalSites: ExternalSiteIntegration[];
+  customWebhookEvents: string[];
+  storageProfiles: StorageBucketProfile[];
+  emailProfiles: EmailSenderProfile[];
+  customEnvVars: CustomEnvVarDefinition[];
+  customSettings: CustomSettingRecord[];
   security: {
     mfaRequiredForPrivileged: boolean;
     sessionIdleTimeoutMinutes: number;
@@ -1680,12 +1728,20 @@ export interface SystemSettingsConfig {
 export type EnvVarStatusState = 'configured' | 'placeholder' | 'missing';
 
 export interface EnvVarStatusItem {
+  id?: string;
   name: string;
-  category: 'Supabase Storage' | 'Email & Notifications' | 'AI Services' | 'Payments' | 'Core & Security';
+  category:
+    | 'Supabase Storage'
+    | 'Email & Notifications'
+    | 'AI Services'
+    | 'Payments'
+    | 'Core & Security'
+    | 'Custom Integration';
   description: string;
   required: boolean;
   status: EnvVarStatusState;
   fallbackUsed?: string | null;
+  isCustom?: boolean;
 }
 
 export interface SystemSettingsPayload {

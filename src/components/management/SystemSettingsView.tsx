@@ -2,10 +2,12 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertCircle,
+  Check,
   CheckCircle2,
   Copy,
   CreditCard,
   Database,
+  Edit2,
   ExternalLink,
   Globe,
   HardDrive,
@@ -17,7 +19,9 @@ import {
   Save,
   Settings,
   ShieldCheck,
+  SlidersHorizontal,
   Trash2,
+  X,
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { formatLagosDateTime } from '../../lib/format';
@@ -31,13 +35,19 @@ import type {
   SystemSettingsPayload,
   WebhookEventType,
 } from '../../types/hotel';
+import {
+  CustomSettingsSectionPanel,
+  EmailProfilesPanel,
+  EnvVarRegistrarPanel,
+  StorageProfilesPanel,
+} from './SystemSettingsExtras';
 
 interface SystemSettingsViewProps {
   user: StaffUser;
   onRefresh: () => Promise<void>;
 }
 
-type SettingsTab = 'general' | 'external' | 'storage' | 'env' | 'email' | 'payments';
+type SettingsTab = 'general' | 'external' | 'storage' | 'env' | 'email' | 'payments' | 'custom';
 
 const EXTERNAL_CATEGORIES: ExternalSiteCategory[] = [
   'OTA / Booking Channel',
@@ -47,7 +57,7 @@ const EXTERNAL_CATEGORIES: ExternalSiteCategory[] = [
   'Custom Integration',
 ];
 
-const WEBHOOK_EVENTS: Array<{ key: WebhookEventType; label: string }> = [
+const DEFAULT_WEBHOOK_EVENTS: Array<{ key: string; label: string }> = [
   { key: 'reservation.created', label: 'Reservation Created' },
   { key: 'guest.checked_in', label: 'Guest Checked In' },
   { key: 'guest.checked_out', label: 'Guest Checked Out' },
@@ -71,7 +81,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err' | 'info'; text: string } | null>(null);
 
-  // External site form
+  // External site add & inline edit
   const [newSite, setNewSite] = useState({
     name: '',
     category: 'OTA / Booking Channel' as ExternalSiteCategory,
@@ -82,7 +92,21 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
     notes: '',
   });
   const [addingSite, setAddingSite] = useState(false);
+  const [editingSiteId, setEditingSiteId] = useState<string | null>(null);
+  const [siteEditDraft, setSiteEditDraft] = useState<Partial<ExternalSiteIntegration>>({});
+  const [customEventInput, setCustomEventInput] = useState('');
   const [pingingId, setPingingId] = useState<string | null>(null);
+
+  // Payment gateway add & inline edit
+  const [editingGatewayId, setEditingGatewayId] = useState<string | null>(null);
+  const [gatewayEditDraft, setGatewayEditDraft] = useState<Partial<PaymentGatewaySetting>>({});
+  const [newGateway, setNewGateway] = useState({
+    provider: '',
+    mode: 'Test' as 'Test' | 'Live',
+    settlementCurrency: 'NGN',
+    envSecretName: '',
+    notes: '',
+  });
 
   // Diagnostics
   const [testingStorage, setTestingStorage] = useState(false);
@@ -135,6 +159,18 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
     setCorsText((nextPayload.settings.security.allowedCorsOrigins || []).join('\n'));
   };
 
+  const availableWebhookEvents = useMemo(() => {
+    const custom = (payload?.settings.customWebhookEvents || []).map((ev) => ({
+      key: ev,
+      label: ev,
+      isCustom: true,
+    }));
+    return [
+      ...DEFAULT_WEBHOOK_EVENTS.map((e) => ({ ...e, isCustom: false })),
+      ...custom,
+    ];
+  }, [payload]);
+
   const handleSaveSection = async (
     section: 'general' | 'storage' | 'email' | 'paymentGateways' | 'security'
   ) => {
@@ -182,6 +218,35 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
     }
   };
 
+  const handleAddCustomWebhookEvent = async () => {
+    const cleaned = customEventInput.trim().toLowerCase().replace(/[^a-z0-9_.-]/g, '');
+    if (cleaned.length < 2) {
+      setFeedback({ type: 'err', text: 'Event name must be at least 2 characters (e.g. room.changed).' });
+      return;
+    }
+    const nextList = Array.from(
+      new Set([...(payload?.settings.customWebhookEvents || []), cleaned])
+    );
+    try {
+      const next = await api.updateSystemSettings({ customWebhookEvents: nextList });
+      applyServerPayload(next);
+      setCustomEventInput('');
+      setFeedback({ type: 'ok', text: `Added custom webhook event "${cleaned}".` });
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Unable to add event.' });
+    }
+  };
+
+  const handleRemoveCustomWebhookEvent = async (ev: string) => {
+    const nextList = (payload?.settings.customWebhookEvents || []).filter((x) => x !== ev);
+    try {
+      const next = await api.updateSystemSettings({ customWebhookEvents: nextList });
+      applyServerPayload(next);
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Unable to remove event.' });
+    }
+  };
+
   const handleAddExternalSite = async (e: React.FormEvent) => {
     e.preventDefault();
     setAddingSite(true);
@@ -206,6 +271,33 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
       });
     } finally {
       setAddingSite(false);
+    }
+  };
+
+  const handleSaveSiteEdit = async (id: string) => {
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const next = await api.updateExternalSite(id, {
+        name: siteEditDraft.name,
+        category: siteEditDraft.category,
+        siteUrl: siteEditDraft.siteUrl,
+        webhookUrl: siteEditDraft.webhookUrl,
+        events: siteEditDraft.events,
+        enabled: siteEditDraft.enabled,
+        notes: siteEditDraft.notes,
+      });
+      applyServerPayload(next);
+      setEditingSiteId(null);
+      setSiteEditDraft({});
+      setFeedback({ type: 'ok', text: `Updated integration "${next.site.name}".` });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to update integration.',
+      });
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -253,6 +345,70 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
       });
     } finally {
       setPingingId(null);
+    }
+  };
+
+  const handleAddGateway = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const res = await api.addPaymentGateway({
+        provider: newGateway.provider,
+        mode: newGateway.mode,
+        settlementCurrency: newGateway.settlementCurrency,
+        envSecretName: newGateway.envSecretName.trim() || undefined,
+        notes: newGateway.notes,
+        enabled: true,
+      });
+      applyServerPayload(res);
+      setNewGateway({ provider: '', mode: 'Test', settlementCurrency: 'NGN', envSecretName: '', notes: '' });
+      setFeedback({ type: 'ok', text: `Added payment channel "${res.gateway.provider}".` });
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Unable to add gateway.' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveGatewayEdit = async (id: string) => {
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const res = await api.updatePaymentGateway(id, gatewayEditDraft);
+      applyServerPayload(res);
+      setEditingGatewayId(null);
+      setGatewayEditDraft({});
+      setFeedback({ type: 'ok', text: `Updated payment channel "${res.gateway.provider}".` });
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Unable to update gateway.' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteGateway = async (gw: PaymentGatewaySetting) => {
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const res = await api.deletePaymentGateway(gw.id);
+      applyServerPayload(res);
+      setFeedback({ type: 'info', text: `Removed payment channel "${gw.provider}".` });
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Unable to remove gateway.' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteCustomEnv = async (item: EnvVarStatusItem) => {
+    if (!item.id) return;
+    try {
+      const res = await api.deleteCustomEnvVar(item.id);
+      applyServerPayload(res);
+      setFeedback({ type: 'info', text: `Stopped tracking "${item.name}".` });
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Unable to remove variable.' });
     }
   };
 
@@ -330,6 +486,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
   const configuredEnvCount = payload.envChecklist.filter((i) => i.status === 'configured').length;
   const activeSitesCount = payload.settings.externalSites.filter((s) => s.enabled).length;
   const activeGatewaysCount = payload.settings.paymentGateways.filter((g) => g.enabled).length;
+  const customSettingsCount = (payload.settings.customSettings || []).length;
 
   const updateGateway = (id: string, patch: Partial<PaymentGatewaySetting>) => {
     setDraft((prev) =>
@@ -342,11 +499,19 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
     );
   };
 
-  const toggleNewEvent = (ev: WebhookEventType) => {
+  const toggleNewEvent = (ev: string) => {
     setNewSite((prev) => ({
       ...prev,
       events: prev.events.includes(ev) ? prev.events.filter((x) => x !== ev) : [...prev.events, ev],
     }));
+  };
+
+  const toggleEditEvent = (ev: string) => {
+    const current = siteEditDraft.events || [];
+    setSiteEditDraft({
+      ...siteEditDraft,
+      events: current.includes(ev) ? current.filter((x) => x !== ev) : [...current, ev],
+    });
   };
 
   const toggleMimeType = (mime: 'image/jpeg' | 'image/png' | 'image/webp') => {
@@ -397,6 +562,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
     { id: 'env', label: 'API Keys & Env Vars', icon: KeyRound },
     { id: 'email', label: 'Email & Notifications', icon: Mail },
     { id: 'payments', label: 'Payments & Security', icon: CreditCard },
+    { id: 'custom', label: `Custom Settings (${customSettingsCount})`, icon: SlidersHorizontal },
   ];
 
   return (
@@ -412,7 +578,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
             System Settings &amp; External Integrations
           </h2>
           <p className="text-xs text-slate-300 mt-1">
-            Last updated {formatLagosDateTime(payload.settings.updatedAt)} by {payload.settings.updatedByName}. Secrets remain strictly server-side in Render environment variables.
+            Last updated {formatLagosDateTime(payload.settings.updatedAt)} by {payload.settings.updatedByName}. Add, edit, or extend any setting across every section below.
           </p>
         </div>
         <button
@@ -449,7 +615,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
             {activeSitesCount}
           </p>
           <p className="text-[11px] text-slate-500 mt-0.5">
-            {payload.settings.externalSites.length} total registered
+            {payload.settings.externalSites.length} registered
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-lg p-4">
@@ -458,7 +624,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
             {activeGatewaysCount}
           </p>
           <p className="text-[11px] text-slate-500 mt-0.5">
-            {payload.settings.paymentGateways.length} supported gateways
+            {payload.settings.paymentGateways.length} total gateways
           </p>
         </div>
       </div>
@@ -512,175 +678,228 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
 
       {/* TAB 1: General & Property */}
       {activeTab === 'general' && (
-        <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-5 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
-            <div>
-              <h3 className="text-sm font-semibold text-[#0B192C]">General Application &amp; Property Defaults</h3>
-              <p className="text-[11px] text-slate-500 mt-0.5">
-                Core identity, domain, checkout automation hour, and public booking portal availability.
-              </p>
-            </div>
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => void handleSaveSection('general')}
-              className="h-9 px-4 bg-[#0B192C] hover:bg-[#132844] disabled:opacity-50 text-white rounded font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
-            >
-              {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5 text-[#D6B265]" />}
-              Save General Settings
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-slate-600 font-medium mb-1">Application Name</label>
-              <input
-                type="text"
-                value={draft.general.appName}
-                onChange={(e) => setDraft({ ...draft, general: { ...draft.general, appName: e.target.value } })}
-                className="w-full h-9 px-3 border border-slate-300 rounded text-[#0B192C]"
-              />
-            </div>
-            <div>
-              <label className="block text-slate-600 font-medium mb-1">Primary Site Domain / URL</label>
-              <input
-                type="url"
-                value={draft.general.primaryDomain}
-                onChange={(e) => setDraft({ ...draft, general: { ...draft.general, primaryDomain: e.target.value } })}
-                placeholder="https://gladmannhotel.ng"
-                className="w-full h-9 px-3 border border-slate-300 rounded font-mono text-[#0B192C]"
-              />
-            </div>
-            <div>
-              <label className="block text-slate-600 font-medium mb-1">Support Email</label>
-              <input
-                type="email"
-                value={draft.general.supportEmail}
-                onChange={(e) => setDraft({ ...draft, general: { ...draft.general, supportEmail: e.target.value } })}
-                className="w-full h-9 px-3 border border-slate-300 rounded text-[#0B192C]"
-              />
-            </div>
-            <div>
-              <label className="block text-slate-600 font-medium mb-1">Support Phone</label>
-              <input
-                type="text"
-                value={draft.general.supportPhone}
-                onChange={(e) => setDraft({ ...draft, general: { ...draft.general, supportPhone: e.target.value } })}
-                className="w-full h-9 px-3 border border-slate-300 rounded text-[#0B192C]"
-              />
-            </div>
-            <div>
-              <label className="block text-slate-600 font-medium mb-1">Default Timezone</label>
-              <input
-                type="text"
-                value={draft.general.timezone}
-                onChange={(e) => setDraft({ ...draft, general: { ...draft.general, timezone: e.target.value } })}
-                className="w-full h-9 px-3 border border-slate-300 rounded font-mono text-[#0B192C]"
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
+        <div className="space-y-5 text-xs">
+          <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
               <div>
-                <label className="block text-slate-600 font-medium mb-1">Currency</label>
+                <h3 className="text-sm font-semibold text-[#0B192C]">General Application &amp; Property Defaults</h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Core identity, domain, checkout automation hour, and public booking portal availability.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handleSaveSection('general')}
+                className="h-9 px-4 bg-[#0B192C] hover:bg-[#132844] disabled:opacity-50 text-white rounded font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+              >
+                {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5 text-[#D6B265]" />}
+                Save General Settings
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-slate-600 font-medium mb-1">Application Name</label>
                 <input
                   type="text"
-                  maxLength={8}
-                  value={draft.general.currency}
-                  onChange={(e) => setDraft({ ...draft, general: { ...draft.general, currency: e.target.value.toUpperCase() } })}
-                  className="w-full h-9 px-3 border border-slate-300 rounded font-mono text-[#0B192C]"
+                  value={draft.general.appName}
+                  onChange={(e) => setDraft({ ...draft, general: { ...draft.general, appName: e.target.value } })}
+                  className="w-full h-9 px-3 border border-slate-300 rounded text-[#0B192C]"
                 />
               </div>
               <div>
-                <label className="block text-slate-600 font-medium mb-1">Checkout Time (WAT)</label>
+                <label className="block text-slate-600 font-medium mb-1">Primary Site Domain / URL</label>
                 <input
-                  type="time"
-                  value={draft.general.standardCheckOutTimeWat}
-                  onChange={(e) => setDraft({ ...draft, general: { ...draft.general, standardCheckOutTimeWat: e.target.value } })}
+                  type="url"
+                  value={draft.general.primaryDomain}
+                  onChange={(e) => setDraft({ ...draft, general: { ...draft.general, primaryDomain: e.target.value } })}
+                  placeholder="https://gladmannhotel.ng"
                   className="w-full h-9 px-3 border border-slate-300 rounded font-mono text-[#0B192C]"
                 />
               </div>
+              <div>
+                <label className="block text-slate-600 font-medium mb-1">Support Email</label>
+                <input
+                  type="email"
+                  value={draft.general.supportEmail}
+                  onChange={(e) => setDraft({ ...draft, general: { ...draft.general, supportEmail: e.target.value } })}
+                  className="w-full h-9 px-3 border border-slate-300 rounded text-[#0B192C]"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-600 font-medium mb-1">Support Phone</label>
+                <input
+                  type="text"
+                  value={draft.general.supportPhone}
+                  onChange={(e) => setDraft({ ...draft, general: { ...draft.general, supportPhone: e.target.value } })}
+                  className="w-full h-9 px-3 border border-slate-300 rounded text-[#0B192C]"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-600 font-medium mb-1">Default Timezone</label>
+                <input
+                  type="text"
+                  value={draft.general.timezone}
+                  onChange={(e) => setDraft({ ...draft, general: { ...draft.general, timezone: e.target.value } })}
+                  className="w-full h-9 px-3 border border-slate-300 rounded font-mono text-[#0B192C]"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-600 font-medium mb-1">Currency</label>
+                  <input
+                    type="text"
+                    maxLength={8}
+                    value={draft.general.currency}
+                    onChange={(e) => setDraft({ ...draft, general: { ...draft.general, currency: e.target.value.toUpperCase() } })}
+                    className="w-full h-9 px-3 border border-slate-300 rounded font-mono text-[#0B192C]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-600 font-medium mb-1">Checkout Time (WAT)</label>
+                  <input
+                    type="time"
+                    value={draft.general.standardCheckOutTimeWat}
+                    onChange={(e) => setDraft({ ...draft, general: { ...draft.general, standardCheckOutTimeWat: e.target.value } })}
+                    className="w-full h-9 px-3 border border-slate-300 rounded font-mono text-[#0B192C]"
+                  />
+                </div>
+              </div>
             </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
+              <label className="flex items-start gap-2.5 p-3.5 rounded border border-slate-200 bg-slate-50 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={draft.general.publicBookingEnabled}
+                  onChange={(e) =>
+                    setDraft({ ...draft, general: { ...draft.general, publicBookingEnabled: e.target.checked } })
+                  }
+                  className="mt-0.5"
+                />
+                <div>
+                  <span className="font-semibold text-[#0B192C] block">Public Guest Booking Portal Enabled</span>
+                  <span className="text-[11px] text-slate-500">
+                    Allow external guests to browse room availability and submit online reservations.
+                  </span>
+                </div>
+              </label>
+
+              <label className="flex items-start gap-2.5 p-3.5 rounded border border-slate-200 bg-slate-50 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={draft.general.maintenanceMode}
+                  onChange={(e) =>
+                    setDraft({ ...draft, general: { ...draft.general, maintenanceMode: e.target.checked } })
+                  }
+                  className="mt-0.5"
+                />
+                <div>
+                  <span className="font-semibold text-[#0B192C] block">Maintenance Notice Banner</span>
+                  <span className="text-[11px] text-slate-500">
+                    Flag planned maintenance window for staff awareness without locking out Super Admin.
+                  </span>
+                </div>
+              </label>
+            </div>
+
+            {draft.general.maintenanceMode && (
+              <div>
+                <label className="block text-slate-600 font-medium mb-1">Maintenance Notice Message</label>
+                <input
+                  type="text"
+                  maxLength={240}
+                  value={draft.general.maintenanceMessage}
+                  onChange={(e) =>
+                    setDraft({ ...draft, general: { ...draft.general, maintenanceMessage: e.target.value } })
+                  }
+                  placeholder="e.g. Scheduled upgrade window Sunday 02:00–03:00 WAT."
+                  className="w-full h-9 px-3 border border-amber-300 bg-amber-50 rounded text-[#0B192C]"
+                />
+              </div>
+            )}
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
-            <label className="flex items-start gap-2.5 p-3.5 rounded border border-slate-200 bg-slate-50 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={draft.general.publicBookingEnabled}
-                onChange={(e) =>
-                  setDraft({ ...draft, general: { ...draft.general, publicBookingEnabled: e.target.checked } })
-                }
-                className="mt-0.5"
-              />
-              <div>
-                <span className="font-semibold text-[#0B192C] block">Public Guest Booking Portal Enabled</span>
-                <span className="text-[11px] text-slate-500">
-                  Allow external guests to browse room availability and submit online reservations.
-                </span>
-              </div>
-            </label>
-
-            <label className="flex items-start gap-2.5 p-3.5 rounded border border-slate-200 bg-slate-50 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={draft.general.maintenanceMode}
-                onChange={(e) =>
-                  setDraft({ ...draft, general: { ...draft.general, maintenanceMode: e.target.checked } })
-                }
-                className="mt-0.5"
-              />
-              <div>
-                <span className="font-semibold text-[#0B192C] block">Maintenance Notice Banner</span>
-                <span className="text-[11px] text-slate-500">
-                  Flag planned maintenance window for staff awareness without locking out Super Admin.
-                </span>
-              </div>
-            </label>
-          </div>
-
-          {draft.general.maintenanceMode && (
-            <div>
-              <label className="block text-slate-600 font-medium mb-1">Maintenance Notice Message</label>
-              <input
-                type="text"
-                maxLength={240}
-                value={draft.general.maintenanceMessage}
-                onChange={(e) =>
-                  setDraft({ ...draft, general: { ...draft.general, maintenanceMessage: e.target.value } })
-                }
-                placeholder="e.g. Scheduled upgrade window Sunday 02:00–03:00 WAT."
-                className="w-full h-9 px-3 border border-amber-300 bg-amber-50 rounded text-[#0B192C]"
-              />
-            </div>
-          )}
+          <CustomSettingsSectionPanel
+            payload={payload}
+            onPayload={applyServerPayload}
+            onFeedback={setFeedback}
+            fixedSection="general"
+            title="Additional General Settings"
+          />
         </div>
       )}
 
       {/* TAB 2: External Sites & Webhooks */}
       {activeTab === 'external' && (
         <div className="space-y-5 text-xs">
-          {/* Inbound Reference Endpoint */}
-          <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p className="font-semibold text-[#0B192C]">Base Callback Origin for External Partners</p>
-              <p className="text-[11px] text-slate-500 mt-0.5">
-                Use this canonical origin when registering webhook callbacks or return URLs on third-party portals.
-              </p>
-              <p className="font-mono text-xs text-[#0B192C] bg-slate-50 border border-slate-200 rounded px-2.5 py-1.5 mt-2 inline-block">
-                {payload.inboundCallbackBaseUrl}
-              </p>
+          {/* Callback Origin & Custom Webhook Events */}
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
+            <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="font-semibold text-[#0B192C]">Base Callback Origin for External Partners</p>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Register this origin for webhook callbacks or return URLs on third-party portals.
+                </p>
+                <p className="font-mono text-xs text-[#0B192C] bg-slate-50 border border-slate-200 rounded px-2.5 py-1.5 mt-2 inline-block">
+                  {payload.inboundCallbackBaseUrl}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => copyText('callback_base', payload.inboundCallbackBaseUrl)}
+                className="h-9 px-3 border border-slate-300 rounded font-semibold text-[#0B192C] hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                {copiedKey === 'callback_base' ? 'Copied' : 'Copy Origin'}
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => copyText('callback_base', payload.inboundCallbackBaseUrl)}
-              className="h-9 px-3 border border-slate-300 rounded font-semibold text-[#0B192C] hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              <Copy className="w-3.5 h-3.5" />
-              {copiedKey === 'callback_base' ? 'Copied' : 'Copy Origin'}
-            </button>
+
+            <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-2.5">
+              <p className="font-semibold text-[#0B192C]">Custom Webhook Event Types</p>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={customEventInput}
+                  onChange={(e) => setCustomEventInput(e.target.value)}
+                  placeholder="e.g. room.changed or laundry.ready"
+                  className="flex-1 h-9 px-3 border border-slate-300 rounded font-mono text-[#0B192C]"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleAddCustomWebhookEvent()}
+                  className="h-9 px-3.5 bg-[#0B192C] text-white rounded font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5 text-[#D6B265]" />
+                  Add Event
+                </button>
+              </div>
+              {(payload.settings.customWebhookEvents || []).length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {payload.settings.customWebhookEvents.map((ev) => (
+                    <span
+                      key={ev}
+                      className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded border border-slate-200 bg-slate-50 font-mono text-[10px] text-[#0B192C]"
+                    >
+                      {ev}
+                      <button
+                        type="button"
+                        onClick={() => void handleRemoveCustomWebhookEvent(ev)}
+                        aria-label={`Remove event ${ev}`}
+                        className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-            {/* Existing Integrations List */}
+            {/* Existing Integrations List (with Inline Edit!) */}
             <div className="xl:col-span-7 bg-white border border-slate-200 rounded-lg p-5 space-y-3">
               <h3 className="text-sm font-semibold text-[#0B192C]">
                 Connected External Sites &amp; Webhooks ({payload.settings.externalSites.length})
@@ -691,99 +910,207 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {payload.settings.externalSites.map((site) => (
-                    <div key={site.id} className="border border-slate-200 rounded-lg p-4 space-y-2.5">
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <p className="font-semibold text-[#0B192C] text-sm">{site.name}</p>
-                            <span className="px-2 py-0.5 rounded border border-slate-200 bg-slate-50 text-[10px] font-semibold text-slate-600">
-                              {site.category}
-                            </span>
-                            <span
-                              className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${
-                                site.enabled
-                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                                  : 'border-slate-200 bg-slate-100 text-slate-500'
-                              }`}
-                            >
-                              {site.enabled ? 'Active' : 'Paused'}
-                            </span>
+                  {payload.settings.externalSites.map((site) => {
+                    const isEditing = editingSiteId === site.id;
+                    return (
+                      <div key={site.id} className="border border-slate-200 rounded-lg p-4 space-y-2.5">
+                        {isEditing ? (
+                          <div className="space-y-2.5">
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                              <input
+                                type="text"
+                                value={siteEditDraft.name ?? site.name}
+                                onChange={(e) => setSiteEditDraft({ ...siteEditDraft, name: e.target.value })}
+                                className="h-9 px-3 border border-slate-300 rounded"
+                                placeholder="Integration Name"
+                              />
+                              <select
+                                value={siteEditDraft.category ?? site.category}
+                                onChange={(e) =>
+                                  setSiteEditDraft({
+                                    ...siteEditDraft,
+                                    category: e.target.value as ExternalSiteCategory,
+                                  })
+                                }
+                                className="h-9 px-2.5 border border-slate-300 rounded bg-white"
+                              >
+                                {EXTERNAL_CATEGORIES.map((c) => (
+                                  <option key={c} value={c}>
+                                    {c}
+                                  </option>
+                                ))}
+                              </select>
+                              <input
+                                type="url"
+                                value={siteEditDraft.siteUrl ?? site.siteUrl}
+                                onChange={(e) => setSiteEditDraft({ ...siteEditDraft, siteUrl: e.target.value })}
+                                placeholder="External Site URL"
+                                className="h-9 px-3 border border-slate-300 rounded font-mono"
+                              />
+                              <input
+                                type="url"
+                                value={siteEditDraft.webhookUrl ?? site.webhookUrl}
+                                onChange={(e) => setSiteEditDraft({ ...siteEditDraft, webhookUrl: e.target.value })}
+                                placeholder="https://hooks.partner.com/..."
+                                className="h-9 px-3 border border-slate-300 rounded font-mono"
+                              />
+                            </div>
+                            <div className="flex flex-wrap gap-3">
+                              {availableWebhookEvents.map((ev) => (
+                                <label key={ev.key} className="flex items-center gap-1.5 text-[11px] cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={(siteEditDraft.events || []).includes(ev.key)}
+                                    onChange={() => toggleEditEvent(ev.key)}
+                                  />
+                                  {ev.label}
+                                </label>
+                              ))}
+                            </div>
+                            <input
+                              type="text"
+                              value={siteEditDraft.notes ?? site.notes}
+                              onChange={(e) => setSiteEditDraft({ ...siteEditDraft, notes: e.target.value })}
+                              placeholder="Notes"
+                              className="w-full h-9 px-3 border border-slate-300 rounded"
+                            />
+                            <div className="flex justify-end gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingSiteId(null);
+                                  setSiteEditDraft({});
+                                }}
+                                className="h-8 px-3 border border-slate-300 rounded font-semibold cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                disabled={saving}
+                                onClick={() => void handleSaveSiteEdit(site.id)}
+                                className="h-8 px-3 bg-[#0B192C] text-white rounded font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Check className="w-3.5 h-3.5 text-[#D6B265]" />
+                                Save Changes
+                              </button>
+                            </div>
                           </div>
-                          {site.siteUrl && (
-                            <a
-                              href={site.siteUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-[11px] font-mono text-[#A8802B] hover:underline inline-flex items-center gap-1 mt-1"
-                            >
-                              {site.siteUrl}
-                              <ExternalLink className="w-3 h-3" />
-                            </a>
-                          )}
-                          {site.webhookUrl && (
-                            <p className="text-[11px] font-mono text-slate-600 break-all mt-0.5">
-                              Webhook: {site.webhookUrl}
-                            </p>
-                          )}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {site.webhookUrl && (
-                            <button
-                              type="button"
-                              disabled={pingingId === site.id}
-                              onClick={() => void handlePingWebhook(site)}
-                              className="h-8 px-2.5 border border-slate-300 rounded text-[11px] font-semibold text-[#0B192C] hover:bg-slate-50 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-50"
-                            >
-                              {pingingId === site.id ? (
-                                <Loader2 className="w-3 h-3 animate-spin" />
-                              ) : (
-                                <Activity className="w-3 h-3 text-[#A8802B]" />
-                              )}
-                              Test Ping
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => void handleToggleSite(site)}
-                            className="h-8 px-2.5 border border-slate-300 rounded text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
-                          >
-                            {site.enabled ? 'Pause' : 'Enable'}
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`Remove ${site.name}`}
-                            onClick={() => void handleDeleteSite(site)}
-                            className="h-8 px-2 border border-rose-200 rounded text-rose-700 hover:bg-rose-50 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
+                        ) : (
+                          <>
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <p className="font-semibold text-[#0B192C] text-sm">{site.name}</p>
+                                  <span className="px-2 py-0.5 rounded border border-slate-200 bg-slate-50 text-[10px] font-semibold text-slate-600">
+                                    {site.category}
+                                  </span>
+                                  <span
+                                    className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${
+                                      site.enabled
+                                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                        : 'border-slate-200 bg-slate-100 text-slate-500'
+                                    }`}
+                                  >
+                                    {site.enabled ? 'Active' : 'Paused'}
+                                  </span>
+                                </div>
+                                {site.siteUrl && (
+                                  <a
+                                    href={site.siteUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-[11px] font-mono text-[#A8802B] hover:underline inline-flex items-center gap-1 mt-1"
+                                  >
+                                    {site.siteUrl}
+                                    <ExternalLink className="w-3 h-3" />
+                                  </a>
+                                )}
+                                {site.webhookUrl && (
+                                  <p className="text-[11px] font-mono text-slate-600 break-all mt-0.5">
+                                    Webhook: {site.webhookUrl}
+                                  </p>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {site.webhookUrl && (
+                                  <button
+                                    type="button"
+                                    disabled={pingingId === site.id}
+                                    onClick={() => void handlePingWebhook(site)}
+                                    className="h-8 px-2.5 border border-slate-300 rounded text-[11px] font-semibold text-[#0B192C] hover:bg-slate-50 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-50"
+                                  >
+                                    {pingingId === site.id ? (
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                    ) : (
+                                      <Activity className="w-3 h-3 text-[#A8802B]" />
+                                    )}
+                                    Test Ping
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingSiteId(site.id);
+                                    setSiteEditDraft({
+                                      name: site.name,
+                                      category: site.category,
+                                      siteUrl: site.siteUrl,
+                                      webhookUrl: site.webhookUrl,
+                                      events: [...site.events],
+                                      enabled: site.enabled,
+                                      notes: site.notes,
+                                    });
+                                  }}
+                                  className="h-8 px-2.5 border border-slate-300 rounded text-[11px] font-semibold text-[#0B192C] hover:bg-slate-50 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                >
+                                  <Edit2 className="w-3 h-3" />
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleToggleSite(site)}
+                                  className="h-8 px-2.5 border border-slate-300 rounded text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                                >
+                                  {site.enabled ? 'Pause' : 'Enable'}
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`Remove ${site.name}`}
+                                  onClick={() => void handleDeleteSite(site)}
+                                  className="h-8 px-2 border border-rose-200 rounded text-rose-700 hover:bg-rose-50 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                            {site.events.length > 0 && (
+                              <div className="flex flex-wrap gap-1.5">
+                                {site.events.map((ev) => (
+                                  <span
+                                    key={ev}
+                                    className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-mono text-[10px]"
+                                  >
+                                    {ev}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                            {site.notes && <p className="text-[11px] text-slate-500">{site.notes}</p>}
+                            {site.lastPingAt && (
+                              <p
+                                className={`text-[10px] font-mono ${
+                                  site.lastPingStatus === 'ok' ? 'text-emerald-700' : 'text-rose-700'
+                                }`}
+                              >
+                                Last ping ({formatLagosDateTime(site.lastPingAt)}): {site.lastPingMessage} ({site.lastPingLatencyMs} ms)
+                              </p>
+                            )}
+                          </>
+                        )}
                       </div>
-                      {site.events.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5">
-                          {site.events.map((ev) => (
-                            <span
-                              key={ev}
-                              className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-mono text-[10px]"
-                            >
-                              {ev}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                      {site.notes && <p className="text-[11px] text-slate-500">{site.notes}</p>}
-                      {site.lastPingAt && (
-                        <p
-                          className={`text-[10px] font-mono ${
-                            site.lastPingStatus === 'ok' ? 'text-emerald-700' : 'text-rose-700'
-                          }`}
-                        >
-                          Last ping ({formatLagosDateTime(site.lastPingAt)}): {site.lastPingMessage} ({site.lastPingLatencyMs} ms)
-                        </p>
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -847,7 +1174,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
               <div>
                 <span className="block text-slate-600 font-medium mb-1.5">Subscribed Events</span>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                  {WEBHOOK_EVENTS.map((ev) => (
+                  {availableWebhookEvents.map((ev) => (
                     <label key={ev.key} className="flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer">
                       <input
                         type="checkbox"
@@ -879,6 +1206,14 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
               </button>
             </form>
           </div>
+
+          <CustomSettingsSectionPanel
+            payload={payload}
+            onPayload={applyServerPayload}
+            onFeedback={setFeedback}
+            fixedSection="external"
+            title="Additional Integration Settings"
+          />
         </div>
       )}
 
@@ -1083,10 +1418,19 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
               </div>
             </div>
           </div>
+
+          <StorageProfilesPanel payload={payload} onPayload={applyServerPayload} onFeedback={setFeedback} />
+          <CustomSettingsSectionPanel
+            payload={payload}
+            onPayload={applyServerPayload}
+            onFeedback={setFeedback}
+            fixedSection="storage"
+            title="Additional Storage Settings"
+          />
         </div>
       )}
 
-      {/* TAB 4: API Keys & Environment Variables (Server-Side Only) */}
+      {/* TAB 4: API Keys & Environment Variables (Server-Side Only + Custom Tracker) */}
       {activeTab === 'env' && (
         <div className="space-y-5 text-xs">
           <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 flex items-start gap-3 text-slate-700">
@@ -1095,10 +1439,12 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
               <p className="font-semibold text-[#0B192C]">API Keys Are Managed Exclusively on the Server</p>
               <p className="text-[11px] leading-relaxed">
                 For security, private API keys and secrets are never entered, saved, or returned in the browser. Add or rotate them in your{' '}
-                <strong className="text-[#0B192C]">Render Dashboard → Environment</strong> (or hosting Secrets manager), then reload this page to confirm live detection.
+                <strong className="text-[#0B192C]">Render Dashboard → Environment</strong>, and register any additional variable names below to monitor their live configuration status.
               </p>
             </div>
           </div>
+
+          <EnvVarRegistrarPanel payload={payload} onPayload={applyServerPayload} onFeedback={setFeedback} />
 
           {groupedEnv.map(([category, items]) => (
             <div key={category} className="bg-white border border-slate-200 rounded-lg overflow-hidden">
@@ -1115,7 +1461,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
                       <th className="py-2.5 px-5 font-semibold">Variable Name</th>
                       <th className="py-2.5 px-4 font-semibold">Purpose</th>
                       <th className="py-2.5 px-4 font-semibold">Status</th>
-                      <th className="py-2.5 px-5 font-semibold text-right">Copy Name</th>
+                      <th className="py-2.5 px-5 font-semibold text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1124,6 +1470,11 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
                         <td className="py-2.5 px-5 font-mono font-semibold text-[#0B192C] whitespace-nowrap">
                           {item.name}
                           {item.required && <span className="text-rose-600 ml-1">*</span>}
+                          {item.isCustom && (
+                            <span className="ml-1.5 px-1.5 py-0.5 rounded bg-slate-100 text-[9px] font-sans font-semibold text-slate-600">
+                              Custom
+                            </span>
+                          )}
                           {item.fallbackUsed && (
                             <span className="block text-[10px] font-normal text-slate-400">
                               using {item.fallbackUsed}
@@ -1133,14 +1484,26 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
                         <td className="py-2.5 px-4 text-slate-600">{item.description}</td>
                         <td className="py-2.5 px-4">{envStatusBadge(item.status)}</td>
                         <td className="py-2.5 px-5 text-right">
-                          <button
-                            type="button"
-                            onClick={() => copyText(item.name, item.name)}
-                            className="h-7 px-2.5 border border-slate-300 rounded text-[11px] font-semibold text-[#0B192C] hover:bg-slate-50 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                          >
-                            <Copy className="w-3 h-3" />
-                            {copiedKey === item.name ? 'Copied' : 'Copy'}
-                          </button>
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => copyText(item.name, item.name)}
+                              className="h-7 px-2.5 border border-slate-300 rounded text-[11px] font-semibold text-[#0B192C] hover:bg-slate-50 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            >
+                              <Copy className="w-3 h-3" />
+                              {copiedKey === item.name ? 'Copied' : 'Copy'}
+                            </button>
+                            {item.isCustom && item.id && (
+                              <button
+                                type="button"
+                                aria-label={`Remove ${item.name}`}
+                                onClick={() => void handleDeleteCustomEnv(item)}
+                                className="h-7 px-2 border border-rose-200 rounded text-rose-700 hover:bg-rose-50 cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -1154,117 +1517,128 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
 
       {/* TAB 5: Email & Notifications */}
       {activeTab === 'email' && (
-        <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-5 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
-            <div>
-              <h3 className="text-sm font-semibold text-[#0B192C]">Automated Email &amp; Onboarding Delivery</h3>
-              <p className="text-[11px] text-slate-500 mt-0.5">
-                Provider Status:{' '}
-                <strong className={payload.emailConfigured ? 'text-emerald-700' : 'text-amber-700'}>
-                  {payload.emailConfigured ? 'RESEND_API_KEY configured' : 'Queue-only (RESEND_API_KEY not set)'}
-                </strong>
-              </p>
+        <div className="space-y-5 text-xs">
+          <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+              <div>
+                <h3 className="text-sm font-semibold text-[#0B192C]">Automated Email &amp; Onboarding Delivery</h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Provider Status:{' '}
+                  <strong className={payload.emailConfigured ? 'text-emerald-700' : 'text-amber-700'}>
+                    {payload.emailConfigured ? 'RESEND_API_KEY configured' : 'Queue-only (RESEND_API_KEY not set)'}
+                  </strong>
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={testingEmail}
+                  onClick={() => void handleTestEmail()}
+                  className="h-9 px-3.5 border border-slate-300 rounded font-semibold text-[#0B192C] hover:bg-slate-50 inline-flex items-center gap-2 cursor-pointer whitespace-nowrap disabled:opacity-50"
+                >
+                  {testingEmail ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Mail className="w-3.5 h-3.5 text-[#A8802B]" />}
+                  Test Email Delivery
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleSaveSection('email')}
+                  className="h-9 px-4 bg-[#0B192C] hover:bg-[#132844] disabled:opacity-50 text-white rounded font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                >
+                  {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5 text-[#D6B265]" />}
+                  Save Email Settings
+                </button>
+              </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={testingEmail}
-                onClick={() => void handleTestEmail()}
-                className="h-9 px-3.5 border border-slate-300 rounded font-semibold text-[#0B192C] hover:bg-slate-50 inline-flex items-center gap-2 cursor-pointer whitespace-nowrap disabled:opacity-50"
-              >
-                {testingEmail ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Mail className="w-3.5 h-3.5 text-[#A8802B]" />}
-                Test Email Delivery
-              </button>
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void handleSaveSection('email')}
-                className="h-9 px-4 bg-[#0B192C] hover:bg-[#132844] disabled:opacity-50 text-white rounded font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
-              >
-                {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5 text-[#D6B265]" />}
-                Save Email Settings
-              </button>
-            </div>
-          </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-slate-600 font-medium mb-1">Sender Display Name</label>
-              <input
-                type="text"
-                value={draft.email.senderName}
-                onChange={(e) => setDraft({ ...draft, email: { ...draft.email, senderName: e.target.value } })}
-                className="w-full h-9 px-3 border border-slate-300 rounded text-[#0B192C]"
-              />
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-slate-600 font-medium mb-1">Sender Display Name</label>
+                <input
+                  type="text"
+                  value={draft.email.senderName}
+                  onChange={(e) => setDraft({ ...draft, email: { ...draft.email, senderName: e.target.value } })}
+                  className="w-full h-9 px-3 border border-slate-300 rounded text-[#0B192C]"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-600 font-medium mb-1">Delivery Mode</label>
+                <select
+                  value={draft.email.deliveryMode}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      email: {
+                        ...draft.email,
+                        deliveryMode: e.target.value as SystemSettingsConfig['email']['deliveryMode'],
+                      },
+                    })
+                  }
+                  className="w-full h-9 px-2.5 border border-slate-300 rounded bg-white text-[#0B192C]"
+                >
+                  <option value="Live Send">Live Send (dispatch via Resend)</option>
+                  <option value="Queue Only">Queue Only (hold in outbox)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-slate-600 font-medium mb-1">Default From Address</label>
+                <input
+                  type="email"
+                  value={draft.email.fromAddress}
+                  onChange={(e) => setDraft({ ...draft, email: { ...draft.email, fromAddress: e.target.value } })}
+                  className="w-full h-9 px-3 border border-slate-300 rounded font-mono text-[#0B192C]"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-600 font-medium mb-1">Reply-To Address</label>
+                <input
+                  type="email"
+                  value={draft.email.replyToAddress}
+                  onChange={(e) => setDraft({ ...draft, email: { ...draft.email, replyToAddress: e.target.value } })}
+                  className="w-full h-9 px-3 border border-slate-300 rounded font-mono text-[#0B192C]"
+                />
+              </div>
             </div>
-            <div>
-              <label className="block text-slate-600 font-medium mb-1">Delivery Mode</label>
-              <select
-                value={draft.email.deliveryMode}
+
+            <label className="flex items-start gap-2.5 p-3.5 rounded border border-slate-200 bg-slate-50 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={draft.email.welcomeEmailEnabled}
                 onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    email: {
-                      ...draft.email,
-                      deliveryMode: e.target.value as SystemSettingsConfig['email']['deliveryMode'],
-                    },
-                  })
+                  setDraft({ ...draft, email: { ...draft.email, welcomeEmailEnabled: e.target.checked } })
                 }
-                className="w-full h-9 px-2.5 border border-slate-300 rounded bg-white text-[#0B192C]"
-              >
-                <option value="Live Send">Live Send (dispatch via Resend)</option>
-                <option value="Queue Only">Queue Only (hold in outbox)</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-slate-600 font-medium mb-1">Default From Address</label>
-              <input
-                type="email"
-                value={draft.email.fromAddress}
-                onChange={(e) => setDraft({ ...draft, email: { ...draft.email, fromAddress: e.target.value } })}
-                className="w-full h-9 px-3 border border-slate-300 rounded font-mono text-[#0B192C]"
+                className="mt-0.5"
               />
-            </div>
-            <div>
-              <label className="block text-slate-600 font-medium mb-1">Reply-To Address</label>
-              <input
-                type="email"
-                value={draft.email.replyToAddress}
-                onChange={(e) => setDraft({ ...draft, email: { ...draft.email, replyToAddress: e.target.value } })}
-                className="w-full h-9 px-3 border border-slate-300 rounded font-mono text-[#0B192C]"
-              />
-            </div>
+              <div>
+                <span className="font-semibold text-[#0B192C] block">Send Automated Onboarding &amp; Password Reset Emails</span>
+                <span className="text-[11px] text-slate-500">
+                  When an optional contact email is supplied during staff account creation, queue an asynchronous welcome message containing the login link and one-time password reset token.
+                </span>
+              </div>
+            </label>
           </div>
 
-          <label className="flex items-start gap-2.5 p-3.5 rounded border border-slate-200 bg-slate-50 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={draft.email.welcomeEmailEnabled}
-              onChange={(e) =>
-                setDraft({ ...draft, email: { ...draft.email, welcomeEmailEnabled: e.target.checked } })
-              }
-              className="mt-0.5"
-            />
-            <div>
-              <span className="font-semibold text-[#0B192C] block">Send Automated Onboarding &amp; Password Reset Emails</span>
-              <span className="text-[11px] text-slate-500">
-                When an optional contact email is supplied during staff account creation, queue an asynchronous welcome message containing the login link and one-time password reset token.
-              </span>
-            </div>
-          </label>
+          <EmailProfilesPanel payload={payload} onPayload={applyServerPayload} onFeedback={setFeedback} />
+          <CustomSettingsSectionPanel
+            payload={payload}
+            onPayload={applyServerPayload}
+            onFeedback={setFeedback}
+            fixedSection="email"
+            title="Additional Email Settings"
+          />
         </div>
       )}
 
       {/* TAB 6: Payments & Security */}
       {activeTab === 'payments' && (
         <div className="space-y-5 text-xs">
-          {/* Payment Gateways */}
+          {/* Payment Gateways (Editable + Add/Delete!) */}
           <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
               <div>
                 <h3 className="text-sm font-semibold text-[#0B192C]">Payment Channels &amp; POS Terminals</h3>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Enable or toggle Test/Live modes for supported channels. Secret keys are checked against Render environment variables.
+                  Reconfigure existing providers, add new payment gateways, or remove unused ones. Secret keys stay in Render env vars.
                 </p>
               </div>
               <button
@@ -1286,17 +1660,101 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
                     <th className="py-2 pr-3 font-semibold">Enabled</th>
                     <th className="py-2 pr-3 font-semibold">Mode</th>
                     <th className="py-2 pr-3 font-semibold">Currency</th>
-                    <th className="py-2 font-semibold">Server Secret Env</th>
+                    <th className="py-2 pr-3 font-semibold">Server Secret Env</th>
+                    <th className="py-2 text-right font-semibold">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {draft.paymentGateways.map((gw) => {
+                    const isEditing = editingGatewayId === gw.id;
                     const envStatus = gw.envSecretName
                       ? payload.envChecklist.find((i) => i.name === gw.envSecretName)?.status || 'missing'
                       : null;
+                    if (isEditing) {
+                      return (
+                        <tr key={gw.id} className="bg-slate-50">
+                          <td colSpan={6} className="py-3 px-2 space-y-2">
+                            <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
+                              <input
+                                type="text"
+                                value={gatewayEditDraft.provider ?? gw.provider}
+                                onChange={(e) => setGatewayEditDraft({ ...gatewayEditDraft, provider: e.target.value })}
+                                placeholder="Provider name"
+                                className="h-8 px-2.5 border border-slate-300 rounded bg-white"
+                              />
+                              <select
+                                value={gatewayEditDraft.mode ?? gw.mode}
+                                onChange={(e) =>
+                                  setGatewayEditDraft({ ...gatewayEditDraft, mode: e.target.value as 'Test' | 'Live' })
+                                }
+                                className="h-8 px-2 border border-slate-300 rounded bg-white"
+                              >
+                                <option value="Test">Test</option>
+                                <option value="Live">Live</option>
+                              </select>
+                              <input
+                                type="text"
+                                maxLength={8}
+                                value={gatewayEditDraft.settlementCurrency ?? gw.settlementCurrency}
+                                onChange={(e) =>
+                                  setGatewayEditDraft({
+                                    ...gatewayEditDraft,
+                                    settlementCurrency: e.target.value.toUpperCase(),
+                                  })
+                                }
+                                placeholder="NGN"
+                                className="h-8 px-2.5 border border-slate-300 rounded bg-white font-mono"
+                              />
+                              <input
+                                type="text"
+                                value={gatewayEditDraft.envSecretName ?? gw.envSecretName ?? ''}
+                                onChange={(e) =>
+                                  setGatewayEditDraft({
+                                    ...gatewayEditDraft,
+                                    envSecretName: e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, ''),
+                                  })
+                                }
+                                placeholder="ENV_VAR_NAME (optional)"
+                                className="h-8 px-2.5 border border-slate-300 rounded bg-white font-mono"
+                              />
+                            </div>
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <input
+                                type="text"
+                                value={gatewayEditDraft.notes ?? gw.notes ?? ''}
+                                onChange={(e) => setGatewayEditDraft({ ...gatewayEditDraft, notes: e.target.value })}
+                                placeholder="Notes"
+                                className="flex-1 min-w-[200px] h-8 px-2.5 border border-slate-300 rounded bg-white"
+                              />
+                              <div className="flex gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingGatewayId(null)}
+                                  className="h-8 px-2.5 border border-slate-300 bg-white rounded font-semibold cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={saving}
+                                  onClick={() => void handleSaveGatewayEdit(gw.id)}
+                                  className="h-8 px-3 bg-[#0B192C] text-white rounded font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Check className="w-3 h-3 text-[#D6B265]" />
+                                  Save
+                                </button>
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    }
                     return (
                       <tr key={gw.id} className="h-12">
-                        <td className="py-2 pr-3 font-semibold text-[#0B192C] whitespace-nowrap">{gw.provider}</td>
+                        <td className="py-2 pr-3">
+                          <p className="font-semibold text-[#0B192C] whitespace-nowrap">{gw.provider}</p>
+                          {gw.notes && <p className="text-[10px] text-slate-400">{gw.notes}</p>}
+                        </td>
                         <td className="py-2 pr-3">
                           <label className="inline-flex items-center gap-1.5 cursor-pointer">
                             <input
@@ -1330,15 +1788,38 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
                             className="h-8 w-20 px-2 border border-slate-300 rounded font-mono text-xs"
                           />
                         </td>
-                        <td className="py-2">
+                        <td className="py-2 pr-3">
                           {gw.envSecretName && envStatus ? (
                             <div className="flex items-center gap-2">
                               <span className="font-mono text-[11px] text-slate-600">{gw.envSecretName}</span>
                               {envStatusBadge(envStatus)}
                             </div>
                           ) : (
-                            <span className="text-slate-400">Terminal-based (no API secret)</span>
+                            <span className="text-slate-400">Terminal-based</span>
                           )}
+                        </td>
+                        <td className="py-2 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingGatewayId(gw.id);
+                                setGatewayEditDraft({ ...gw });
+                              }}
+                              className="h-7 px-2 border border-slate-300 rounded text-[11px] font-semibold text-[#0B192C] hover:bg-slate-50 inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Edit2 className="w-3 h-3" />
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Delete ${gw.provider}`}
+                              onClick={() => void handleDeleteGateway(gw)}
+                              className="h-7 px-2 border border-rose-200 rounded text-rose-700 hover:bg-rose-50 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -1346,6 +1827,68 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
                 </tbody>
               </table>
             </div>
+
+            {/* Add new payment channel */}
+            <form onSubmit={handleAddGateway} className="border-t border-slate-200 pt-4 space-y-2.5">
+              <p className="font-semibold text-[#0B192C]">Add New Payment Channel</p>
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
+                <input
+                  type="text"
+                  required
+                  value={newGateway.provider}
+                  onChange={(e) => setNewGateway({ ...newGateway, provider: e.target.value })}
+                  placeholder="Provider (e.g. Stripe)"
+                  className="h-9 px-3 border border-slate-300 rounded"
+                />
+                <select
+                  value={newGateway.mode}
+                  onChange={(e) => setNewGateway({ ...newGateway, mode: e.target.value as 'Test' | 'Live' })}
+                  className="h-9 px-2.5 border border-slate-300 rounded bg-white"
+                >
+                  <option value="Test">Test</option>
+                  <option value="Live">Live</option>
+                </select>
+                <input
+                  type="text"
+                  maxLength={8}
+                  value={newGateway.settlementCurrency}
+                  onChange={(e) =>
+                    setNewGateway({ ...newGateway, settlementCurrency: e.target.value.toUpperCase() })
+                  }
+                  placeholder="NGN"
+                  className="h-9 px-3 border border-slate-300 rounded font-mono"
+                />
+                <input
+                  type="text"
+                  value={newGateway.envSecretName}
+                  onChange={(e) =>
+                    setNewGateway({
+                      ...newGateway,
+                      envSecretName: e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, ''),
+                    })
+                  }
+                  placeholder="STRIPE_SECRET_KEY (optional)"
+                  className="h-9 px-3 border border-slate-300 rounded font-mono"
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <input
+                  type="text"
+                  value={newGateway.notes}
+                  onChange={(e) => setNewGateway({ ...newGateway, notes: e.target.value })}
+                  placeholder="Optional note about settlement or terminal usage"
+                  className="flex-1 min-w-[200px] h-9 px-3 border border-slate-300 rounded"
+                />
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="h-9 px-3.5 bg-[#0B192C] text-white rounded font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5 text-[#D6B265]" />
+                  Add Payment Channel
+                </button>
+              </div>
+            </form>
           </div>
 
           {/* Security & Allowed Origins */}
@@ -1436,7 +1979,32 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
               />
             </div>
           </div>
+
+          <CustomSettingsSectionPanel
+            payload={payload}
+            onPayload={applyServerPayload}
+            onFeedback={setFeedback}
+            fixedSection="payments"
+            title="Additional Payment Settings"
+          />
+          <CustomSettingsSectionPanel
+            payload={payload}
+            onPayload={applyServerPayload}
+            onFeedback={setFeedback}
+            fixedSection="security"
+            title="Additional Security Settings"
+          />
         </div>
+      )}
+
+      {/* TAB 7: All Custom Settings */}
+      {activeTab === 'custom' && (
+        <CustomSettingsSectionPanel
+          payload={payload}
+          onPayload={applyServerPayload}
+          onFeedback={setFeedback}
+          title="All Custom System Settings"
+        />
       )}
     </div>
   );
