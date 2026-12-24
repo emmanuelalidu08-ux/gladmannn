@@ -52,6 +52,8 @@ import {
   withTransaction,
 } from './db.ts';
 import { buildScheduledCheckOutIso } from './seedExtensions.ts';
+import { getSupabaseConfig, SupabaseConfigError } from './supabaseClient.ts';
+import { handleSupabaseFileUpload } from './supabaseUpload.ts';
 import { addDaysToDateString, getLagosDateString, getLagosShiftDate, getLagosShiftDateFromIso } from './time.ts';
 import type { HotelDatabase } from './seed.ts';
 
@@ -4364,6 +4366,97 @@ export function registerExtendedRoutes(router: express.Router, requireStaff: Req
       } catch (err) {
         res.status(400).json({
           error: err instanceof Error ? err.message : 'Unable to delete attachment.',
+        });
+      }
+    }
+  );
+
+  // Supabase Storage configuration status & routed file upload endpoints
+  router.get(
+    '/staff/supabase/status',
+    requireStaff([
+      'Super Administrator',
+      'Administrator',
+      'Managing Director',
+      'General Manager',
+      'Auditor',
+      'Cost Control',
+      'Supervisor',
+      'Inventory',
+      'Receptionist',
+      'Waiter',
+    ]),
+    (_req: AuthedRequest, res) => {
+      res.json(getSupabaseConfig());
+    }
+  );
+
+  router.post(
+    '/staff/supabase/uploads',
+    requireStaff([
+      'Super Administrator',
+      'Administrator',
+      'Managing Director',
+      'General Manager',
+      'Auditor',
+      'Cost Control',
+      'Supervisor',
+      'Inventory',
+      'Receptionist',
+      'Waiter',
+    ]),
+    async (req: AuthedRequest, res) => {
+      const user = req.staffUser!;
+      const requestedBranchId = sanitizePlainText(req.body?.branchId || user.branchId || 'br_vi', 64);
+
+      const db = getDbSnapshot();
+      const allowedBranches = getAllowedBranchIdsForUser(db, user);
+      if (allowedBranches && !allowedBranches.has(requestedBranchId)) {
+        res.status(403).json({ error: 'You are not authorized to upload files for this branch.' });
+        return;
+      }
+
+      try {
+        const record = await handleSupabaseFileUpload({
+          fileName: String(req.body?.fileName || 'photo'),
+          dataUrl: typeof req.body?.dataUrl === 'string' ? req.body.dataUrl : undefined,
+          base64: typeof req.body?.base64 === 'string' ? req.body.base64 : undefined,
+          mimeType: typeof req.body?.mimeType === 'string' ? req.body.mimeType : undefined,
+          branchId: requestedBranchId,
+          caption: typeof req.body?.caption === 'string' ? req.body.caption : '',
+          department:
+            typeof req.body?.department === 'string' ? req.body.department : user.department,
+          uploadedByStaffId: user.id,
+          uploadedByName: user.name,
+          useSignedUrl: Boolean(req.body?.useSignedUrl),
+          signedUrlExpiresInSeconds:
+            req.body?.signedUrlExpiresInSeconds !== undefined
+              ? Number(req.body.signedUrlExpiresInSeconds)
+              : undefined,
+        });
+
+        await withTransaction((txDb) => {
+          recordSecurityAudit(txDb, {
+            actorStaffId: user.id,
+            actorName: user.name,
+            actorRole: user.role,
+            branchId: requestedBranchId,
+            action: 'Supabase File Uploaded',
+            resourceType: 'SupabaseStorageObject',
+            resourceId: record.storage_path,
+            summary: `${user.name} uploaded ${record.file_name} (${record.file_size_bytes} bytes) to branch ${requestedBranchId}.`,
+            ipAddress: req.ip,
+          });
+        });
+
+        res.status(201).json({ record });
+      } catch (err) {
+        if (err instanceof SupabaseConfigError) {
+          res.status(503).json({ error: err.message });
+          return;
+        }
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Unable to upload file to Supabase Storage.',
         });
       }
     }

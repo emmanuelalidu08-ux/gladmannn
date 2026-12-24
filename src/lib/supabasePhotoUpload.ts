@@ -1,4 +1,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import {
+  getSupabaseClient,
+  SUPABASE_PHOTOS_TABLE,
+  SUPABASE_STORAGE_BUCKET,
+} from './supabaseClient';
 
 export type AllowedPhotoMimeType = 'image/jpeg' | 'image/png' | 'image/webp';
 export type CompressionOutputFormat = 'image/webp' | 'image/jpeg' | 'original';
@@ -47,9 +52,12 @@ export interface UploadedPhotoRecord {
 }
 
 export interface UploadPhotoOptions {
-  supabase: SupabaseClient;
-  bucket: string;
-  tableName: string;
+  /** Optional injected client; defaults to the initialized singleton from supabaseClient.ts. */
+  supabase?: SupabaseClient;
+  /** Optional bucket name; defaults to SUPABASE_STORAGE_BUCKET. */
+  bucket?: string;
+  /** Optional database table name; defaults to SUPABASE_PHOTOS_TABLE. */
+  tableName?: string;
   compressedPhoto: CompressedPhotoResult;
   branchId: string;
   caption: string;
@@ -393,9 +401,9 @@ export async function uploadPhotoToSupabase(
   opts: UploadPhotoOptions
 ): Promise<UploadedPhotoRecord> {
   const {
-    supabase,
-    bucket,
-    tableName,
+    supabase: providedClient,
+    bucket = SUPABASE_STORAGE_BUCKET,
+    tableName = SUPABASE_PHOTOS_TABLE,
     compressedPhoto,
     branchId,
     caption,
@@ -407,6 +415,13 @@ export async function uploadPhotoToSupabase(
     extraColumns,
     onStageChange,
   } = opts;
+
+  const supabase = providedClient ?? getSupabaseClient();
+  if (!supabase) {
+    throw new Error(
+      'Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY (or pass a supabase client) before uploading.'
+    );
+  }
 
   const safeBranch = sanitizeBranchSegment(branchId);
   const safeCaption = sanitizeCaption(caption);

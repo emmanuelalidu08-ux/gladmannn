@@ -188,7 +188,7 @@
       "mfaEnabled": false,
       "failedLoginCount": 0,
       "lockedUntil": null,
-      "lastLoginAt": "2026-11-24T14:27:58.824Z",
+      "lastLoginAt": "2026-12-24T11:56:23.121Z",
       "networkRestrictionMode": "Unrestricted",
       "allowedStaticIps": [],
       "allowedLanCidrs": [],
@@ -6141,6 +6141,34 @@
   ],
   "sessions": [
     {
+      "id": "sess_1798113383121_gvl5pr",
+      "staffId": "stf_fd1",
+      "staffName": "Chinedu Eze",
+      "role": "Receptionist",
+      "branchId": "br_vi",
+      "deviceLabel": "Browser on Workstation",
+      "ipAddress": "127.0.0.1",
+      "createdAt": "2026-12-24T11:56:23.121Z",
+      "lastActivityAt": "2026-12-24T11:56:23.121Z",
+      "expiresAt": "2026-12-24T19:56:23.121Z",
+      "idleExpiresAt": "2026-12-24T12:26:23.121Z",
+      "revoked": false
+    },
+    {
+      "id": "sess_1798113376970_pp0ufz",
+      "staffId": "stf_fd1",
+      "staffName": "Chinedu Eze",
+      "role": "Receptionist",
+      "branchId": "br_vi",
+      "deviceLabel": "Browser on Workstation",
+      "ipAddress": "127.0.0.1",
+      "createdAt": "2026-12-24T11:56:16.970Z",
+      "lastActivityAt": "2026-12-24T11:56:17.039Z",
+      "expiresAt": "2026-12-24T19:56:16.970Z",
+      "idleExpiresAt": "2026-12-24T12:26:17.039Z",
+      "revoked": false
+    },
+    {
       "id": "sess_1798105848992_q2ts30",
       "staffId": "stf_pos2",
       "staffName": "Samuel Osei",
@@ -6492,6 +6520,32 @@
     }
   ],
   "loginAttempts": [
+    {
+      "id": "lga_1798113383121",
+      "email": "reception",
+      "username": "reception",
+      "staffId": "stf_fd1",
+      "staffName": "Chinedu Eze",
+      "success": true,
+      "mfaStage": "Complete",
+      "reason": "Session issued",
+      "ipAddress": "127.0.0.1",
+      "deviceLabel": "Browser on Workstation",
+      "createdAt": "2026-12-24T11:56:23.121Z"
+    },
+    {
+      "id": "lga_1798113376970",
+      "email": "reception",
+      "username": "reception",
+      "staffId": "stf_fd1",
+      "staffName": "Chinedu Eze",
+      "success": true,
+      "mfaStage": "Complete",
+      "reason": "Session issued",
+      "ipAddress": "127.0.0.1",
+      "deviceLabel": "Browser on Workstation",
+      "createdAt": "2026-12-24T11:56:16.970Z"
+    },
     {
       "id": "lga_1798105848992",
       "email": "waiter.bar",
