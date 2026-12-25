@@ -28,6 +28,7 @@ import type {
   StaffUser,
   SupervisorUnit,
 } from '../../types/hotel';
+import { DepartmentShiftSummaryMatrix } from './DepartmentShiftSummaryMatrix';
 
 interface ShiftLogsViewProps {
   state: ManagementStateSnapshot;
@@ -437,6 +438,9 @@ export const ShiftLogsView: React.FC<ShiftLogsViewProps> = ({ state, user, onRef
           </button>
         </div>
       )}
+
+      {/* Departmental Shift Summary (Scoped by role / supervisor unit) */}
+      <DepartmentShiftSummaryMatrix state={state} user={user} compact />
 
       {/* KPI Strip + Filter Bar */}
       <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">

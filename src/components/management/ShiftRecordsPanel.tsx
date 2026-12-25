@@ -131,7 +131,18 @@ export const ShiftRecordsPanel: React.FC<ShiftRecordsPanelProps> = ({
     if (supScope && !supScope.canViewAllFinance) {
       return supScope.departments;
     }
-    return ['Front Desk', 'Accommodation', 'Restaurant', 'Bar', 'Laundry', 'Events/Hall'];
+    return [
+      'Front Desk',
+      'Accommodation',
+      'Restaurant',
+      'Bar',
+      'Laundry',
+      'Events/Hall',
+      'Housekeeping',
+      'Inventory',
+      'Maintenance',
+      'Finance',
+    ];
   }, [scope, supScope]);
 
   const staffOptions = useMemo(() => {

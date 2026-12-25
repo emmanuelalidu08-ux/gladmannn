@@ -22,6 +22,7 @@ import {
 } from '../../lib/format';
 import { getSupervisorScope } from '../../lib/supervisorScope';
 import type { ManagementStateSnapshot, StaffUser } from '../../types/hotel';
+import { DepartmentShiftSummaryMatrix } from './DepartmentShiftSummaryMatrix';
 
 interface PerformanceDashboardViewProps {
   state: ManagementStateSnapshot;
@@ -1157,6 +1158,9 @@ export const PerformanceDashboardView: React.FC<PerformanceDashboardViewProps> =
           </table>
         </div>
       </div>
+
+      {/* Role-scoped Departmental 24-Hour Shift Summary */}
+      <DepartmentShiftSummaryMatrix state={state} user={user} compact />
     </div>
   );
 };

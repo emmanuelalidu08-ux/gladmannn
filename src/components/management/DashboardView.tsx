@@ -41,6 +41,7 @@ import type {
   OrderStatusAuditEntry,
   StaffUser,
 } from '../../types/hotel';
+import { DepartmentShiftSummaryMatrix } from './DepartmentShiftSummaryMatrix';
 
 interface DashboardViewProps {
   state: ManagementStateSnapshot;
@@ -1742,6 +1743,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Departmental 24-Hour Shift Summary Matrix */}
+          {user && (
+            <DepartmentShiftSummaryMatrix
+              state={state}
+              user={user}
+              compact
+              onOpenFullReport={() => onNavigateTab('dept_shift_summaries')}
+            />
+          )}
 
           {/* Product, Staff & Inventory Performance Tables */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

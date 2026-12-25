@@ -52,6 +52,7 @@ import type {
   SupervisorUnit,
 } from '../../types/hotel';
 import { ShiftRecordsPanel } from './ShiftRecordsPanel';
+import { DepartmentShiftSummaryMatrix } from './DepartmentShiftSummaryMatrix';
 import { ShiftHandoverQuickModal } from './ShiftHandoverView';
 import { DamagedStockView } from './DamagedStockView';
 import { RfidAuditLogPanel } from './RfidAuditLogPanel';
@@ -5122,6 +5123,9 @@ export const FinanceView: React.FC<SharedModuleProps> = ({ state, user, onRefres
           </form>
         </div>
       </div>
+
+      {/* Departmental Shift Summary Matrix (Scoped by role / supervisor unit) */}
+      <DepartmentShiftSummaryMatrix state={state} user={user} compact />
 
       {/* Unified Shift Reconciliation Panel (Filterable by Date, Staff, Department) */}
       <ShiftRecordsPanel state={state} user={user} scope={shiftPanelScope} onRefresh={onRefresh} />

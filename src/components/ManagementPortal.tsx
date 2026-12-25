@@ -66,6 +66,7 @@ import { MaintenanceView } from './management/MaintenanceView';
 import { DepartmentAttachmentsView } from './management/DepartmentAttachmentsView';
 import { LaundryReceptionDashboardView } from './management/LaundryReceptionDashboardView';
 import { SystemSettingsView } from './management/SystemSettingsView';
+import { DepartmentShiftSummariesView } from './management/DepartmentShiftSummaryMatrix';
 
 interface ManagementPortalProps {
   user: StaffUser;
@@ -235,6 +236,28 @@ const NAV_ITEMS: NavItem[] = [
       'Front Desk & Rooms',
       'Restaurant & Bar POS',
       'Laundry Desk',
+      'Finance & Accounts',
+    ],
+  },
+  {
+    id: 'dept_shift_summaries',
+    label: 'Department Shift Summaries',
+    icon: ReceiptText,
+    roles: [
+      'Super Administrator',
+      'Administrator',
+      'Supervisor',
+      'Managing Director',
+      'General Manager',
+      'Auditor',
+    ],
+    supervisorUnits: [
+      'Front Desk & Rooms',
+      'Restaurant & Bar POS',
+      'Laundry Desk',
+      'Housekeeping',
+      'Inventory & Store',
+      'Maintenance & Utilities',
       'Finance & Accounts',
     ],
   },
@@ -862,6 +885,9 @@ export const ManagementPortal: React.FC<ManagementPortalProps> = ({
               )}
               {activeItem?.id === 'finance' && (
                 <FinanceView state={state} user={user} onRefresh={fetchState} />
+              )}
+              {activeItem?.id === 'dept_shift_summaries' && (
+                <DepartmentShiftSummariesView state={state} user={user} onRefresh={fetchState} />
               )}
               {activeItem?.id === 'shift_logs' && (
                 <ShiftLogsView state={state} user={user} onRefresh={fetchState} />

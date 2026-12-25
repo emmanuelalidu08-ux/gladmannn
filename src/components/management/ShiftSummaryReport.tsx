@@ -7,7 +7,7 @@ import type { ManagementStateSnapshot, SalesPointName, StaffUser } from '../../t
 interface ShiftSummaryReportProps {
   state: ManagementStateSnapshot;
   user: StaffUser;
-  unitFilter?: 'Restaurant' | 'Bar' | 'Laundry';
+  unitFilter?: 'Restaurant & Bar' | 'Restaurant' | 'Bar' | 'Laundry';
   initialPoint?: 'All' | SalesPointName;
 }
 
@@ -26,6 +26,7 @@ export const ShiftSummaryReport: React.FC<ShiftSummaryReportProps> = ({
   const availablePoints = useMemo(() => {
     if (unitFilter === 'Restaurant') return ['Main Restaurant'] as const;
     if (unitFilter === 'Bar') return ['Sky Lounge Bar', 'Pool Bar'] as const;
+    if (unitFilter === 'Restaurant & Bar') return ['All', 'Main Restaurant', 'Sky Lounge Bar', 'Pool Bar'] as const;
     if (unitFilter === 'Laundry') return ['Laundry Desk'] as const;
     return ['All', 'Main Restaurant', 'Sky Lounge Bar', 'Pool Bar', 'Laundry Desk'] as const;
   }, [unitFilter]);
@@ -66,6 +67,9 @@ export const ShiftSummaryReport: React.FC<ShiftSummaryReportProps> = ({
       if (selectedPoint === 'All') {
         if (unitFilter === 'Restaurant') return sp === 'Main Restaurant';
         if (unitFilter === 'Bar') return sp === 'Sky Lounge Bar' || sp === 'Pool Bar';
+        if (unitFilter === 'Restaurant & Bar') {
+          return sp === 'Main Restaurant' || sp === 'Sky Lounge Bar' || sp === 'Pool Bar';
+        }
         if (unitFilter === 'Laundry') return sp === 'Laundry Desk';
         return true;
       }
@@ -267,7 +271,9 @@ export const ShiftSummaryReport: React.FC<ShiftSummaryReportProps> = ({
     selectedPoint === 'All'
       ? unitFilter === 'Bar'
         ? 'Sky Lounge Bar & Pool Bar'
-        : 'All POS Outlets'
+        : unitFilter === 'Restaurant & Bar'
+          ? 'Restaurant & Bar Outlets'
+          : 'All POS Outlets'
       : selectedPoint;
   const effectiveUserLabel = selectedUser === 'All' ? 'All Shift Cashiers / Staff' : selectedUser;
   const effectiveDateRange = dateFrom === dateTo ? `${dateFrom} (07:30 – 07:30 WAT)` : `${dateFrom} to ${dateTo}`;
