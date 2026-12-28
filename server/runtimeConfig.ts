@@ -84,6 +84,30 @@ export const MANAGED_CREDENTIAL_CATALOG: CredentialCatalogDefinition[] = [
     fallbackKey: 'VITE_SUPABASE_PHOTOS_TABLE',
   },
   {
+    key: 'SUPABASE_PROJECT_REF',
+    category: 'Supabase Storage',
+    label: 'Supabase Project Ref (Optional)',
+    description: 'Short Supabase project ID; auto-detected from SUPABASE_URL if left empty.',
+    isSecret: false,
+    required: false,
+  },
+  {
+    key: 'SUPABASE_ACCESS_TOKEN',
+    category: 'Supabase Storage',
+    label: 'Supabase Personal Access Token (Auto-Setup)',
+    description: 'Optional admin token for the Management API to auto-create buckets, tables, and RLS policies. May be revoked after setup.',
+    isSecret: true,
+    required: false,
+  },
+  {
+    key: 'SUPABASE_DATABASE_URL',
+    category: 'Supabase Storage',
+    label: 'Supabase Postgres Database URL (Auto-Setup)',
+    description: 'Optional Postgres connection string used as an alternative or fallback to run automatic storage schema setup.',
+    isSecret: true,
+    required: false,
+  },
+  {
     key: 'RESEND_API_KEY',
     category: 'Email & Notifications',
     label: 'Resend API Key',
@@ -395,6 +419,44 @@ export function validateRuntimeCredentialValue(key: string, rawValue: unknown): 
     throw new Error(`Replace placeholder text with a real value for "${key}".`);
   }
 
+  if (key === 'SUPABASE_PROJECT_REF') {
+    if (!/^[a-z0-9]{10,32}$/i.test(value)) {
+      throw new Error('SUPABASE_PROJECT_REF must be a 10–32 character alphanumeric Supabase project ID.');
+    }
+    return value.toLowerCase();
+  }
+  if (key === 'SUPABASE_DATABASE_URL') {
+    let parsed: URL;
+    try {
+      parsed = new URL(value);
+    } catch {
+      throw new Error('SUPABASE_DATABASE_URL must be a valid postgres:// or postgresql:// connection string.');
+    }
+    if (parsed.protocol !== 'postgres:' && parsed.protocol !== 'postgresql:') {
+      throw new Error('SUPABASE_DATABASE_URL must start with postgres:// or postgresql://.');
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (
+      !host ||
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      host.startsWith('169.254.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+    ) {
+      throw new Error('SUPABASE_DATABASE_URL cannot point to a private or loopback host.');
+    }
+    if (
+      !host.endsWith('.supabase.co') &&
+      !host.endsWith('.supabase.com') &&
+      !host.endsWith('.supabase.net')
+    ) {
+      throw new Error('SUPABASE_DATABASE_URL must point to a Supabase database host (*.supabase.co / *.supabase.com / *.supabase.net).');
+    }
+    return value;
+  }
   if (key.endsWith('_URL')) {
     return validateSafeExternalUrl(value, key === 'SUPABASE_URL');
   }

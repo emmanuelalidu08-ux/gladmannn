@@ -1212,6 +1212,26 @@ export const api = {
       message?: string;
     }>('/api/staff/settings/test-supabase', { method: 'POST' }),
 
+  provisionSupabaseStorage: (payload: {
+    mode?: 'auto' | 'management-api' | 'postgres';
+    projectRef?: string;
+    accessToken?: string;
+    databaseUrl?: string;
+    saveToVault?: boolean;
+    saveStoragePolicy?: boolean;
+    allowedMimeTypes?: import('../types/hotel').AllowedStorageMimeType[];
+    maxUploadSizeMb?: number;
+    useSignedUrls?: boolean;
+  }) =>
+    request<
+      import('../types/hotel').SupabaseProvisionResult & {
+        settingsPayload?: import('../types/hotel').SystemSettingsPayload;
+      }
+    >('/api/staff/settings/provision-supabase', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   testExternalSiteWebhook: (siteId: string) =>
     request<
       import('../types/hotel').SystemSettingsPayload & {

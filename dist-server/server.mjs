@@ -7156,6 +7156,24 @@ function getEnvironmentIntegrationChecklist(customEnvVars = []) {
       "VITE_SUPABASE_PHOTOS_TABLE"
     ),
     checkEnvItem(
+      "SUPABASE_PROJECT_REF",
+      "Supabase Storage",
+      "Optional Supabase project ref (auto-detected from SUPABASE_URL).",
+      false
+    ),
+    checkEnvItem(
+      "SUPABASE_ACCESS_TOKEN",
+      "Supabase Storage",
+      "Optional Personal Access Token for automatic Management API storage setup.",
+      false
+    ),
+    checkEnvItem(
+      "SUPABASE_DATABASE_URL",
+      "Supabase Storage",
+      "Optional Postgres connection string for automatic direct SQL storage setup.",
+      false
+    ),
+    checkEnvItem(
       "RESEND_API_KEY",
       "Email & Notifications",
       "Server-side Resend API key for automated onboarding and password reset emails.",
@@ -7341,6 +7359,30 @@ var MANAGED_CREDENTIAL_CATALOG = [
     isSecret: false,
     required: false,
     fallbackKey: "VITE_SUPABASE_PHOTOS_TABLE"
+  },
+  {
+    key: "SUPABASE_PROJECT_REF",
+    category: "Supabase Storage",
+    label: "Supabase Project Ref (Optional)",
+    description: "Short Supabase project ID; auto-detected from SUPABASE_URL if left empty.",
+    isSecret: false,
+    required: false
+  },
+  {
+    key: "SUPABASE_ACCESS_TOKEN",
+    category: "Supabase Storage",
+    label: "Supabase Personal Access Token (Auto-Setup)",
+    description: "Optional admin token for the Management API to auto-create buckets, tables, and RLS policies. May be revoked after setup.",
+    isSecret: true,
+    required: false
+  },
+  {
+    key: "SUPABASE_DATABASE_URL",
+    category: "Supabase Storage",
+    label: "Supabase Postgres Database URL (Auto-Setup)",
+    description: "Optional Postgres connection string used as an alternative or fallback to run automatic storage schema setup.",
+    isSecret: true,
+    required: false
   },
   {
     key: "RESEND_API_KEY",
@@ -7589,6 +7631,31 @@ function validateRuntimeCredentialValue(key, rawValue) {
   if (classifyEnvValue(value) === "placeholder") {
     throw new Error(`Replace placeholder text with a real value for "${key}".`);
   }
+  if (key === "SUPABASE_PROJECT_REF") {
+    if (!/^[a-z0-9]{10,32}$/i.test(value)) {
+      throw new Error("SUPABASE_PROJECT_REF must be a 10\u201332 character alphanumeric Supabase project ID.");
+    }
+    return value.toLowerCase();
+  }
+  if (key === "SUPABASE_DATABASE_URL") {
+    let parsed;
+    try {
+      parsed = new URL(value);
+    } catch {
+      throw new Error("SUPABASE_DATABASE_URL must be a valid postgres:// or postgresql:// connection string.");
+    }
+    if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") {
+      throw new Error("SUPABASE_DATABASE_URL must start with postgres:// or postgresql://.");
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host === "localhost" || host === "127.0.0.1" || host === "::1" || host.startsWith("10.") || host.startsWith("192.168.") || host.startsWith("169.254.") || /^172\.(1[6-9]|2\d|3[01])\./.test(host)) {
+      throw new Error("SUPABASE_DATABASE_URL cannot point to a private or loopback host.");
+    }
+    if (!host.endsWith(".supabase.co") && !host.endsWith(".supabase.com") && !host.endsWith(".supabase.net")) {
+      throw new Error("SUPABASE_DATABASE_URL must point to a Supabase database host (*.supabase.co / *.supabase.com / *.supabase.net).");
+    }
+    return value;
+  }
   if (key.endsWith("_URL")) {
     return validateSafeExternalUrl(value, key === "SUPABASE_URL");
   }
@@ -7713,10 +7780,24 @@ function readSupabaseEnv() {
     keySource: keyInfo.source
   };
 }
+function extractProjectRefFromUrl(url) {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    const match = /^([a-z0-9]{10,32})\.supabase\.(?:co|in|net)$/i.exec(host);
+    return match ? match[1] : null;
+  } catch {
+    return null;
+  }
+}
 function getSupabaseConfig() {
   const { url, anonKey, bucket, tableName, urlSource, keySource } = readSupabaseEnv();
   const hasUrl = Boolean(url) && !isPlaceholder(url) && isValidHttpUrl(url);
   const hasAnonKey = Boolean(anonKey) && !isPlaceholder(anonKey);
+  const projectRefInfo = getRuntimeEnvInfo("SUPABASE_PROJECT_REF");
+  const accessTokenInfo = getRuntimeEnvInfo("SUPABASE_ACCESS_TOKEN");
+  const databaseUrlInfo = getRuntimeEnvInfo("SUPABASE_DATABASE_URL");
+  const explicitRef = projectRefInfo.status === "configured" && /^[a-z0-9]{10,32}$/i.test(projectRefInfo.value.trim()) ? projectRefInfo.value.trim().toLowerCase() : null;
+  const projectRef = explicitRef || (hasUrl ? extractProjectRefFromUrl(url) : null);
   return {
     configured: hasUrl && hasAnonKey,
     hasUrl,
@@ -7724,7 +7805,12 @@ function getSupabaseConfig() {
     bucket,
     tableName,
     urlSource,
-    keySource
+    keySource,
+    projectRef,
+    hasAccessToken: accessTokenInfo.status === "configured",
+    accessTokenSource: accessTokenInfo.source,
+    hasDatabaseUrl: databaseUrlInfo.status === "configured",
+    databaseUrlSource: databaseUrlInfo.source
   };
 }
 function getSupabaseClient() {
@@ -7769,6 +7855,388 @@ function resetSupabaseClientCache() {
 onRuntimeConfigReload(() => {
   resetSupabaseClientCache();
 });
+
+// server/supabaseProvision.ts
+import { Client } from "pg";
+var ALLOWED_MIME_SET = new Set(ALLOWED_STORAGE_MIMES);
+var ALLOWED_DB_HOST_SUFFIXES = [".supabase.co", ".supabase.com", ".supabase.net"];
+function validateSupabaseBucketName(raw) {
+  const cleaned = String(raw || "").trim();
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$/.test(cleaned)) {
+    throw new Error(
+      "Invalid Supabase bucket name. Use 1\u201363 letters, numbers, hyphens, or underscores."
+    );
+  }
+  return cleaned;
+}
+function validateSupabaseTableName(raw) {
+  const cleaned = String(raw || "").trim();
+  if (!/^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/.test(cleaned)) {
+    throw new Error(
+      "Invalid metadata table name. Use 1\u201363 letters, numbers, or underscores starting with a letter."
+    );
+  }
+  return cleaned;
+}
+function validateSupabaseProjectRef(raw) {
+  const cleaned = String(raw || "").trim().toLowerCase();
+  if (!/^[a-z0-9]{10,32}$/.test(cleaned)) {
+    throw new Error("Invalid Supabase project ref. Expected a 10\u201332 character alphanumeric ID.");
+  }
+  return cleaned;
+}
+function validateSupabasePostgresUrl(raw) {
+  const value = String(raw || "").trim();
+  if (!value) {
+    throw new Error("Postgres connection string is empty.");
+  }
+  if (/[\r\n\0]/.test(value)) {
+    throw new Error("Postgres connection string cannot contain newline or null characters.");
+  }
+  let parsed;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error("Invalid Postgres connection string format.");
+  }
+  if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") {
+    throw new Error("Postgres connection string must start with postgres:// or postgresql://.");
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!host || host === "localhost" || host === "127.0.0.1" || host === "::1" || host.startsWith("10.") || host.startsWith("192.168.") || host.startsWith("169.254.") || /^172\.(1[6-9]|2\d|3[01])\./.test(host)) {
+    throw new Error("Postgres connection string cannot target a private or loopback address.");
+  }
+  if (!ALLOWED_DB_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) {
+    throw new Error(
+      "Postgres connection string must target a Supabase host (*.supabase.co, *.supabase.com, or *.supabase.net)."
+    );
+  }
+  return value;
+}
+function sanitizeAllowedMimeTypes(mimes) {
+  const filtered = Array.from(
+    new Set(
+      (Array.isArray(mimes) ? mimes : []).map((m) => String(m || "").trim().toLowerCase()).filter((m) => ALLOWED_MIME_SET.has(m))
+    )
+  );
+  return filtered.length > 0 ? filtered : [...ALLOWED_STORAGE_MIMES];
+}
+function redactSecrets(message, secrets) {
+  let out = String(message || "").slice(0, 400);
+  out = out.replace(/postgres(?:ql)?:\/\/[^\s"'<>]+/gi, "postgresql://[redacted]");
+  for (const secret of secrets) {
+    const clean = secret.trim();
+    if (clean.length >= 6) {
+      out = out.split(clean).join("[redacted]");
+    }
+  }
+  return out;
+}
+function buildSupabaseStorageProvisionSql(params) {
+  const safeBucket = validateSupabaseBucketName(params.bucket);
+  const safeTable = validateSupabaseTableName(params.tableName);
+  const safeMimes = sanitizeAllowedMimeTypes(params.allowedMimeTypes);
+  const safeMaxMb = Math.min(10, Math.max(1, Math.floor(Number(params.maxUploadSizeMb) || 5)));
+  const maxBytes = safeMaxMb * 1024 * 1024;
+  const isPublic = params.useSignedUrls ? "false" : "true";
+  const mimeArrayLiteral = safeMimes.map((m) => `'${m}'`).join(", ");
+  const policyBucketSlug = safeBucket.replace(/[^a-zA-Z0-9_]/g, "_");
+  return `
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  '${safeBucket}',
+  '${safeBucket}',
+  ${isPublic},
+  ${maxBytes},
+  array[${mimeArrayLiteral}]::text[]
+)
+on conflict (id) do update set
+  public = excluded.public,
+  file_size_limit = excluded.file_size_limit,
+  allowed_mime_types = excluded.allowed_mime_types;
+
+create table if not exists public.${safeTable} (
+  id uuid primary key default gen_random_uuid(),
+  file_url text not null,
+  storage_path text not null unique,
+  branch_id text not null,
+  caption text not null default '',
+  file_name text not null,
+  mime_type text not null,
+  file_size_bytes integer not null,
+  department text,
+  uploaded_by_staff_id text,
+  uploaded_by_name text,
+  created_at timestamptz not null default now()
+);
+
+alter table public.${safeTable} enable row level security;
+
+drop policy if exists "hms_${safeTable}_select" on public.${safeTable};
+create policy "hms_${safeTable}_select"
+  on public.${safeTable} for select
+  to anon, authenticated
+  using (true);
+
+drop policy if exists "hms_${safeTable}_insert" on public.${safeTable};
+create policy "hms_${safeTable}_insert"
+  on public.${safeTable} for insert
+  to anon, authenticated
+  with check (true);
+
+drop policy if exists "hms_${policyBucketSlug}_read" on storage.objects;
+create policy "hms_${policyBucketSlug}_read"
+  on storage.objects for select
+  to anon, authenticated
+  using (bucket_id = '${safeBucket}');
+
+drop policy if exists "hms_${policyBucketSlug}_insert" on storage.objects;
+create policy "hms_${policyBucketSlug}_insert"
+  on storage.objects for insert
+  to anon, authenticated
+  with check (bucket_id = '${safeBucket}');
+
+drop policy if exists "hms_${policyBucketSlug}_delete" on storage.objects;
+create policy "hms_${policyBucketSlug}_delete"
+  on storage.objects for delete
+  to anon, authenticated
+  using (bucket_id = '${safeBucket}');
+
+notify pgrst, 'reload schema';
+`.trim();
+}
+async function runViaManagementApi(params) {
+  const safeRef = validateSupabaseProjectRef(params.projectRef);
+  const endpoint = `https://api.supabase.com/v1/projects/${safeRef}/database/query`;
+  const response = await fetch(endpoint, {
+    method: "POST",
+    redirect: "manual",
+    signal: AbortSignal.timeout(15e3),
+    headers: {
+      Authorization: `Bearer ${params.accessToken}`,
+      "Content-Type": "application/json",
+      Accept: "application/json"
+    },
+    body: JSON.stringify({ query: params.sql })
+  });
+  if (!response.ok) {
+    let detail = `HTTP ${response.status}`;
+    try {
+      const body = await response.json();
+      if (body?.message) detail = `${detail}: ${body.message}`;
+      else if (body?.error) detail = `${detail}: ${body.error}`;
+    } catch {
+    }
+    throw new Error(detail);
+  }
+}
+async function runViaPostgres(params) {
+  const safeUrl = validateSupabasePostgresUrl(params.databaseUrl);
+  const client = new Client({
+    connectionString: safeUrl,
+    connectionTimeoutMillis: 1e4,
+    query_timeout: 15e3,
+    statement_timeout: 15e3,
+    ssl: { rejectUnauthorized: true }
+  });
+  try {
+    await client.connect();
+    await client.query(params.sql);
+  } finally {
+    await client.end().catch(() => void 0);
+  }
+}
+async function verifyProvisionedResources(bucket, tableName) {
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    return {
+      ran: false,
+      ok: false,
+      storageOk: false,
+      storageMessage: "SUPABASE_URL and SUPABASE_ANON_KEY are required for live verification.",
+      tableOk: false,
+      tableMessage: "Verification skipped."
+    };
+  }
+  let storageOk = false;
+  let storageMessage = "";
+  let tableOk = false;
+  let tableMessage = "";
+  try {
+    const { error } = await supabase.storage.from(bucket).list("", { limit: 1 });
+    if (error) {
+      storageMessage = error.message;
+    } else {
+      storageOk = true;
+      storageMessage = `Bucket "${bucket}" reachable.`;
+    }
+  } catch (err) {
+    storageMessage = err instanceof Error ? err.message : "Bucket verification failed.";
+  }
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const { error } = await supabase.from(tableName).select("id").limit(1);
+      if (!error) {
+        tableOk = true;
+        tableMessage = `Table "${tableName}" reachable.`;
+        break;
+      }
+      tableMessage = error.message;
+      if (attempt === 0 && /schema cache/i.test(error.message)) {
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        continue;
+      }
+      break;
+    } catch (err) {
+      tableMessage = err instanceof Error ? err.message : "Table verification failed.";
+      break;
+    }
+  }
+  return {
+    ran: true,
+    ok: storageOk && tableOk,
+    storageOk,
+    storageMessage,
+    tableOk,
+    tableMessage
+  };
+}
+async function provisionSupabaseStorage(params) {
+  const cfg = getSupabaseConfig();
+  const safeBucket = validateSupabaseBucketName(params.bucket || cfg.bucket);
+  const safeTable = validateSupabaseTableName(params.tableName || cfg.tableName);
+  const safeMimes = sanitizeAllowedMimeTypes(params.allowedMimeTypes);
+  const safeMaxMb = Math.min(10, Math.max(1, Math.floor(Number(params.maxUploadSizeMb) || 5)));
+  const useSignedUrls = Boolean(params.useSignedUrls);
+  const mode = params.mode || "auto";
+  const resolvedProjectRefRaw = (params.projectRef || cfg.projectRef || "").trim();
+  const safeProjectRef = resolvedProjectRefRaw ? validateSupabaseProjectRef(resolvedProjectRefRaw) : null;
+  const accessToken = (params.transientAccessToken || getRuntimeEnv("SUPABASE_ACCESS_TOKEN") || "").trim();
+  const databaseUrl = (params.transientDatabaseUrl || getRuntimeEnv("SUPABASE_DATABASE_URL") || "").trim();
+  if (accessToken && /[\r\n\0]/.test(accessToken)) {
+    throw new Error("Supabase Personal Access Token cannot contain newline or null characters.");
+  }
+  if (accessToken.length > 512) {
+    throw new Error("Supabase Personal Access Token exceeds maximum length.");
+  }
+  const sql = buildSupabaseStorageProvisionSql({
+    bucket: safeBucket,
+    tableName: safeTable,
+    allowedMimeTypes: safeMimes,
+    maxUploadSizeMb: safeMaxMb,
+    useSignedUrls
+  });
+  const secretsToRedact = [accessToken, databaseUrl];
+  const steps = [];
+  let methodUsed = null;
+  const shouldTryMgmt = mode === "auto" || mode === "management-api";
+  const shouldTryPg = mode === "auto" || mode === "postgres";
+  if (shouldTryMgmt) {
+    if (!accessToken) {
+      steps.push({
+        method: "management-api",
+        status: "skipped",
+        message: "No SUPABASE_ACCESS_TOKEN provided or stored."
+      });
+    } else if (!safeProjectRef) {
+      steps.push({
+        method: "management-api",
+        status: "skipped",
+        message: "No Supabase Project Ref detected. Set SUPABASE_URL or SUPABASE_PROJECT_REF."
+      });
+    } else {
+      try {
+        await runViaManagementApi({
+          projectRef: safeProjectRef,
+          accessToken,
+          sql
+        });
+        methodUsed = "management-api";
+        steps.push({
+          method: "management-api",
+          status: "ok",
+          message: `Provisioned bucket "${safeBucket}", table "public.${safeTable}", and RLS policies via Supabase Management API.`
+        });
+      } catch (err) {
+        steps.push({
+          method: "management-api",
+          status: "failed",
+          message: redactSecrets(
+            err instanceof Error ? err.message : "Management API request failed.",
+            secretsToRedact
+          )
+        });
+      }
+    }
+  }
+  if (!methodUsed && shouldTryPg) {
+    if (!databaseUrl) {
+      steps.push({
+        method: "postgres",
+        status: "skipped",
+        message: "No SUPABASE_DATABASE_URL provided or stored."
+      });
+    } else {
+      try {
+        await runViaPostgres({ databaseUrl, sql });
+        methodUsed = "postgres";
+        steps.push({
+          method: "postgres",
+          status: "ok",
+          message: `Provisioned bucket "${safeBucket}", table "public.${safeTable}", and RLS policies via direct Postgres connection.`
+        });
+      } catch (err) {
+        steps.push({
+          method: "postgres",
+          status: "failed",
+          message: redactSecrets(
+            err instanceof Error ? err.message : "Direct Postgres setup failed.",
+            secretsToRedact
+          )
+        });
+      }
+    }
+  }
+  if (!methodUsed) {
+    const failed = steps.filter((s) => s.status === "failed");
+    const message2 = failed.length > 0 ? `Automatic Supabase setup failed (${failed.map((f) => `${f.method}: ${f.message}`).join(" | ")}).` : "Add a Supabase Personal Access Token (SUPABASE_ACCESS_TOKEN) or Postgres Database URL (SUPABASE_DATABASE_URL) in the Encrypted Vault or the one-time setup fields.";
+    return {
+      ok: false,
+      methodUsed: null,
+      bucket: safeBucket,
+      tableName: safeTable,
+      projectRef: safeProjectRef,
+      enabledMimeTypes: safeMimes,
+      maxUploadSizeMb: safeMaxMb,
+      useSignedUrls,
+      steps,
+      verification: {
+        ran: false,
+        ok: false,
+        storageOk: false,
+        storageMessage: "",
+        tableOk: false,
+        tableMessage: ""
+      },
+      message: message2
+    };
+  }
+  const verification = await verifyProvisionedResources(safeBucket, safeTable);
+  const message = verification.ok ? `Supabase Storage "${safeBucket}" and table "public.${safeTable}" are configured and verified via ${methodUsed === "management-api" ? "Management API" : "Postgres"}.` : `SQL completed via ${methodUsed === "management-api" ? "Management API" : "Postgres"}, but live verification reported a warning. Give PostgREST a moment and click Test Storage Connection.`;
+  return {
+    ok: true,
+    methodUsed,
+    bucket: safeBucket,
+    tableName: safeTable,
+    projectRef: safeProjectRef,
+    enabledMimeTypes: safeMimes,
+    maxUploadSizeMb: safeMaxMb,
+    useSignedUrls,
+    steps,
+    verification,
+    message
+  };
+}
 
 // server/supabaseUpload.ts
 import crypto5 from "node:crypto";
@@ -12672,6 +13140,115 @@ function registerExtendedRoutes(router, requireStaff) {
         tableOk,
         tableMessage
       });
+    }
+  );
+  router.post(
+    "/staff/settings/provision-supabase",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const rawMode = String(body.mode || "auto").trim().toLowerCase();
+      const mode = rawMode === "management-api" || rawMode === "postgres" ? rawMode : "auto";
+      const transientAccessToken = typeof body.accessToken === "string" && body.accessToken.trim() ? body.accessToken.trim() : void 0;
+      const transientDatabaseUrl = typeof body.databaseUrl === "string" && body.databaseUrl.trim() ? body.databaseUrl.trim() : void 0;
+      const projectRefOverride = typeof body.projectRef === "string" && body.projectRef.trim() ? body.projectRef.trim() : void 0;
+      const saveToVault = Boolean(body.saveToVault);
+      const saveStoragePolicy = body.saveStoragePolicy !== false;
+      const currentDb = getDbSnapshot();
+      const currentSettings = ensureSystemSettings(currentDb.systemSettings);
+      const requestedMimes = Array.isArray(body.allowedMimeTypes) ? body.allowedMimeTypes.map((m) => String(m || "").trim().toLowerCase()).filter(
+        (m) => ALLOWED_STORAGE_MIMES.includes(m)
+      ) : currentSettings.storage.allowedMimeTypes;
+      const allowedMimeTypes = requestedMimes.length > 0 ? requestedMimes : [...ALLOWED_STORAGE_MIMES];
+      const maxUploadSizeMb = typeof body.maxUploadSizeMb === "number" && Number.isFinite(body.maxUploadSizeMb) ? Math.min(10, Math.max(1, Math.floor(body.maxUploadSizeMb))) : currentSettings.storage.maxUploadSizeMb;
+      const useSignedUrls = typeof body.useSignedUrls === "boolean" ? body.useSignedUrls : currentSettings.storage.useSignedUrls;
+      try {
+        if (saveToVault && (transientAccessToken || transientDatabaseUrl || projectRefOverride)) {
+          await withTransaction((db) => {
+            if (projectRefOverride) {
+              setEncryptedSecretOnDb(db, {
+                key: "SUPABASE_PROJECT_REF",
+                value: projectRefOverride,
+                actorStaffId: actor.id,
+                actorName: actor.name
+              });
+            }
+            if (transientAccessToken) {
+              setEncryptedSecretOnDb(db, {
+                key: "SUPABASE_ACCESS_TOKEN",
+                value: transientAccessToken,
+                actorStaffId: actor.id,
+                actorName: actor.name
+              });
+            }
+            if (transientDatabaseUrl) {
+              setEncryptedSecretOnDb(db, {
+                key: "SUPABASE_DATABASE_URL",
+                value: transientDatabaseUrl,
+                actorStaffId: actor.id,
+                actorName: actor.name
+              });
+            }
+            syncRuntimeConfigFromDb(db);
+          });
+        }
+        const result = await provisionSupabaseStorage({
+          mode,
+          projectRef: projectRefOverride,
+          allowedMimeTypes,
+          maxUploadSizeMb,
+          useSignedUrls,
+          transientAccessToken,
+          transientDatabaseUrl
+        });
+        await withTransaction((db) => {
+          if (result.ok && saveStoragePolicy) {
+            const settings = ensureSystemSettings(db.systemSettings);
+            settings.storage = {
+              ...settings.storage,
+              allowedMimeTypes: result.enabledMimeTypes,
+              maxUploadSizeMb: result.maxUploadSizeMb,
+              useSignedUrls: result.useSignedUrls
+            };
+            settings.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+            settings.updatedByName = actor.name;
+            db.systemSettings = settings;
+          }
+          recordSecurityAudit(db, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: actor.branchId || "br_vi",
+            action: result.ok ? "Supabase Storage Auto-Provisioned" : "Supabase Storage Auto-Provision Failed",
+            resourceType: "SystemSettingsConfig",
+            resourceId: result.bucket,
+            summary: result.ok ? `${actor.name} auto-provisioned bucket "${result.bucket}" and table "public.${result.tableName}" via ${result.methodUsed} (${result.enabledMimeTypes.length} formats).` : `${actor.name} auto-provision attempt (${mode}) failed for bucket "${result.bucket}".`,
+            ipAddress: req.ip
+          });
+        });
+        const freshDb = getDbSnapshot();
+        res.json({
+          ...result,
+          settingsPayload: buildSettingsPayload(freshDb, req)
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "Unable to run automatic Supabase storage setup.";
+        res.status(400).json({
+          ok: false,
+          methodUsed: null,
+          message,
+          steps: [],
+          verification: {
+            ran: false,
+            ok: false,
+            storageOk: false,
+            storageMessage: "",
+            tableOk: false,
+            tableMessage: ""
+          }
+        });
+      }
     }
   );
   router.post(

@@ -45,6 +45,7 @@ import {
   StorageProfilesPanel,
 } from './SystemSettingsExtras';
 import { RuntimeCredentialsPanel } from './RuntimeCredentialsPanel';
+import { SupabaseAutoSetupPanel } from './SupabaseAutoSetupPanel';
 
 interface SystemSettingsViewProps {
   user: StaffUser;
@@ -1490,6 +1491,14 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
               </div>
             </div>
           </div>
+
+          <SupabaseAutoSetupPanel
+            payload={payload}
+            draftStorage={draft.storage}
+            onPayload={applyServerPayload}
+            onFeedback={setFeedback}
+            onOpenVault={() => setActiveTab('env')}
+          />
 
           {/* Supabase Bucket & Metadata Table Setup Guide */}
           {(() => {

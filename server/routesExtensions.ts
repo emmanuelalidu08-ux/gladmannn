@@ -66,6 +66,10 @@ import {
 } from './db.ts';
 import { buildScheduledCheckOutIso } from './seedExtensions.ts';
 import { getSupabaseClient, getSupabaseConfig, SupabaseConfigError } from './supabaseClient.ts';
+import {
+  provisionSupabaseStorage,
+  type SupabaseProvisionMode,
+} from './supabaseProvision.ts';
 import { handleSupabaseFileUpload } from './supabaseUpload.ts';
 import { resolveSafeAppOrigin } from './emailNotifications.ts';
 import {
@@ -5036,6 +5040,155 @@ export function registerExtendedRoutes(router: express.Router, requireStaff: Req
         tableOk,
         tableMessage,
       });
+    }
+  );
+
+  router.post(
+    '/staff/settings/provision-supabase',
+    requireStaff(['Super Administrator']),
+    async (req: AuthedRequest, res) => {
+      const actor = req.staffUser!;
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+
+      const rawMode = String(body.mode || 'auto').trim().toLowerCase();
+      const mode: SupabaseProvisionMode =
+        rawMode === 'management-api' || rawMode === 'postgres' ? rawMode : 'auto';
+
+      const transientAccessToken =
+        typeof body.accessToken === 'string' && body.accessToken.trim()
+          ? body.accessToken.trim()
+          : undefined;
+      const transientDatabaseUrl =
+        typeof body.databaseUrl === 'string' && body.databaseUrl.trim()
+          ? body.databaseUrl.trim()
+          : undefined;
+      const projectRefOverride =
+        typeof body.projectRef === 'string' && body.projectRef.trim()
+          ? body.projectRef.trim()
+          : undefined;
+
+      const saveToVault = Boolean(body.saveToVault);
+      const saveStoragePolicy = body.saveStoragePolicy !== false;
+
+      const currentDb = getDbSnapshot();
+      const currentSettings = ensureSystemSettings(currentDb.systemSettings);
+
+      const requestedMimes = Array.isArray(body.allowedMimeTypes)
+        ? body.allowedMimeTypes
+            .map((m) => String(m || '').trim().toLowerCase())
+            .filter((m): m is AllowedStorageMimeType =>
+              (ALLOWED_STORAGE_MIMES as readonly string[]).includes(m)
+            )
+        : currentSettings.storage.allowedMimeTypes;
+
+      const allowedMimeTypes: AllowedStorageMimeType[] =
+        requestedMimes.length > 0 ? requestedMimes : [...ALLOWED_STORAGE_MIMES];
+
+      const maxUploadSizeMb =
+        typeof body.maxUploadSizeMb === 'number' && Number.isFinite(body.maxUploadSizeMb)
+          ? Math.min(10, Math.max(1, Math.floor(body.maxUploadSizeMb)))
+          : currentSettings.storage.maxUploadSizeMb;
+
+      const useSignedUrls =
+        typeof body.useSignedUrls === 'boolean'
+          ? body.useSignedUrls
+          : currentSettings.storage.useSignedUrls;
+
+      try {
+        if (saveToVault && (transientAccessToken || transientDatabaseUrl || projectRefOverride)) {
+          await withTransaction((db) => {
+            if (projectRefOverride) {
+              setEncryptedSecretOnDb(db, {
+                key: 'SUPABASE_PROJECT_REF',
+                value: projectRefOverride,
+                actorStaffId: actor.id,
+                actorName: actor.name,
+              });
+            }
+            if (transientAccessToken) {
+              setEncryptedSecretOnDb(db, {
+                key: 'SUPABASE_ACCESS_TOKEN',
+                value: transientAccessToken,
+                actorStaffId: actor.id,
+                actorName: actor.name,
+              });
+            }
+            if (transientDatabaseUrl) {
+              setEncryptedSecretOnDb(db, {
+                key: 'SUPABASE_DATABASE_URL',
+                value: transientDatabaseUrl,
+                actorStaffId: actor.id,
+                actorName: actor.name,
+              });
+            }
+            syncRuntimeConfigFromDb(db);
+          });
+        }
+
+        const result = await provisionSupabaseStorage({
+          mode,
+          projectRef: projectRefOverride,
+          allowedMimeTypes,
+          maxUploadSizeMb,
+          useSignedUrls,
+          transientAccessToken,
+          transientDatabaseUrl,
+        });
+
+        await withTransaction((db) => {
+          if (result.ok && saveStoragePolicy) {
+            const settings = ensureSystemSettings(db.systemSettings);
+            settings.storage = {
+              ...settings.storage,
+              allowedMimeTypes: result.enabledMimeTypes,
+              maxUploadSizeMb: result.maxUploadSizeMb,
+              useSignedUrls: result.useSignedUrls,
+            };
+            settings.updatedAt = new Date().toISOString();
+            settings.updatedByName = actor.name;
+            db.systemSettings = settings;
+          }
+
+          recordSecurityAudit(db, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: actor.branchId || 'br_vi',
+            action: result.ok
+              ? 'Supabase Storage Auto-Provisioned'
+              : 'Supabase Storage Auto-Provision Failed',
+            resourceType: 'SystemSettingsConfig',
+            resourceId: result.bucket,
+            summary: result.ok
+              ? `${actor.name} auto-provisioned bucket "${result.bucket}" and table "public.${result.tableName}" via ${result.methodUsed} (${result.enabledMimeTypes.length} formats).`
+              : `${actor.name} auto-provision attempt (${mode}) failed for bucket "${result.bucket}".`,
+            ipAddress: req.ip,
+          });
+        });
+
+        const freshDb = getDbSnapshot();
+        res.json({
+          ...result,
+          settingsPayload: buildSettingsPayload(freshDb, req),
+        });
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Unable to run automatic Supabase storage setup.';
+        res.status(400).json({
+          ok: false,
+          methodUsed: null,
+          message,
+          steps: [],
+          verification: {
+            ran: false,
+            ok: false,
+            storageOk: false,
+            storageMessage: '',
+            tableOk: false,
+            tableMessage: '',
+          },
+        });
+      }
     }
   );
 

@@ -359,6 +359,24 @@ export function getEnvironmentIntegrationChecklist(
       'VITE_SUPABASE_PHOTOS_TABLE'
     ),
     checkEnvItem(
+      'SUPABASE_PROJECT_REF',
+      'Supabase Storage',
+      'Optional Supabase project ref (auto-detected from SUPABASE_URL).',
+      false
+    ),
+    checkEnvItem(
+      'SUPABASE_ACCESS_TOKEN',
+      'Supabase Storage',
+      'Optional Personal Access Token for automatic Management API storage setup.',
+      false
+    ),
+    checkEnvItem(
+      'SUPABASE_DATABASE_URL',
+      'Supabase Storage',
+      'Optional Postgres connection string for automatic direct SQL storage setup.',
+      false
+    ),
+    checkEnvItem(
       'RESEND_API_KEY',
       'Email & Notifications',
       'Server-side Resend API key for automated onboarding and password reset emails.',

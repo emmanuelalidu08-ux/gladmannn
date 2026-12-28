@@ -11,6 +11,11 @@ export interface SupabaseServerConfig {
   tableName: string;
   urlSource: RuntimeCredentialSource;
   keySource: RuntimeCredentialSource;
+  projectRef: string | null;
+  hasAccessToken: boolean;
+  accessTokenSource: RuntimeCredentialSource;
+  hasDatabaseUrl: boolean;
+  databaseUrlSource: RuntimeCredentialSource;
 }
 
 interface ResolvedSupabaseEnv {
@@ -70,6 +75,16 @@ function readSupabaseEnv(): ResolvedSupabaseEnv {
   };
 }
 
+function extractProjectRefFromUrl(url: string): string | null {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    const match = /^([a-z0-9]{10,32})\.supabase\.(?:co|in|net)$/i.exec(host);
+    return match ? match[1] : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Returns a non-secret summary of the current Supabase server configuration.
  */
@@ -77,6 +92,16 @@ export function getSupabaseConfig(): SupabaseServerConfig {
   const { url, anonKey, bucket, tableName, urlSource, keySource } = readSupabaseEnv();
   const hasUrl = Boolean(url) && !isPlaceholder(url) && isValidHttpUrl(url);
   const hasAnonKey = Boolean(anonKey) && !isPlaceholder(anonKey);
+
+  const projectRefInfo = getRuntimeEnvInfo('SUPABASE_PROJECT_REF');
+  const accessTokenInfo = getRuntimeEnvInfo('SUPABASE_ACCESS_TOKEN');
+  const databaseUrlInfo = getRuntimeEnvInfo('SUPABASE_DATABASE_URL');
+
+  const explicitRef =
+    projectRefInfo.status === 'configured' && /^[a-z0-9]{10,32}$/i.test(projectRefInfo.value.trim())
+      ? projectRefInfo.value.trim().toLowerCase()
+      : null;
+  const projectRef = explicitRef || (hasUrl ? extractProjectRefFromUrl(url) : null);
 
   return {
     configured: hasUrl && hasAnonKey,
@@ -86,6 +111,11 @@ export function getSupabaseConfig(): SupabaseServerConfig {
     tableName,
     urlSource,
     keySource,
+    projectRef,
+    hasAccessToken: accessTokenInfo.status === 'configured',
+    accessTokenSource: accessTokenInfo.source,
+    hasDatabaseUrl: databaseUrlInfo.status === 'configured',
+    databaseUrlSource: databaseUrlInfo.source,
   };
 }
 

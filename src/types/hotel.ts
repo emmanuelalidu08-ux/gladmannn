@@ -1802,6 +1802,31 @@ export interface RuntimeCredentialsPayload {
   protectedKeys: string[];
 }
 
+export interface SupabaseProvisionResult {
+  ok: boolean;
+  methodUsed: 'management-api' | 'postgres' | null;
+  bucket: string;
+  tableName: string;
+  projectRef: string | null;
+  enabledMimeTypes: AllowedStorageMimeType[];
+  maxUploadSizeMb: number;
+  useSignedUrls: boolean;
+  steps: Array<{
+    method: 'management-api' | 'postgres';
+    status: 'ok' | 'skipped' | 'failed';
+    message: string;
+  }>;
+  verification: {
+    ran: boolean;
+    ok: boolean;
+    storageOk: boolean;
+    storageMessage: string;
+    tableOk: boolean;
+    tableMessage: string;
+  };
+  message: string;
+}
+
 export interface SystemSettingsPayload {
   settings: SystemSettingsConfig;
   envChecklist: EnvVarStatusItem[];
@@ -1813,6 +1838,11 @@ export interface SystemSettingsPayload {
     tableName: string;
     urlSource?: RuntimeCredentialSource;
     keySource?: RuntimeCredentialSource;
+    projectRef?: string | null;
+    hasAccessToken?: boolean;
+    accessTokenSource?: RuntimeCredentialSource;
+    hasDatabaseUrl?: boolean;
+    databaseUrlSource?: RuntimeCredentialSource;
   };
   emailConfigured: boolean;
   emailSource?: RuntimeCredentialSource;
