@@ -17,7 +17,7 @@
       "mfaSecretEncrypted": "enc:v1:e71HEBGklxY-lCU5:i51W9EHDtVk5-RptCmz_QQ:cXXSciHpRlwHMtis5_ij_9AWrXmEvZf1malpFZ_FIHcKAv8qhyuKkQ",
       "failedLoginCount": 0,
       "lockedUntil": null,
-      "lastLoginAt": "2026-12-25T12:54:19.395Z",
+      "lastLoginAt": "2026-12-28T12:14:42.446Z",
       "networkRestrictionMode": "Unrestricted",
       "allowedStaticIps": [],
       "allowedLanCidrs": [],
@@ -5762,7 +5762,7 @@
     "event": 2,
     "transfer": 2,
     "execReview": 3,
-    "secAudit": 40,
+    "secAudit": 41,
     "backup": 3,
     "marketList": 2,
     "purchaseReq": 4,
@@ -6155,6 +6155,20 @@
     }
   ],
   "sessions": [
+    {
+      "id": "sess_1798460082446_7ol4gj",
+      "staffId": "stf_gm",
+      "staffName": "Adaobi Okafor",
+      "role": "Super Administrator",
+      "branchId": "br_vi",
+      "deviceLabel": "Browser on Workstation",
+      "ipAddress": "127.0.0.1",
+      "createdAt": "2026-12-28T12:14:42.446Z",
+      "lastActivityAt": "2026-12-28T12:14:42.446Z",
+      "expiresAt": "2026-12-28T20:14:42.446Z",
+      "idleExpiresAt": "2026-12-28T12:44:42.446Z",
+      "revoked": false
+    },
     {
       "id": "sess_1798203259877_jvssez",
       "staffId": "stf_sup_mnt",
@@ -6633,6 +6647,32 @@
     }
   ],
   "loginAttempts": [
+    {
+      "id": "lga_mfa_1798460082446",
+      "email": "superadmin",
+      "username": "superadmin",
+      "staffId": "stf_gm",
+      "staffName": "Adaobi Okafor",
+      "success": true,
+      "mfaStage": "Complete",
+      "reason": "Password + MFA verified",
+      "ipAddress": "127.0.0.1",
+      "deviceLabel": "Browser on Workstation",
+      "createdAt": "2026-12-28T12:14:42.446Z"
+    },
+    {
+      "id": "lga_1798460082376",
+      "email": "superadmin",
+      "username": "superadmin",
+      "staffId": "stf_gm",
+      "staffName": "Adaobi Okafor",
+      "success": true,
+      "mfaStage": "MFA",
+      "reason": "Password verified; awaiting 6-digit MFA code",
+      "ipAddress": "127.0.0.1",
+      "deviceLabel": "Browser on Workstation",
+      "createdAt": "2026-12-28T12:14:42.376Z"
+    },
     {
       "id": "lga_mfa_1798203259877",
       "email": "maintenance.sup",
@@ -7375,6 +7415,20 @@
     }
   ],
   "securityAuditTrails": [
+    {
+      "id": "saud_1798460082447_40",
+      "auditRef": "SEC-2611-040",
+      "actorStaffId": "stf_gm",
+      "actorName": "Adaobi Okafor",
+      "actorRole": "Super Administrator",
+      "branchId": "br_vi",
+      "action": "Privileged MFA Sign-In Verified",
+      "resourceType": "StaffSession",
+      "resourceId": "sess_1798460082446_7ol4gj",
+      "summary": "Adaobi Okafor (Super Administrator) completed MFA sign-in from Browser on Workstation (127.0.0.1).",
+      "ipAddress": "127.0.0.1",
+      "createdAt": "2026-12-28T12:14:42.447Z"
+    },
     {
       "id": "saud_1798203259877_39",
       "auditRef": "SEC-2611-039",

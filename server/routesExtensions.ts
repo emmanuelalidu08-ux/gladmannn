@@ -1,5 +1,6 @@
 import type express from 'express';
 import type {
+  AllowedStorageMimeType,
   BranchTransferRecord,
   CorporateAccount,
   CustomEnvVarDefinition,
@@ -4454,23 +4455,36 @@ export function registerExtendedRoutes(router: express.Router, requireStaff: Req
       }
 
       try {
-        const record = await handleSupabaseFileUpload({
-          fileName: String(req.body?.fileName || 'photo'),
-          dataUrl: typeof req.body?.dataUrl === 'string' ? req.body.dataUrl : undefined,
-          base64: typeof req.body?.base64 === 'string' ? req.body.base64 : undefined,
-          mimeType: typeof req.body?.mimeType === 'string' ? req.body.mimeType : undefined,
-          branchId: requestedBranchId,
-          caption: typeof req.body?.caption === 'string' ? req.body.caption : '',
-          department:
-            typeof req.body?.department === 'string' ? req.body.department : user.department,
-          uploadedByStaffId: user.id,
-          uploadedByName: user.name,
-          useSignedUrl: Boolean(req.body?.useSignedUrl),
-          signedUrlExpiresInSeconds:
-            req.body?.signedUrlExpiresInSeconds !== undefined
-              ? Number(req.body.signedUrlExpiresInSeconds)
-              : undefined,
-        });
+        const storagePolicy = ensureSystemSettings(db.systemSettings).storage;
+        const effectiveUseSigned =
+          typeof req.body?.useSignedUrl === 'boolean'
+            ? req.body.useSignedUrl
+            : storagePolicy.useSignedUrls;
+        const effectiveSignedExpiry =
+          req.body?.signedUrlExpiresInSeconds !== undefined
+            ? Number(req.body.signedUrlExpiresInSeconds)
+            : storagePolicy.signedUrlExpirySeconds;
+
+        const record = await handleSupabaseFileUpload(
+          {
+            fileName: String(req.body?.fileName || 'file'),
+            dataUrl: typeof req.body?.dataUrl === 'string' ? req.body.dataUrl : undefined,
+            base64: typeof req.body?.base64 === 'string' ? req.body.base64 : undefined,
+            mimeType: typeof req.body?.mimeType === 'string' ? req.body.mimeType : undefined,
+            branchId: requestedBranchId,
+            caption: typeof req.body?.caption === 'string' ? req.body.caption : '',
+            department:
+              typeof req.body?.department === 'string' ? req.body.department : user.department,
+            uploadedByStaffId: user.id,
+            uploadedByName: user.name,
+            useSignedUrl: effectiveUseSigned,
+            signedUrlExpiresInSeconds: effectiveSignedExpiry,
+          },
+          {
+            maxSizeBytes: storagePolicy.maxUploadSizeMb * 1024 * 1024,
+            allowedMimeTypes: storagePolicy.allowedMimeTypes,
+          }
+        );
 
         await withTransaction((txDb) => {
           recordSecurityAudit(txDb, {
@@ -4619,10 +4633,12 @@ export function registerExtendedRoutes(router: express.Router, requireStaff: Req
             }
             if (Array.isArray(st.allowedMimeTypes)) {
               const filtered = st.allowedMimeTypes.filter((m: unknown) =>
-                ALLOWED_STORAGE_MIMES.includes(m as 'image/jpeg' | 'image/png' | 'image/webp')
-              ) as Array<'image/jpeg' | 'image/png' | 'image/webp'>;
+                ALLOWED_STORAGE_MIMES.includes(m as AllowedStorageMimeType)
+              ) as AllowedStorageMimeType[];
               if (filtered.length === 0) {
-                throw new Error('At least one image MIME type (JPEG, PNG, or WebP) must remain enabled.');
+                throw new Error(
+                  'At least one allowed file format (image or text) must remain enabled.'
+                );
               }
               next.storage.allowedMimeTypes = Array.from(new Set(filtered));
             }

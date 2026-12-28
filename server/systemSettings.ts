@@ -1,6 +1,7 @@
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import type {
+  AllowedStorageMimeType,
   CustomEnvVarDefinition,
   CustomSettingSection,
   CustomSettingValueType,
@@ -28,10 +29,14 @@ export const DEFAULT_WEBHOOK_EVENTS: string[] = [
   'void.approved',
 ];
 
-export const ALLOWED_STORAGE_MIMES: Array<'image/jpeg' | 'image/png' | 'image/webp'> = [
+export const ALLOWED_STORAGE_MIMES: AllowedStorageMimeType[] = [
   'image/jpeg',
   'image/png',
   'image/webp',
+  'text/plain',
+  'text/csv',
+  'text/markdown',
+  'application/json',
 ];
 
 export const ALLOWED_CUSTOM_SECTIONS: CustomSettingSection[] = [
@@ -202,7 +207,7 @@ export function createDefaultSystemSettings(): SystemSettingsConfig {
           : 'Local Encrypted Store',
       maxUploadSizeMb: 5,
       maxImageDimensionPx: 1280,
-      allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp'],
+      allowedMimeTypes: [...ALLOWED_STORAGE_MIMES],
       useSignedUrls: false,
       signedUrlExpirySeconds: 3600,
     },

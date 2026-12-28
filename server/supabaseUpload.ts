@@ -2,25 +2,63 @@ import crypto from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { getSupabaseConfig, requireSupabaseClient } from './supabaseClient.ts';
 
-export type AllowedUploadMimeType = 'image/jpeg' | 'image/png' | 'image/webp';
+export type AllowedImageMimeType = 'image/jpeg' | 'image/png' | 'image/webp';
+export type AllowedTextMimeType = 'text/plain' | 'text/csv' | 'text/markdown' | 'application/json';
+export type AllowedUploadMimeType = AllowedImageMimeType | AllowedTextMimeType;
+
+const IMAGE_MIME_TYPES: ReadonlySet<string> = new Set<AllowedImageMimeType>([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+]);
+
+const TEXT_MIME_TYPES: ReadonlySet<string> = new Set<AllowedTextMimeType>([
+  'text/plain',
+  'text/csv',
+  'text/markdown',
+  'application/json',
+]);
 
 const ALLOWED_MIME_TYPES: ReadonlySet<string> = new Set<AllowedUploadMimeType>([
   'image/jpeg',
   'image/png',
   'image/webp',
+  'text/plain',
+  'text/csv',
+  'text/markdown',
+  'application/json',
 ]);
+
+const EXTENSION_TO_TEXT_MIME: Record<string, AllowedTextMimeType> = {
+  '.txt': 'text/plain',
+  '.log': 'text/plain',
+  '.csv': 'text/csv',
+  '.md': 'text/markdown',
+  '.markdown': 'text/markdown',
+  '.json': 'application/json',
+};
 
 const ALLOWED_EXTENSIONS: ReadonlySet<string> = new Set([
   '.jpg',
   '.jpeg',
   '.png',
   '.webp',
+  '.txt',
+  '.log',
+  '.csv',
+  '.md',
+  '.markdown',
+  '.json',
 ]);
 
 const MIME_TO_EXTENSION: Record<AllowedUploadMimeType, string> = {
   'image/jpeg': '.jpg',
   'image/png': '.png',
   'image/webp': '.webp',
+  'text/plain': '.txt',
+  'text/csv': '.csv',
+  'text/markdown': '.md',
+  'application/json': '.json',
 };
 
 const DEFAULT_MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB
@@ -31,7 +69,7 @@ const MAX_SIGNED_URL_SECONDS = 86_400;
 
 export interface SupabaseFileUploadInput {
   fileName: string;
-  /** Either a full data URL (data:image/...;base64,...) or raw base64 string. */
+  /** Either a full data URL (data:<mime>;base64,...) or raw base64 string. */
   dataUrl?: string;
   base64?: string;
   mimeType?: string;
@@ -51,6 +89,8 @@ export interface SupabaseFileUploadOptions {
   tableName?: string;
   /** Max decoded binary size in bytes (defaults to 5 MB, capped at 10 MB). */
   maxSizeBytes?: number;
+  /** Optional policy list from System Settings restricting permitted MIME types. */
+  allowedMimeTypes?: AllowedUploadMimeType[];
   /** Optional injected client for unit tests; otherwise routes through server/supabaseClient.ts. */
   client?: SupabaseClient;
 }
@@ -98,11 +138,12 @@ export function sanitizeUploadFileName(
   mimeType: AllowedUploadMimeType
 ): string {
   const canonicalExt = MIME_TO_EXTENSION[mimeType];
+  const fallbackBase = TEXT_MIME_TYPES.has(mimeType) ? 'document' : 'photo';
   const leaf =
-    String(rawName || 'photo')
+    String(rawName || fallbackBase)
       .replace(/[\u0000-\u001F\u007F]/g, '')
       .split(/[/\\]/)
-      .pop() || 'photo';
+      .pop() || fallbackBase;
 
   const withoutExt = leaf.replace(/\.[^.]*$/, '');
   const safeBase = withoutExt
@@ -113,10 +154,10 @@ export function sanitizeUploadFileName(
     .replace(/^-+|-+$/g, '')
     .slice(0, 60);
 
-  return `${safeBase || 'photo'}${canonicalExt}`;
+  return `${safeBase || fallbackBase}${canonicalExt}`;
 }
 
-function detectMagicMimeType(buffer: Buffer): AllowedUploadMimeType | null {
+function detectImageMagicMimeType(buffer: Buffer): AllowedImageMimeType | null {
   if (buffer.length < 3) return null;
 
   // JPEG: FF D8 FF
@@ -157,14 +198,60 @@ function detectMagicMimeType(buffer: Buffer): AllowedUploadMimeType | null {
   return null;
 }
 
-export function validateAndDecodeUploadImage(
+function isSafeUtf8TextBuffer(buffer: Buffer): boolean {
+  // Reject null bytes and known binary/executable magic headers disguised as text
+  if (buffer.includes(0x00)) return false;
+  if (buffer.length >= 2 && buffer[0] === 0x4d && buffer[1] === 0x5a) return false; // MZ (EXE)
+  if (buffer.length >= 4 && buffer[0] === 0x7f && buffer[1] === 0x45 && buffer[2] === 0x4c && buffer[3] === 0x46) {
+    return false; // ELF
+  }
+  if (buffer.length >= 4 && buffer[0] === 0x50 && buffer[1] === 0x4b && buffer[2] === 0x03 && buffer[3] === 0x04) {
+    return false; // ZIP
+  }
+  if (detectImageMagicMimeType(buffer)) return false;
+
+  try {
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    decoder.decode(buffer);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function normalizeDeclaredMime(rawMime: string, ext: string): string {
+  const lower = rawMime.trim().toLowerCase();
+  if (lower === 'image/jpg') return 'image/jpeg';
+  if (lower === 'text/x-markdown') return 'text/markdown';
+  if (lower === 'application/csv' || lower === 'text/comma-separated-values') return 'text/csv';
+  if (!lower || lower === 'application/octet-stream') {
+    if (ext && EXTENSION_TO_TEXT_MIME[ext]) return EXTENSION_TO_TEXT_MIME[ext];
+  }
+  // If browser labels .md or .csv as text/plain, honor the safer extension type
+  if (lower === 'text/plain' && (ext === '.md' || ext === '.markdown' || ext === '.csv' || ext === '.json')) {
+    return EXTENSION_TO_TEXT_MIME[ext];
+  }
+  return lower;
+}
+
+export function validateAndDecodeUploadFile(
   input: Pick<SupabaseFileUploadInput, 'fileName' | 'dataUrl' | 'base64' | 'mimeType'>,
-  maxSizeBytes = DEFAULT_MAX_UPLOAD_BYTES
-): { buffer: Buffer; mimeType: AllowedUploadMimeType; safeFileName: string } {
+  maxSizeBytes = DEFAULT_MAX_UPLOAD_BYTES,
+  policyAllowedMimes?: AllowedUploadMimeType[]
+): { buffer: Buffer; mimeType: AllowedUploadMimeType; safeFileName: string; fileKind: 'image' | 'text' } {
   const effectiveMaxBytes = Math.min(
     ABSOLUTE_MAX_UPLOAD_BYTES,
     Math.max(1024, Math.floor(maxSizeBytes))
   );
+
+  const lowerName = String(input.fileName || '').toLowerCase();
+  const dotIdx = lowerName.lastIndexOf('.');
+  const ext = dotIdx >= 0 ? lowerName.slice(dotIdx) : '';
+  if (ext && !ALLOWED_EXTENSIONS.has(ext)) {
+    throw new Error(
+      `Unsupported file extension "${ext}". Use images (.jpg, .png, .webp) or text files (.txt, .csv, .md, .json).`
+    );
+  }
 
   const rawDataUrl = typeof input.dataUrl === 'string' ? input.dataUrl.trim() : '';
   const rawBase64 = typeof input.base64 === 'string' ? input.base64.trim() : '';
@@ -173,32 +260,30 @@ export function validateAndDecodeUploadImage(
   let encodedPayload = rawBase64;
 
   if (rawDataUrl) {
-    const match = /^data:([^;,]+);base64,([A-Za-z0-9+/=\s]+)$/i.exec(rawDataUrl);
+    const match = /^data:([^;,]+)(?:;[^;,]+)*;base64,([A-Za-z0-9+/=\s]+)$/i.exec(rawDataUrl);
     if (!match) {
-      throw new Error('Invalid image dataUrl format. Expected a base64-encoded image data URL.');
+      throw new Error('Invalid file dataUrl format. Expected a base64-encoded data URL.');
     }
     declaredMime = match[1].toLowerCase();
     encodedPayload = match[2];
   }
 
-  if (declaredMime === 'image/jpg') {
-    declaredMime = 'image/jpeg';
-  }
+  declaredMime = normalizeDeclaredMime(declaredMime, ext);
 
   if (!ALLOWED_MIME_TYPES.has(declaredMime)) {
-    throw new Error('Only JPEG, PNG, and WebP image uploads are permitted.');
+    throw new Error(
+      'Only JPEG, PNG, WebP images and TXT, CSV, Markdown, or JSON text files are permitted.'
+    );
   }
 
-  const lowerName = String(input.fileName || '').toLowerCase();
-  const dotIdx = lowerName.lastIndexOf('.');
-  const ext = dotIdx >= 0 ? lowerName.slice(dotIdx) : '';
-  if (ext && !ALLOWED_EXTENSIONS.has(ext)) {
-    throw new Error(`Unsupported file extension "${ext}". Use .jpg, .jpeg, .png, or .webp.`);
-  }
+  const allowedSet =
+    Array.isArray(policyAllowedMimes) && policyAllowedMimes.length > 0
+      ? new Set(policyAllowedMimes.filter((m) => ALLOWED_MIME_TYPES.has(m)))
+      : ALLOWED_MIME_TYPES;
 
   const stripped = encodedPayload.replace(/\s+/g, '');
   if (!stripped || !/^[A-Za-z0-9+/]+={0,2}$/.test(stripped)) {
-    throw new Error('Uploaded image payload is empty or contains invalid base64 characters.');
+    throw new Error('Uploaded file payload is empty or contains invalid base64 characters.');
   }
 
   const estimatedBytes = Math.floor((stripped.length * 3) / 4);
@@ -210,7 +295,7 @@ export function validateAndDecodeUploadImage(
 
   const buffer = Buffer.from(stripped, 'base64');
   if (buffer.length === 0) {
-    throw new Error('Decoded image file is empty.');
+    throw new Error('Decoded file is empty.');
   }
   if (buffer.length > effectiveMaxBytes) {
     throw new Error(
@@ -218,19 +303,48 @@ export function validateAndDecodeUploadImage(
     );
   }
 
-  const detectedMime = detectMagicMimeType(buffer);
-  if (!detectedMime) {
-    throw new Error(
-      'File content does not match a valid JPEG, PNG, or WebP image signature.'
-    );
+  if (IMAGE_MIME_TYPES.has(declaredMime)) {
+    const detectedMime = detectImageMagicMimeType(buffer);
+    if (!detectedMime) {
+      throw new Error('File content does not match a valid JPEG, PNG, or WebP image signature.');
+    }
+    if (!allowedSet.has(detectedMime)) {
+      throw new Error(`Image format "${detectedMime}" is currently disabled in Storage Settings.`);
+    }
+    return {
+      buffer,
+      mimeType: detectedMime,
+      safeFileName: sanitizeUploadFileName(input.fileName, detectedMime),
+      fileKind: 'image',
+    };
+  }
+
+  // Safe text upload verification
+  const textMime = declaredMime as AllowedTextMimeType;
+  if (!allowedSet.has(textMime)) {
+    throw new Error(`Text file format "${textMime}" is currently disabled in Storage Settings.`);
+  }
+  if (!isSafeUtf8TextBuffer(buffer)) {
+    throw new Error('File content must be valid plain UTF-8 text with no binary data.');
+  }
+  if (textMime === 'application/json') {
+    try {
+      JSON.parse(buffer.toString('utf8'));
+    } catch {
+      throw new Error('Uploaded JSON file contains invalid JSON syntax.');
+    }
   }
 
   return {
     buffer,
-    mimeType: detectedMime,
-    safeFileName: sanitizeUploadFileName(input.fileName, detectedMime),
+    mimeType: textMime,
+    safeFileName: sanitizeUploadFileName(input.fileName, textMime),
+    fileKind: 'text',
   };
 }
+
+/** Backwards-compatible alias for callers importing validateAndDecodeUploadImage. */
+export const validateAndDecodeUploadImage = validateAndDecodeUploadFile;
 
 function validateStoragePathForDelete(storagePath: string): string {
   const cleaned = String(storagePath || '').trim().replace(/^\/+/, '');
@@ -246,7 +360,7 @@ function validateStoragePathForDelete(storagePath: string): string {
 }
 
 /**
- * Validates an image upload request and routes Storage upload, URL generation,
+ * Validates an image or text file upload request and routes Storage upload, URL generation,
  * database metadata insertion, and error rollback through the initialized
  * Supabase client from server/supabaseClient.ts.
  */
@@ -259,9 +373,10 @@ export async function handleSupabaseFileUpload(
   const bucket = options?.bucket || config.bucket;
   const tableName = options?.tableName || config.tableName;
 
-  const { buffer, mimeType, safeFileName } = validateAndDecodeUploadImage(
+  const { buffer, mimeType, safeFileName, fileKind } = validateAndDecodeUploadFile(
     input,
-    options?.maxSizeBytes ?? DEFAULT_MAX_UPLOAD_BYTES
+    options?.maxSizeBytes ?? DEFAULT_MAX_UPLOAD_BYTES,
+    options?.allowedMimeTypes
   );
 
   const safeBranch = sanitizeBranchSegment(input.branchId);
@@ -274,7 +389,8 @@ export async function handleSupabaseFileUpload(
   const now = new Date();
   const year = String(now.getUTCFullYear());
   const month = String(now.getUTCMonth() + 1).padStart(2, '0');
-  const storagePath = `${safeBranch}/${year}/${month}/${crypto.randomUUID()}-${safeFileName}`;
+  const folder = fileKind === 'image' ? 'images' : 'text';
+  const storagePath = `${safeBranch}/${folder}/${year}/${month}/${crypto.randomUUID()}-${safeFileName}`;
 
   const { error: uploadError } = await supabase.storage
     .from(bucket)
@@ -286,7 +402,7 @@ export async function handleSupabaseFileUpload(
 
   if (uploadError) {
     console.error('Supabase Storage upload error:', uploadError.message);
-    throw new Error('Failed to upload image to Supabase Storage.');
+    throw new Error('Failed to upload file to Supabase Storage.');
   }
 
   let fileUrl = '';
@@ -303,7 +419,7 @@ export async function handleSupabaseFileUpload(
     if (signedError || !signedData?.signedUrl) {
       await supabase.storage.from(bucket).remove([storagePath]).catch(() => undefined);
       console.error('Supabase signed URL error:', signedError?.message);
-      throw new Error('Image uploaded, but generating a signed access URL failed.');
+      throw new Error('File uploaded, but generating a signed access URL failed.');
     }
     fileUrl = signedData.signedUrl;
   } else {
@@ -338,7 +454,7 @@ export async function handleSupabaseFileUpload(
   if (insertError) {
     await supabase.storage.from(bucket).remove([storagePath]).catch(() => undefined);
     console.error('Supabase DB insert error:', insertError.message);
-    throw new Error('Image upload was rolled back because saving the database record failed.');
+    throw new Error('File upload was rolled back because saving the database record failed.');
   }
 
   return inserted as SupabaseUploadedRecord;

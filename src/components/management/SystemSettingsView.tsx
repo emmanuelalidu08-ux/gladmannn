@@ -9,8 +9,10 @@ import {
   Database,
   Edit2,
   ExternalLink,
+  FileText,
   Globe,
   HardDrive,
+  Image as ImageIcon,
   KeyRound,
   Loader2,
   Mail,
@@ -26,6 +28,7 @@ import {
 import { api } from '../../lib/api';
 import { formatLagosDateTime } from '../../lib/format';
 import type {
+  AllowedStorageMimeType,
   EnvVarStatusItem,
   ExternalSiteCategory,
   ExternalSiteIntegration,
@@ -66,10 +69,22 @@ const DEFAULT_WEBHOOK_EVENTS: Array<{ key: string; label: string }> = [
   { key: 'void.approved', label: 'Void Approved' },
 ];
 
-const STORAGE_MIME_OPTIONS: Array<{ value: 'image/jpeg' | 'image/png' | 'image/webp'; label: string }> = [
+const IMAGE_MIME_OPTIONS: Array<{ value: AllowedStorageMimeType; label: string }> = [
   { value: 'image/jpeg', label: 'JPEG (.jpg / .jpeg)' },
   { value: 'image/png', label: 'PNG (.png)' },
   { value: 'image/webp', label: 'WebP (.webp)' },
+];
+
+const TEXT_MIME_OPTIONS: Array<{ value: AllowedStorageMimeType; label: string }> = [
+  { value: 'text/plain', label: 'Plain Text (.txt / .log)' },
+  { value: 'text/csv', label: 'CSV (.csv)' },
+  { value: 'text/markdown', label: 'Markdown (.md / .markdown)' },
+  { value: 'application/json', label: 'JSON (.json)' },
+];
+
+const ALL_ALLOWED_MIME_TYPES: AllowedStorageMimeType[] = [
+  ...IMAGE_MIME_OPTIONS.map((o) => o.value),
+  ...TEXT_MIME_OPTIONS.map((o) => o.value),
 ];
 
 export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, onRefresh }) => {
@@ -515,7 +530,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
     });
   };
 
-  const toggleMimeType = (mime: 'image/jpeg' | 'image/png' | 'image/webp') => {
+  const toggleMimeType = (mime: AllowedStorageMimeType) => {
     setDraft((prev) => {
       if (!prev) return prev;
       const exists = prev.storage.allowedMimeTypes.includes(mime);
@@ -530,6 +545,20 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
         },
       };
     });
+  };
+
+  const enableAllMimeTypes = () => {
+    setDraft((prev) =>
+      prev
+        ? {
+            ...prev,
+            storage: {
+              ...prev.storage,
+              allowedMimeTypes: [...ALL_ALLOWED_MIME_TYPES],
+            },
+          }
+        : prev
+    );
   };
 
   const envStatusBadge = (status: EnvVarStatusItem['status']) => {
@@ -1291,7 +1320,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
               <div>
                 <h3 className="text-sm font-semibold text-[#0B192C]">Upload Policies &amp; Media Controls</h3>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Configure storage routing, compression limits, allowed image formats, and signed URL access policy.
+                  Configure storage routing, size limits, allowed image and text formats, and signed URL access policy.
                 </p>
               </div>
               <button
@@ -1360,22 +1389,64 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
               </div>
             </div>
 
-            <div>
-              <span className="block text-slate-600 font-medium mb-2">Allowed Image Formats</span>
-              <div className="flex flex-wrap gap-3">
-                {STORAGE_MIME_OPTIONS.map((opt) => (
-                  <label
-                    key={opt.value}
-                    className="inline-flex items-center gap-2 px-3 py-2 rounded border border-slate-200 bg-slate-50 cursor-pointer"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={draft.storage.allowedMimeTypes.includes(opt.value)}
-                      onChange={() => toggleMimeType(opt.value)}
-                    />
-                    <span className="font-medium text-[#0B192C]">{opt.label}</span>
-                  </label>
-                ))}
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-slate-600 font-medium">Allowed Upload File Formats</span>
+                <button
+                  type="button"
+                  onClick={enableAllMimeTypes}
+                  disabled={ALL_ALLOWED_MIME_TYPES.every((m) => draft.storage.allowedMimeTypes.includes(m))}
+                  className="px-2.5 py-1 rounded border border-[#C59B43]/50 bg-[#FDFBF7] hover:bg-[#F7F1E2] disabled:opacity-40 text-[11px] font-semibold text-[#0B192C] cursor-pointer whitespace-nowrap"
+                >
+                  Enable All (Images + Text)
+                </button>
+              </div>
+
+              <div>
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#0B192C] mb-2">
+                  <ImageIcon className="w-3.5 h-3.5 text-[#A8802B]" />
+                  Allowed Image Formats
+                </span>
+                <div className="flex flex-wrap gap-2.5">
+                  {IMAGE_MIME_OPTIONS.map((opt) => (
+                    <label
+                      key={opt.value}
+                      className="inline-flex items-center gap-2 px-3 py-2 rounded border border-slate-200 bg-slate-50 cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={draft.storage.allowedMimeTypes.includes(opt.value)}
+                        onChange={() => toggleMimeType(opt.value)}
+                      />
+                      <span className="font-medium text-[#0B192C]">{opt.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#0B192C] mb-2">
+                  <FileText className="w-3.5 h-3.5 text-[#A8802B]" />
+                  Allowed Text Formats
+                </span>
+                <div className="flex flex-wrap gap-2.5">
+                  {TEXT_MIME_OPTIONS.map((opt) => (
+                    <label
+                      key={opt.value}
+                      className="inline-flex items-center gap-2 px-3 py-2 rounded border border-slate-200 bg-slate-50 cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={draft.storage.allowedMimeTypes.includes(opt.value)}
+                        onChange={() => toggleMimeType(opt.value)}
+                      />
+                      <span className="font-medium text-[#0B192C]">{opt.label}</span>
+                    </label>
+                  ))}
+                </div>
+                <p className="text-[11px] text-slate-500 mt-2">
+                  Active formats are enforced live on server uploads. Executable, HTML, SVG, and JavaScript files are always blocked.
+                </p>
               </div>
             </div>
 
@@ -1419,6 +1490,152 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ user, on
               </div>
             </div>
           </div>
+
+          {/* Supabase Bucket & Metadata Table Setup Guide */}
+          {(() => {
+            const safeBucket = String(payload.supabaseStatus.bucket || 'gladmann_storage')
+              .replace(/[^a-zA-Z0-9_-]/g, '');
+            const safeTable = String(payload.supabaseStatus.tableName || 'photos')
+              .replace(/[^a-zA-Z0-9_]/g, '');
+            const activeMimes =
+              draft.storage.allowedMimeTypes.length > 0
+                ? draft.storage.allowedMimeTypes
+                : ALL_ALLOWED_MIME_TYPES;
+            const mimeListCsv = activeMimes.join(', ');
+            const mimeSqlArray = activeMimes.map((m) => `'${m}'`).join(', ');
+            const maxBytes = Math.max(1, Number(draft.storage.maxUploadSizeMb) || 5) * 1024 * 1024;
+            const setupSql = `-- 1. Ensure storage bucket supports both image and text files
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  '${safeBucket}',
+  '${safeBucket}',
+  ${draft.storage.useSignedUrls ? 'false' : 'true'},
+  ${maxBytes},
+  array[${mimeSqlArray}]::text[]
+)
+on conflict (id) do update set
+  public = excluded.public,
+  file_size_limit = excluded.file_size_limit,
+  allowed_mime_types = excluded.allowed_mime_types;
+
+-- 2. Create metadata table used by Gladmann HMS uploads
+create table if not exists public.${safeTable} (
+  id uuid primary key default gen_random_uuid(),
+  file_url text not null,
+  storage_path text not null unique,
+  branch_id text not null,
+  caption text not null default '',
+  file_name text not null,
+  mime_type text not null,
+  file_size_bytes integer not null,
+  department text,
+  uploaded_by_staff_id text,
+  uploaded_by_name text,
+  created_at timestamptz not null default now()
+);
+
+alter table public.${safeTable} enable row level security;
+
+-- 3. Policies for the metadata table (tighten to authenticated/service_role in production)
+drop policy if exists "hms_${safeTable}_select" on public.${safeTable};
+create policy "hms_${safeTable}_select"
+  on public.${safeTable} for select
+  to anon, authenticated
+  using (true);
+
+drop policy if exists "hms_${safeTable}_insert" on public.${safeTable};
+create policy "hms_${safeTable}_insert"
+  on public.${safeTable} for insert
+  to anon, authenticated
+  with check (true);
+
+-- 4. Storage object policies scoped to bucket "${safeBucket}"
+drop policy if exists "hms_${safeBucket}_read" on storage.objects;
+create policy "hms_${safeBucket}_read"
+  on storage.objects for select
+  to anon, authenticated
+  using (bucket_id = '${safeBucket}');
+
+drop policy if exists "hms_${safeBucket}_insert" on storage.objects;
+create policy "hms_${safeBucket}_insert"
+  on storage.objects for insert
+  to anon, authenticated
+  with check (bucket_id = '${safeBucket}');
+
+drop policy if exists "hms_${safeBucket}_delete" on storage.objects;
+create policy "hms_${safeBucket}_delete"
+  on storage.objects for delete
+  to anon, authenticated
+  using (bucket_id = '${safeBucket}');`;
+
+            return (
+              <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
+                  <div>
+                    <h3 className="text-sm font-semibold text-[#0B192C]">Supabase Bucket &amp; Metadata Table Setup</h3>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Apply these settings in your Supabase project so bucket <strong className="font-mono text-[#0B192C]">{safeBucket}</strong> and table{' '}
+                      <strong className="font-mono text-[#0B192C]">public.{safeTable}</strong> accept both images and text files.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => copyText('supabase-sql', setupSql)}
+                    className="h-8 px-3 bg-[#0B192C] hover:bg-[#132844] text-white rounded text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    {copiedKey === 'supabase-sql' ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-300" />
+                        Copied SQL
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5 text-[#D6B265]" />
+                        Copy Setup SQL
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px]">
+                  <div className="p-3 rounded border border-slate-200 bg-slate-50 space-y-1">
+                    <span className="font-semibold text-[#0B192C] block">Bucket MIME Allowlist (Dashboard → Storage → {safeBucket})</span>
+                    <div className="flex items-start justify-between gap-2">
+                      <code className="font-mono text-slate-700 break-all">{mimeListCsv}</code>
+                      <button
+                        type="button"
+                        onClick={() => copyText('supabase-mimes', mimeListCsv)}
+                        className="shrink-0 text-[#A8802B] hover:text-[#0B192C] font-semibold cursor-pointer"
+                      >
+                        {copiedKey === 'supabase-mimes' ? 'Copied' : 'Copy'}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="p-3 rounded border border-slate-200 bg-slate-50 space-y-1">
+                    <span className="font-semibold text-[#0B192C] block">Folder Layout &amp; Size Limit</span>
+                    <p className="font-mono text-slate-700">
+                      Max size: {Math.max(1, Number(draft.storage.maxUploadSizeMb) || 5)} MB ({draft.storage.useSignedUrls ? 'Private / Signed URLs' : 'Public Bucket'})
+                    </p>
+                    <p className="font-mono text-slate-600">
+                      Images → {safeBucket}/&lt;branch&gt;/images/YYYY/MM/
+                    </p>
+                    <p className="font-mono text-slate-600">
+                      Text → {safeBucket}/&lt;branch&gt;/text/YYYY/MM/
+                    </p>
+                  </div>
+                </div>
+
+                <pre className="p-3.5 rounded border border-slate-200 bg-[#0B192C] text-slate-100 text-[11px] font-mono overflow-x-auto leading-relaxed">
+                  {setupSql}
+                </pre>
+
+                <p className="text-[11px] text-slate-500">
+                  Run this script once in <strong className="text-[#0B192C]">Supabase Dashboard → SQL Editor</strong>, then click{' '}
+                  <strong className="text-[#0B192C]">Test Storage Connection</strong> above to verify both the bucket and metadata table respond OK.
+                </p>
+              </div>
+            );
+          })()}
 
           <StorageProfilesPanel payload={payload} onPayload={applyServerPayload} onFeedback={setFeedback} />
           <CustomSettingsSectionPanel

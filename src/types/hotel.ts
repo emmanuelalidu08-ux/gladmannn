@@ -1680,6 +1680,15 @@ export interface PaymentGatewaySetting {
   isCustom?: boolean;
 }
 
+export type AllowedStorageMimeType =
+  | 'image/jpeg'
+  | 'image/png'
+  | 'image/webp'
+  | 'text/plain'
+  | 'text/csv'
+  | 'text/markdown'
+  | 'application/json';
+
 export interface SystemSettingsConfig {
   general: {
     appName: string;
@@ -1697,7 +1706,7 @@ export interface SystemSettingsConfig {
     provider: 'Local Encrypted Store' | 'Supabase Storage' | 'Hybrid';
     maxUploadSizeMb: number;
     maxImageDimensionPx: number;
-    allowedMimeTypes: Array<'image/jpeg' | 'image/png' | 'image/webp'>;
+    allowedMimeTypes: AllowedStorageMimeType[];
     useSignedUrls: boolean;
     signedUrlExpirySeconds: number;
   };
