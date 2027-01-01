@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import express from 'express';
 import { createApiRouter } from './server/routes.ts';
-import { getDbSnapshot, runAutomatedCheckoutSweep } from './server/db.ts';
+import { getDbSnapshot, runAutomatedCheckoutSweep, startBackupScheduler } from './server/db.ts';
 import { startEmailOutboxWorker } from './server/emailNotifications.ts';
 import { bootstrapRuntimeConfig } from './server/runtimeConfig.ts';
 
@@ -49,6 +49,7 @@ async function startServer() {
   }, 60_000);
   checkoutInterval.unref?.();
   startEmailOutboxWorker();
+  startBackupScheduler();
 
   const app = express();
   app.set('trust proxy', true);

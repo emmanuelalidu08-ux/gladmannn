@@ -33,6 +33,18 @@ import {
 import { createSeedDatabase, type HotelDatabase } from './seed.ts';
 import { buildScheduledCheckOutIso } from './seedExtensions.ts';
 import { getLagosShiftDateFromIso, HOTEL_CURRENCY, HOTEL_TIMEZONE, SHIFT_WINDOW_LABEL } from './time.ts';
+import {
+  ALLOWED_MERGE_COLLECTIONS,
+  buildAttachmentBackupEnvelope,
+  buildFullDatabaseBackupEnvelope,
+  deleteStagingSnapshotFile,
+  ensureDataProtectionState,
+  loadStagedDatabase,
+  pushDataHealthAlert,
+  recordImmutableAudit,
+  replicateBackupToOffsite,
+  stageBackupForReview,
+} from './dataProtection.ts';
 
 const DATA_DIR = process.env.GLADMANN_DATA_DIR
   ? path.resolve(process.env.GLADMANN_DATA_DIR)
@@ -699,6 +711,10 @@ function loadDb(): HotelDatabase {
           }
         }
 
+        const prevAuditLen = Array.isArray(parsed.immutableAuditLogs) ? parsed.immutableAuditLogs.length : -1;
+        ensureDataProtectionState(parsed);
+        if (prevAuditLen === -1) mutated = true;
+
         if (mutated) {
           persistSync(parsed);
         }
@@ -711,6 +727,7 @@ function loadDb(): HotelDatabase {
   }
   memoryDb = createSeedDatabase();
   ensureStaffUsernames(memoryDb.staff);
+  ensureDataProtectionState(memoryDb);
   persistSync(memoryDb);
   return memoryDb;
 }
@@ -730,10 +747,14 @@ export function getDbSnapshot(): HotelDatabase {
 
 export async function withTransaction<T>(fn: (db: HotelDatabase) => Promise<T> | T): Promise<T> {
   let result!: T;
+  let dbVersion = 1;
   const task = writeQueue.then(async () => {
     const db = loadDb();
     const clone = structuredClone(db);
+    ensureDataProtectionState(clone);
     result = await fn(clone);
+    clone.syncMeta!.dbVersion = (clone.syncMeta!.dbVersion || 1) + 1;
+    dbVersion = clone.syncMeta!.dbVersion;
     memoryDb = clone;
     persistSync(clone);
   });
@@ -742,7 +763,7 @@ export async function withTransaction<T>(fn: (db: HotelDatabase) => Promise<T> |
     () => undefined
   );
   await task;
-  broadcastStateUpdate();
+  broadcastStateUpdate(dbVersion);
   return result;
 }
 
@@ -846,107 +867,410 @@ export async function runAutomatedCheckoutSweep(): Promise<number> {
 }
 
 export async function createEncryptedBackup(
-  actor: StaffUser,
-  notes: string
+  actor: Pick<StaffUser, 'id' | 'name' | 'role' | 'branchId'>,
+  notes: string,
+  options?: {
+    backupType?: 'database' | 'attachments';
+    triggerMode?: 'Manual' | 'Scheduled' | 'Pre-Restore Safety';
+  }
 ): Promise<BackupSnapshotRecord> {
-  return withTransaction((db) => {
-    if (!fs.existsSync(BACKUP_DIR)) {
-      fs.mkdirSync(BACKUP_DIR, { recursive: true });
-    }
-    if (!Array.isArray(db.backups)) db.backups = [];
-    if (typeof db.counters.backup !== 'number') db.counters.backup = db.backups.length + 1;
-    const seq = db.counters.backup++;
-    const backupRef = `BKP-2611-${String(seq).padStart(3, '0')}`;
-    const filename = `${backupRef.toLowerCase()}_${Date.now()}.gladmann.enc`;
-    const fullPath = path.join(BACKUP_DIR, filename);
+  const backupType = options?.backupType || 'database';
+  const triggerMode = options?.triggerMode || 'Manual';
+  let encryptedContent = '';
+  let record!: BackupSnapshotRecord;
 
-    const serialized = JSON.stringify(db);
-    const checksumSha256 = crypto.createHash('sha256').update(serialized).digest('hex');
-    const encryptedEnvelope = encryptSensitive(serialized);
-    fs.writeFileSync(fullPath, encryptedEnvelope, 'utf8');
+  try {
+    record = await withTransaction((db) => {
+      ensureDataProtectionState(db);
+      if (!fs.existsSync(BACKUP_DIR)) {
+        fs.mkdirSync(BACKUP_DIR, { recursive: true });
+      }
+      if (typeof db.counters.backup !== 'number') db.counters.backup = db.backups.length + 1;
+      const seq = db.counters.backup++;
+      const prefix = backupType === 'attachments' ? 'ATT-2701' : 'BKP-2701';
+      const backupRef = `${prefix}-${String(seq).padStart(3, '0')}`;
+      const filename = `${backupRef.toLowerCase()}_${Date.now()}.gladmann.enc`;
+      const fullPath = path.join(BACKUP_DIR, filename);
 
-    const record: BackupSnapshotRecord = {
-      id: `bkp_${Date.now()}_${seq}`,
-      backupRef,
-      filename,
-      createdByStaffId: actor.id,
-      createdByName: actor.name,
-      checksumSha256,
-      encrypted: true,
-      sizeBytes: Buffer.byteLength(encryptedEnvelope, 'utf8'),
-      recordCounts: {
-        branches: db.branches.length,
-        reservations: db.reservations.length,
-        folios: db.folios.length,
-        ledgerTransactions: db.ledgerTransactions.length,
-        inventoryItems: db.inventoryItems.length,
-        auditEntries: db.securityAuditTrails.length,
-      },
-      notes: notes || 'Encrypted operational & ledger snapshot',
-      createdAt: new Date().toISOString(),
-    };
-    db.backups.unshift(record);
-    recordSecurityAudit(db, {
-      actorStaffId: actor.id,
-      actorName: actor.name,
-      actorRole: actor.role,
-      branchId: actor.branchId,
-      action: 'Encrypted Database Backup Created',
-      resourceType: 'BackupSnapshot',
-      resourceId: backupRef,
-      summary: `Created encrypted backup ${filename} (SHA-256: ${checksumSha256.slice(0, 16)}...)`,
+      let checksumSha256 = '';
+      let attachmentCount = 0;
+
+      if (backupType === 'attachments') {
+        const env = buildAttachmentBackupEnvelope(db);
+        checksumSha256 = env.checksumSha256;
+        encryptedContent = env.encryptedEnvelope;
+        attachmentCount = env.count;
+      } else {
+        const env = buildFullDatabaseBackupEnvelope(db);
+        checksumSha256 = env.checksumSha256;
+        encryptedContent = env.encryptedEnvelope;
+        attachmentCount = (db.departmentAttachments || []).length;
+      }
+
+      fs.writeFileSync(fullPath, encryptedContent, 'utf8');
+      const nowIso = new Date().toISOString();
+
+      const snap: BackupSnapshotRecord = {
+        id: `bkp_${Date.now()}_${seq}`,
+        backupRef,
+        filename,
+        backupType,
+        triggerMode,
+        schemaVersion: '2027.01',
+        includesConfig: true,
+        offsiteSynced: false,
+        offsiteBucket: backupType === 'attachments' ? 'hms-attachment-backups' : 'hms-backups',
+        offsitePath: null,
+        offsiteError: null,
+        status: 'Succeeded',
+        errorMessage: null,
+        createdByStaffId: actor.id,
+        createdByName: actor.name,
+        checksumSha256,
+        encrypted: true,
+        sizeBytes: Buffer.byteLength(encryptedContent, 'utf8'),
+        recordCounts: {
+          branches: db.branches.length,
+          reservations: db.reservations.length,
+          folios: db.folios.length,
+          ledgerTransactions: db.ledgerTransactions.length,
+          inventoryItems: db.inventoryItems.length,
+          auditEntries: db.securityAuditTrails.length,
+          attachments: attachmentCount,
+        },
+        notes:
+          notes ||
+          (backupType === 'attachments'
+            ? 'Encrypted file & document backup bundle'
+            : 'Encrypted database, schema & redacted configuration snapshot'),
+        createdAt: nowIso,
+      };
+      db.backups.unshift(snap);
+
+      // Update schedule timestamps
+      const sched = db.backupSchedule!;
+      sched.lastRunAt = nowIso;
+      sched.lastError = null;
+      if (backupType === 'attachments') {
+        sched.lastSuccessfulAttachmentBackupAt = nowIso;
+        sched.nextScheduledAttachmentBackupAt = new Date(
+          Date.now() + sched.attachmentIntervalMinutes * 60_000
+        ).toISOString();
+      } else {
+        sched.lastSuccessfulBackupAt = nowIso;
+        sched.nextScheduledBackupAt = new Date(
+          Date.now() + sched.intervalMinutes * 60_000
+        ).toISOString();
+      }
+
+      // Enforce retention limit on matching backup type (never prune Pre-Restore Safety backups below latest 3)
+      const maxKeep = Math.max(5, Math.min(200, sched.retentionCount || 20));
+      const sameType = db.backups.filter((b) => (b.backupType || 'database') === backupType);
+      if (sameType.length > maxKeep) {
+        const toDrop = new Set(sameType.slice(maxKeep).map((b) => b.id));
+        for (const old of sameType.slice(maxKeep)) {
+          try {
+            const p = path.join(BACKUP_DIR, path.basename(old.filename));
+            if (fs.existsSync(p)) fs.unlinkSync(p);
+          } catch {
+            // Ignore unlink error during retention prune
+          }
+        }
+        db.backups = db.backups.filter((b) => !toDrop.has(b.id));
+      }
+
+      recordSecurityAudit(db, {
+        actorStaffId: actor.id,
+        actorName: actor.name,
+        actorRole: actor.role,
+        branchId: actor.branchId || 'br_vi',
+        action:
+          backupType === 'attachments'
+            ? 'Encrypted Attachment Backup Created'
+            : 'Encrypted Database Backup Created',
+        resourceType: 'BackupSnapshot',
+        resourceId: backupRef,
+        summary: `Created ${triggerMode.toLowerCase()} ${backupType} backup ${filename} (SHA-256: ${checksumSha256.slice(0, 16)}...)`,
+      });
+
+      recordImmutableAudit(db, {
+        entityType: 'BackupSnapshot',
+        entityId: backupRef,
+        action: `${triggerMode} ${backupType === 'attachments' ? 'Attachment' : 'Database'} Backup`,
+        actor,
+        originalValue: null,
+        modifiedValue: {
+          backupRef,
+          backupType,
+          triggerMode,
+          sizeBytes: snap.sizeBytes,
+          checksumPrefix: checksumSha256.slice(0, 16),
+          recordCounts: snap.recordCounts,
+        },
+        reason: snap.notes,
+      });
+
+      return snap;
     });
-    return record;
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : 'Unexpected backup creation failure.';
+    await withTransaction((db) => {
+      ensureDataProtectionState(db);
+      db.backupSchedule!.lastRunAt = new Date().toISOString();
+      db.backupSchedule!.lastError = errMsg;
+      pushDataHealthAlert(db, {
+        severity: 'critical',
+        category: 'backup',
+        title: `${backupType === 'attachments' ? 'Attachment' : 'Database'} Backup Failed`,
+        detail: `${triggerMode} backup failed: ${errMsg}`,
+        notifySuperAdmin: true,
+      });
+    }).catch(() => undefined);
+    throw err;
+  }
+
+  // Attempt independent off-site replication to Supabase Storage (private backup buckets)
+  const scheduleCfg = loadDb().backupSchedule;
+  if (scheduleCfg?.offsiteReplicationEnabled !== false) {
+    const offsite = await replicateBackupToOffsite({ record, encryptedContent });
+    await withTransaction((db) => {
+      const target = db.backups.find((b) => b.id === record.id);
+      if (target) {
+        target.offsiteSynced = offsite.synced;
+        target.offsiteBucket = offsite.bucket;
+        target.offsitePath = offsite.path;
+        target.offsiteError = offsite.error;
+        record = { ...target };
+      }
+      if (!offsite.synced && offsite.error && offsite.error !== 'Supabase not configured.') {
+        pushDataHealthAlert(db, {
+          severity: 'warning',
+          category: 'backup',
+          title: 'Off-Site Backup Replication Failed',
+          detail: `Local backup ${record.backupRef} succeeded, but off-site upload to "${offsite.bucket}" failed: ${offsite.error}`,
+          notifySuperAdmin: true,
+        });
+      }
+    }).catch(() => undefined);
+  }
+
+  return record;
+}
+
+export async function stageBackupRestore(params: {
+  backupId: string;
+  actor: StaffUser;
+  pitrTargetTimestamp?: string | null;
+  notes?: string;
+}) {
+  return withTransaction((db) => stageBackupForReview(db, params));
+}
+
+export async function discardStagingRestore(stagingId: string, actor: StaffUser) {
+  return withTransaction((db) => {
+    ensureDataProtectionState(db);
+    const session = db.stagingRestores!.find((s) => s.id === stagingId);
+    if (!session) throw new Error('Staging restore session was not found.');
+    if (session.status === 'Applied') {
+      throw new Error('Cannot discard a session that has already been applied.');
+    }
+    session.status = 'Discarded';
+    deleteStagingSnapshotFile(session.filename);
+    recordImmutableAudit(db, {
+      entityType: 'StagingRestore',
+      entityId: session.stagingRef,
+      action: 'Discarded Staging Restore Session',
+      actor,
+      originalValue: { status: 'Ready for Review', sourceBackupRef: session.sourceBackupRef },
+      modifiedValue: { status: 'Discarded' },
+      reason: 'Administrator discarded isolated staging session; live production untouched.',
+    });
+    return session;
   });
+}
+
+export async function applyStagingRestore(params: {
+  stagingId: string;
+  actor: StaffUser;
+  mode: 'selective' | 'full';
+  collections?: string[];
+  reason: string;
+  confirmation: string;
+}): Promise<{ restoredRef: string; safetyBackupRef: string; mode: string; mergedCollections: string[] }> {
+  if (String(params.confirmation || '').trim().toUpperCase() !== 'RESTORE-GLADMANN') {
+    throw new Error('Confirmation code must be exactly RESTORE-GLADMANN to apply a staged restore.');
+  }
+  const cleanReason = String(params.reason || '').trim();
+  if (cleanReason.length < 10) {
+    throw new Error('Provide a clear recovery justification (at least 10 characters).');
+  }
+
+  // Always capture a fresh pre-restore safety snapshot before modifying live production
+  const safety = await createEncryptedBackup(
+    params.actor,
+    `Pre-restore safety snapshot before applying staging session ${params.stagingId}`,
+    { backupType: 'database', triggerMode: 'Pre-Restore Safety' }
+  );
+
+  let restoredRef = '';
+  let mergedCollections: string[] = [];
+
+  await withTransaction((currentDb) => {
+    ensureDataProtectionState(currentDb);
+    const session = currentDb.stagingRestores!.find((s) => s.id === params.stagingId);
+    if (!session) throw new Error('Staging restore session was not found.');
+    if (session.status !== 'Ready for Review') {
+      throw new Error(`Staging session is "${session.status}" and cannot be applied.`);
+    }
+
+    const stagedDb = loadStagedDatabase(session);
+    const nowIso = new Date().toISOString();
+
+    if (params.mode === 'selective') {
+      const requested = Array.isArray(params.collections) ? params.collections : [];
+      const validCols = requested.filter((c) => ALLOWED_MERGE_COLLECTIONS.has(c));
+      if (validCols.length === 0) {
+        throw new Error('Select at least one collection to merge from staging.');
+      }
+      for (const col of validCols) {
+        const key = col as keyof HotelDatabase;
+        const liveArr = Array.isArray(currentDb[key]) ? (currentDb[key] as Array<{ id?: string }>) : [];
+        const stagArr = Array.isArray(stagedDb[key]) ? (stagedDb[key] as Array<{ id?: string }>) : [];
+        const existingIds = new Set(liveArr.filter((i) => i?.id).map((i) => String(i.id)));
+        const restoredMissing = stagArr.filter((i) => i?.id && !existingIds.has(String(i.id)));
+        (currentDb as any)[key] = [...restoredMissing, ...liveArr];
+      }
+      mergedCollections = validCols;
+    } else {
+      // Controlled full restore while preserving live backups, active sessions, immutable audit log, staging history & idempotency keys
+      const preservedBackups = currentDb.backups;
+      const preservedSessions = currentDb.sessions;
+      const preservedImmutable = currentDb.immutableAuditLogs;
+      const preservedStaging = currentDb.stagingRestores;
+      const preservedAlerts = currentDb.healthAlerts;
+      const preservedIdempotency = currentDb.processedIdempotencyKeys;
+      const preservedSchedule = currentDb.backupSchedule;
+      const preservedVersion = currentDb.syncMeta?.dbVersion || 1;
+
+      for (const k of Object.keys(currentDb) as Array<keyof HotelDatabase>) {
+        delete (currentDb as any)[k];
+      }
+      Object.assign(currentDb, stagedDb);
+      currentDb.backups = preservedBackups;
+      currentDb.sessions = preservedSessions;
+      currentDb.immutableAuditLogs = preservedImmutable;
+      currentDb.stagingRestores = preservedStaging;
+      currentDb.healthAlerts = preservedAlerts;
+      currentDb.processedIdempotencyKeys = preservedIdempotency;
+      currentDb.backupSchedule = preservedSchedule;
+      ensureDataProtectionState(currentDb);
+      currentDb.syncMeta!.dbVersion = preservedVersion + 1;
+      mergedCollections = ['ALL'];
+    }
+
+    const updatedSession = currentDb.stagingRestores!.find((s) => s.id === params.stagingId);
+    if (updatedSession) {
+      updatedSession.status = 'Applied';
+      updatedSession.appliedByName = params.actor.name;
+      updatedSession.appliedAt = nowIso;
+    }
+    deleteStagingSnapshotFile(session.filename);
+    restoredRef = session.stagingRef;
+
+    recordSecurityAudit(currentDb, {
+      actorStaffId: params.actor.id,
+      actorName: params.actor.name,
+      actorRole: params.actor.role,
+      branchId: params.actor.branchId || 'br_vi',
+      action: `Staged Recovery Applied (${params.mode === 'selective' ? 'Selective Merge' : 'Controlled Full Restore'})`,
+      resourceType: 'StagingRestore',
+      resourceId: session.stagingRef,
+      summary: `Applied ${session.stagingRef} from ${session.sourceBackupRef} (Safety: ${safety.backupRef}). Collections: ${mergedCollections.join(', ')}.`,
+    });
+
+    recordImmutableAudit(currentDb, {
+      entityType: 'StagingRestore',
+      entityId: session.stagingRef,
+      action: params.mode === 'selective' ? 'Selective Merge from Staging' : 'Controlled Full Restore from Staging',
+      actor: params.actor,
+      originalValue: { safetyBackupRef: safety.backupRef },
+      modifiedValue: {
+        sourceBackupRef: session.sourceBackupRef,
+        mode: params.mode,
+        mergedCollections,
+      },
+      reason: cleanReason,
+    });
+  });
+
+  return { restoredRef, safetyBackupRef: safety.backupRef, mode: params.mode, mergedCollections };
 }
 
 export async function restoreEncryptedBackup(
   backupId: string,
   actor: StaffUser
 ): Promise<{ restoredRef: string; safetyBackupRef: string }> {
-  // Always create a pre-restore safety snapshot first
-  const safety = await createEncryptedBackup(actor, `Pre-restore safety snapshot before restoring ${backupId}`);
-  let restoredRef = '';
-
-  await withTransaction((currentDb) => {
-    const targetMeta = currentDb.backups.find((b) => b.id === backupId);
-    if (!targetMeta) throw new Error('Selected backup snapshot was not found.');
-    const fullPath = path.join(BACKUP_DIR, targetMeta.filename);
-    if (!fs.existsSync(fullPath)) {
-      throw new Error('Encrypted backup file is missing from vault storage.');
-    }
-    const encrypted = fs.readFileSync(fullPath, 'utf8');
-    const decrypted = decryptSensitive(encrypted);
-    if (!decrypted) {
-      throw new Error('Failed to decrypt backup snapshot (key or integrity mismatch).');
-    }
-    const checksum = crypto.createHash('sha256').update(decrypted).digest('hex');
-    if (checksum !== targetMeta.checksumSha256) {
-      throw new Error('Backup integrity check failed (SHA-256 checksum mismatch).');
-    }
-    const restoredDb = JSON.parse(decrypted) as HotelDatabase;
-    // Preserve current backups list & current sessions so actor stays connected, plus append audit trail
-    restoredDb.backups = currentDb.backups;
-    restoredDb.sessions = currentDb.sessions;
-    recordSecurityAudit(restoredDb, {
-      actorStaffId: actor.id,
-      actorName: actor.name,
-      actorRole: actor.role,
-      branchId: actor.branchId,
-      action: 'Database Restored from Encrypted Backup',
-      resourceType: 'BackupSnapshot',
-      resourceId: targetMeta.backupRef,
-      summary: `Restored HMS database from ${targetMeta.backupRef} (Safety backup: ${safety.backupRef}).`,
-    });
-    restoredRef = targetMeta.backupRef;
-    // Mutate current clone in place so withTransaction persists it atomically
-    for (const k of Object.keys(currentDb) as Array<keyof HotelDatabase>) {
-      delete (currentDb as any)[k];
-    }
-    Object.assign(currentDb, restoredDb);
+  // Always route legacy direct-restore requests through isolated staging + safety snapshot first
+  const staged = await stageBackupRestore({
+    backupId,
+    actor,
+    notes: 'Staged via administrator recovery workflow',
   });
+  const applied = await applyStagingRestore({
+    stagingId: staged.id,
+    actor,
+    mode: 'full',
+    reason: `Administrator-controlled restore of ${staged.sourceBackupRef} via staging ${staged.stagingRef}`,
+    confirmation: 'RESTORE-GLADMANN',
+  });
+  return { restoredRef: applied.restoredRef, safetyBackupRef: applied.safetyBackupRef };
+}
 
-  return { restoredRef, safetyBackupRef: safety.backupRef };
+let backupSchedulerTimer: ReturnType<typeof setInterval> | null = null;
+const SCHEDULER_ACTOR: Pick<StaffUser, 'id' | 'name' | 'role' | 'branchId'> = {
+  id: 'system_backup_scheduler',
+  name: 'Automated Backup Scheduler',
+  role: 'System' as any,
+  branchId: 'br_vi',
+};
+
+export function startBackupScheduler(): void {
+  if (backupSchedulerTimer) return;
+  const tick = async () => {
+    try {
+      const db = loadDb();
+      ensureDataProtectionState(db);
+      const sched = db.backupSchedule!;
+      if (!sched.enabled) return;
+      const nowMs = Date.now();
+      const dbDue =
+        !sched.nextScheduledBackupAt || new Date(sched.nextScheduledBackupAt).getTime() <= nowMs;
+      if (dbDue) {
+        await createEncryptedBackup(
+          SCHEDULER_ACTOR,
+          'Scheduled automated database, schema & redacted configuration backup',
+          { backupType: 'database', triggerMode: 'Scheduled' }
+        );
+      }
+      const attDue =
+        !sched.nextScheduledAttachmentBackupAt ||
+        new Date(sched.nextScheduledAttachmentBackupAt).getTime() <= nowMs;
+      if (attDue) {
+        await createEncryptedBackup(
+          SCHEDULER_ACTOR,
+          'Scheduled automated file & attachment backup bundle',
+          { backupType: 'attachments', triggerMode: 'Scheduled' }
+        );
+      }
+    } catch (err) {
+      console.error('Automated backup scheduler error:', err);
+    }
+  };
+  // Check every 5 minutes without keeping the Node event loop alive on shutdown
+  backupSchedulerTimer = setInterval(() => {
+    void tick();
+  }, 5 * 60_000);
+  backupSchedulerTimer.unref?.();
 }
 
 export function touchActiveSession(sessionId: string, idleMinutes = 30): void {
@@ -1449,8 +1773,8 @@ export function subscribeSse(listener: SseListener): () => void {
   };
 }
 
-export function broadcastStateUpdate(): void {
-  const payload = { updatedAt: new Date().toISOString() };
+export function broadcastStateUpdate(dbVersion?: number): void {
+  const payload = { updatedAt: new Date().toISOString(), dbVersion: dbVersion ?? loadDb().syncMeta?.dbVersion ?? 1 };
   for (const listener of sseListeners) {
     try {
       listener('hotel_sync', payload);

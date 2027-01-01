@@ -221,11 +221,21 @@ export interface BackupSnapshotRecord {
   id: string;
   backupRef: string;
   filename: string;
+  backupType?: 'database' | 'attachments' | 'full';
+  triggerMode?: 'Manual' | 'Scheduled' | 'Pre-Restore Safety';
   createdByStaffId: string;
   createdByName: string;
   checksumSha256: string;
   encrypted: boolean;
   sizeBytes: number;
+  schemaVersion?: string;
+  includesConfig?: boolean;
+  offsiteSynced?: boolean;
+  offsiteBucket?: string | null;
+  offsitePath?: string | null;
+  offsiteError?: string | null;
+  status?: 'Succeeded' | 'Failed' | 'Verified';
+  errorMessage?: string | null;
   recordCounts: {
     branches: number;
     reservations: number;
@@ -233,9 +243,118 @@ export interface BackupSnapshotRecord {
     ledgerTransactions: number;
     inventoryItems: number;
     auditEntries: number;
+    attachments?: number;
   };
   notes: string;
   createdAt: string;
+}
+
+export interface ImmutableAuditEntry {
+  id: string;
+  auditRef: string;
+  entityType: string;
+  entityId: string;
+  action: string;
+  actorStaffId: string;
+  actorName: string;
+  actorRole: string;
+  branchId: string;
+  originalValue: Record<string, unknown> | null;
+  modifiedValue: Record<string, unknown> | null;
+  reason: string;
+  prevHash: string;
+  entryHash: string;
+  ipAddress: string;
+  createdAt: string;
+}
+
+export interface StagingCollectionDiff {
+  collection: string;
+  label: string;
+  liveCount: number;
+  stagingCount: number;
+  addedInStaging: number;
+  missingInStaging: number;
+  modifiedCount: number;
+}
+
+export interface StagingRestoreSession {
+  id: string;
+  stagingRef: string;
+  sourceBackupId: string;
+  sourceBackupRef: string;
+  pitrTargetTimestamp: string | null;
+  filename: string;
+  checksumSha256: string;
+  status: 'Ready for Review' | 'Applied' | 'Discarded';
+  diffs: StagingCollectionDiff[];
+  createdByStaffId: string;
+  createdByName: string;
+  appliedByName: string | null;
+  appliedAt: string | null;
+  notes: string;
+  createdAt: string;
+}
+
+export interface DataHealthAlert {
+  id: string;
+  alertRef: string;
+  severity: 'info' | 'warning' | 'critical';
+  category: 'backup' | 'sync' | 'security' | 'recovery' | 'anomaly';
+  title: string;
+  detail: string;
+  branchId: string;
+  acknowledged: boolean;
+  acknowledgedByName: string | null;
+  acknowledgedAt: string | null;
+  createdAt: string;
+}
+
+export interface BackupScheduleConfig {
+  enabled: boolean;
+  intervalMinutes: number;
+  attachmentIntervalMinutes: number;
+  retentionCount: number;
+  offsiteReplicationEnabled: boolean;
+  lastRunAt: string | null;
+  lastSuccessfulBackupAt: string | null;
+  lastSuccessfulAttachmentBackupAt: string | null;
+  nextScheduledBackupAt: string | null;
+  nextScheduledAttachmentBackupAt: string | null;
+  lastError: string | null;
+}
+
+export interface SyncReplicationStatus {
+  supabaseConfigured: boolean;
+  hasServiceRoleKey: boolean;
+  realtimeEnabled: boolean;
+  lastSyncAttemptAt: string | null;
+  lastSuccessfulSyncAt: string | null;
+  pendingReplicationCount: number;
+  failedReplicationCount: number;
+  lastSyncError: string | null;
+  totalIdempotencyKeys: number;
+  dbVersion: number;
+}
+
+export interface DataHealthOverview {
+  schedule: BackupScheduleConfig;
+  sync: SyncReplicationStatus;
+  backups: BackupSnapshotRecord[];
+  stagingRestores: StagingRestoreSession[];
+  alerts: DataHealthAlert[];
+  immutableAuditLogs: ImmutableAuditEntry[];
+  auditChain: {
+    verified: boolean;
+    checkedCount: number;
+    brokenAtRef: string | null;
+  };
+  pitrGuidance: {
+    supported: boolean;
+    projectRef: string | null;
+    note: string;
+  };
+  provisionSqlAvailable: boolean;
 }
 
 export interface BranchTransferRecord {
@@ -364,6 +483,7 @@ export interface Reservation {
   checkedOutAt: string | null;
   createdByStaffId: string | null;
   createdByName: string;
+  notes?: string;
 }
 
 export interface RoomChangeRecord {

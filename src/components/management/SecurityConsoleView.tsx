@@ -521,6 +521,9 @@ export const SecurityConsoleView: React.FC<SecurityConsoleViewProps> = ({
                 {(state.backups || []).length} encrypted snapshots
               </span>
             </div>
+            <p className="text-[11px] text-slate-600">
+              For automated schedules, separate attachment backups, isolated staging recovery, PITR guidance, and immutable hash-chain verification, open <span className="font-semibold text-[#0B192C]">Data Health &amp; Backups</span> in the sidebar.
+            </p>
 
             <div className="flex flex-wrap gap-2 text-xs">
               <input

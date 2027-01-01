@@ -181,6 +181,85 @@ export class SupabaseConfigError extends Error {
 export function resetSupabaseClientCache(): void {
   cachedClient = null;
   cachedSignature = '';
+  cachedAdminClient = null;
+  cachedAdminSignature = '';
+}
+
+let cachedAdminClient: SupabaseClient | null = null;
+let cachedAdminSignature = '';
+
+/**
+ * Returns true if the server-only SUPABASE_SERVICE_ROLE_KEY is configured in the
+ * runtime vault or server environment. Never exposed to browser clients.
+ */
+export function hasSupabaseServiceRoleKey(): boolean {
+  const info = getRuntimeEnvInfo('SUPABASE_SERVICE_ROLE_KEY');
+  return info.status === 'configured' && Boolean(info.value.trim()) && !isPlaceholder(info.value.trim());
+}
+
+/**
+ * Returns a server-only privileged Supabase client using SUPABASE_SERVICE_ROLE_KEY
+ * when available, falling back to the standard server client otherwise.
+ * Must NEVER be returned or serialized to frontend code.
+ */
+export function getSupabaseAdminClient(): SupabaseClient | null {
+  const { url } = readSupabaseEnv();
+  const serviceInfo = getRuntimeEnvInfo('SUPABASE_SERVICE_ROLE_KEY');
+  const serviceKey = serviceInfo.status === 'configured' ? serviceInfo.value.trim() : '';
+
+  if (url && !isPlaceholder(url) && isValidHttpUrl(url) && serviceKey && !isPlaceholder(serviceKey)) {
+    const sig = crypto
+      .createHash('sha256')
+      .update(url)
+      .update('\0admin\0')
+      .update(serviceKey)
+      .digest('hex');
+    if (!cachedAdminClient || cachedAdminSignature !== sig) {
+      cachedAdminClient = createClient(url, serviceKey, {
+        auth: {
+          persistSession: false,
+          autoRefreshToken: false,
+          detectSessionInUrl: false,
+        },
+      });
+      cachedAdminSignature = sig;
+    }
+    return cachedAdminClient;
+  }
+  return getSupabaseClient();
+}
+
+/**
+ * Returns safe, non-secret configuration allowing authenticated browsers to open
+ * Supabase Realtime postgres_changes subscriptions using ONLY the public anon key.
+ */
+export function getPublicRealtimeConfig(): {
+  enabled: boolean;
+  url: string;
+  anonKey: string;
+  tables: string[];
+} {
+  const { url, anonKey } = readSupabaseEnv();
+  const enabled =
+    Boolean(url) &&
+    Boolean(anonKey) &&
+    !isPlaceholder(url) &&
+    !isPlaceholder(anonKey) &&
+    isValidHttpUrl(url);
+  if (!enabled) {
+    return { enabled: false, url: '', anonKey: '', tables: [] };
+  }
+  return {
+    enabled: true,
+    url,
+    anonKey,
+    tables: [
+      'hms_sync_records',
+      'hms_immutable_audit_log',
+      'hms_backup_manifests',
+      'hms_system_health_events',
+    ],
+  };
 }
 
 onRuntimeConfigReload(() => {

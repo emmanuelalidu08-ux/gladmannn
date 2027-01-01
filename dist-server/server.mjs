@@ -1,6 +1,6 @@
 // server.ts
-import fs2 from "node:fs";
-import path2 from "node:path";
+import fs4 from "node:fs";
+import path4 from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
 import express2 from "express";
@@ -695,9 +695,8 @@ function createAuthMiddleware(getStaffById, getSessionById, touchSession, getIdl
 }
 
 // server/db.ts
-import crypto2 from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
+import fs2 from "node:fs";
+import path2 from "node:path";
 
 // server/time.ts
 var HOTEL_TIMEZONE = "Africa/Lagos";
@@ -6158,10 +6157,1807 @@ function createSeedDatabase() {
   };
 }
 
-// server/db.ts
+// server/dataProtection.ts
+import crypto4 from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+
+// server/supabaseClient.ts
+import crypto3 from "node:crypto";
+import { createClient } from "@supabase/supabase-js";
+
+// server/runtimeConfig.ts
+import crypto2 from "node:crypto";
+
+// server/systemSettings.ts
+import dns from "node:dns/promises";
+import net2 from "node:net";
+var ALLOWED_EXTERNAL_SITE_CATEGORIES = [
+  "OTA / Booking Channel",
+  "Corporate Portal",
+  "Webhook Endpoint",
+  "CRM & Analytics",
+  "Custom Integration"
+];
+var DEFAULT_WEBHOOK_EVENTS = [
+  "reservation.created",
+  "guest.checked_in",
+  "guest.checked_out",
+  "payment.received",
+  "void.approved"
+];
+var ALLOWED_STORAGE_MIMES = [
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "text/plain",
+  "text/csv",
+  "text/markdown",
+  "application/json"
+];
+var ALLOWED_CUSTOM_SECTIONS = [
+  "general",
+  "external",
+  "storage",
+  "email",
+  "payments",
+  "security",
+  "custom"
+];
+var ALLOWED_CUSTOM_VALUE_TYPES = [
+  "text",
+  "number",
+  "boolean",
+  "url",
+  "json"
+];
+var ALLOWED_ENV_CATEGORIES = [
+  "Supabase Storage",
+  "Email & Notifications",
+  "AI Services",
+  "Payments",
+  "Core & Security",
+  "Custom Integration"
+];
+function normalizeWebhookEventName(raw) {
+  const cleaned = String(raw || "").trim().toLowerCase().replace(/[^a-z0-9_.-]/g, "").slice(0, 48);
+  if (cleaned.length < 2) return null;
+  return cleaned;
+}
+function validateEnvVarName(raw) {
+  const cleaned = String(raw || "").trim().toUpperCase();
+  if (!/^[A-Z][A-Z0-9_]{1,63}$/.test(cleaned)) {
+    throw new Error(
+      "Environment variable name must start with a letter and use only uppercase letters, digits, and underscores (e.g. STRIPE_SECRET_KEY)."
+    );
+  }
+  return cleaned;
+}
+function validateCustomSettingKey(raw) {
+  const cleaned = String(raw || "").trim();
+  if (!/^[a-zA-Z][a-zA-Z0-9_.-]{1,63}$/.test(cleaned)) {
+    throw new Error(
+      "Setting key must start with a letter and use only letters, digits, dots, underscores, or hyphens."
+    );
+  }
+  return cleaned;
+}
+function coerceCustomSettingValue(valueType, raw) {
+  if (valueType === "boolean") {
+    if (typeof raw === "boolean") return raw;
+    const str = String(raw ?? "").trim().toLowerCase();
+    return str === "true" || str === "1" || str === "yes";
+  }
+  if (valueType === "number") {
+    const n = Number(raw);
+    if (!Number.isFinite(n)) {
+      throw new Error("Provide a valid numeric value.");
+    }
+    return n;
+  }
+  if (valueType === "url") {
+    const str = String(raw ?? "").trim();
+    if (!str) return "";
+    return validateSafeExternalUrl(str, false);
+  }
+  if (valueType === "json") {
+    const str = typeof raw === "string" ? raw.trim() : JSON.stringify(raw ?? {});
+    if (!str) return "{}";
+    try {
+      const parsed = JSON.parse(str);
+      return JSON.stringify(parsed);
+    } catch {
+      throw new Error("Value must be valid JSON.");
+    }
+  }
+  return String(raw ?? "").trim().slice(0, 1e3);
+}
+function createDefaultPaymentGateways() {
+  return [
+    {
+      id: "pg_paystack",
+      provider: "Paystack",
+      enabled: true,
+      mode: "Test",
+      settlementCurrency: "NGN",
+      envSecretName: "PAYSTACK_SECRET_KEY",
+      notes: "Primary online card & transfer gateway."
+    },
+    {
+      id: "pg_flutterwave",
+      provider: "Flutterwave",
+      enabled: false,
+      mode: "Test",
+      settlementCurrency: "NGN",
+      envSecretName: "FLUTTERWAVE_SECRET_KEY",
+      notes: "Secondary online checkout provider."
+    },
+    {
+      id: "pg_moniepoint",
+      provider: "Moniepoint POS",
+      enabled: true,
+      mode: "Live",
+      settlementCurrency: "NGN"
+    },
+    {
+      id: "pg_opay",
+      provider: "Opay Business",
+      enabled: true,
+      mode: "Live",
+      settlementCurrency: "NGN"
+    },
+    {
+      id: "pg_zenith",
+      provider: "Zenith NIBSS",
+      enabled: true,
+      mode: "Live",
+      settlementCurrency: "NGN"
+    },
+    {
+      id: "pg_gtb",
+      provider: "GTBank Terminal",
+      enabled: true,
+      mode: "Live",
+      settlementCurrency: "NGN"
+    }
+  ];
+}
+function createDefaultSystemSettings() {
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  return {
+    general: {
+      appName: "Gladmann Hotel Management System",
+      primaryDomain: process.env.APP_URL && process.env.APP_URL !== "MY_APP_URL" ? process.env.APP_URL.trim() : "https://gladmannhotel.ng",
+      supportEmail: "it-support@gladmannhotel.ng",
+      supportPhone: "+234 800 GLADMANN",
+      timezone: "Africa/Lagos",
+      currency: "NGN",
+      standardCheckOutTimeWat: "14:00",
+      publicBookingEnabled: true,
+      maintenanceMode: false,
+      maintenanceMessage: ""
+    },
+    storage: {
+      provider: getRuntimeEnvInfo("SUPABASE_URL", "VITE_SUPABASE_URL").status === "configured" && getRuntimeEnvInfo("SUPABASE_ANON_KEY", "VITE_SUPABASE_ANON_KEY").status === "configured" ? "Hybrid" : "Local Encrypted Store",
+      maxUploadSizeMb: 5,
+      maxImageDimensionPx: 1280,
+      allowedMimeTypes: [...ALLOWED_STORAGE_MIMES],
+      useSignedUrls: false,
+      signedUrlExpirySeconds: 3600
+    },
+    email: {
+      senderName: "Gladmann Hotel HMS",
+      fromAddress: "noreply@gladmannhotel.ng",
+      replyToAddress: "it-support@gladmannhotel.ng",
+      welcomeEmailEnabled: true,
+      deliveryMode: getRuntimeEnvInfo("RESEND_API_KEY").status === "configured" ? "Live Send" : "Queue Only"
+    },
+    paymentGateways: createDefaultPaymentGateways(),
+    externalSites: [],
+    customWebhookEvents: [],
+    storageProfiles: [],
+    emailProfiles: [],
+    customEnvVars: [],
+    customSettings: [],
+    security: {
+      mfaRequiredForPrivileged: true,
+      sessionIdleTimeoutMinutes: 30,
+      maxFailedLoginAttempts: 5,
+      allowedCorsOrigins: []
+    },
+    updatedAt: nowIso,
+    updatedByName: "System Default"
+  };
+}
+function ensureSystemSettings(raw) {
+  const defaults = createDefaultSystemSettings();
+  if (!raw) return defaults;
+  return {
+    general: {
+      ...defaults.general,
+      ...raw.general || {}
+    },
+    storage: {
+      ...defaults.storage,
+      ...raw.storage || {},
+      allowedMimeTypes: Array.isArray(raw.storage?.allowedMimeTypes) && raw.storage.allowedMimeTypes.length > 0 ? raw.storage.allowedMimeTypes.filter((m) => ALLOWED_STORAGE_MIMES.includes(m)) : defaults.storage.allowedMimeTypes
+    },
+    email: {
+      ...defaults.email,
+      ...raw.email || {}
+    },
+    paymentGateways: Array.isArray(raw.paymentGateways) ? raw.paymentGateways : defaults.paymentGateways,
+    externalSites: Array.isArray(raw.externalSites) ? raw.externalSites : [],
+    customWebhookEvents: Array.isArray(raw.customWebhookEvents) ? raw.customWebhookEvents : [],
+    storageProfiles: Array.isArray(raw.storageProfiles) ? raw.storageProfiles : [],
+    emailProfiles: Array.isArray(raw.emailProfiles) ? raw.emailProfiles : [],
+    customEnvVars: Array.isArray(raw.customEnvVars) ? raw.customEnvVars : [],
+    customSettings: Array.isArray(raw.customSettings) ? raw.customSettings : [],
+    security: {
+      ...defaults.security,
+      ...raw.security || {},
+      allowedCorsOrigins: Array.isArray(raw.security?.allowedCorsOrigins) ? raw.security.allowedCorsOrigins : []
+    },
+    updatedAt: raw.updatedAt || defaults.updatedAt,
+    updatedByName: raw.updatedByName || defaults.updatedByName
+  };
+}
+function checkEnvItem(name, category, description, required, fallbackName, meta) {
+  const info = getRuntimeEnvInfo(name, fallbackName);
+  return {
+    id: meta?.id,
+    name,
+    category,
+    description,
+    required,
+    status: info.status,
+    source: info.source,
+    hasDbOverride: info.hasDbOverride,
+    keyFingerprint: info.keyFingerprint,
+    fallbackUsed: info.fallbackKeyUsed,
+    isCustom: meta?.isCustom
+  };
+}
+function getEnvironmentIntegrationChecklist(customEnvVars = []) {
+  const builtIns = [
+    checkEnvItem(
+      "SUPABASE_URL",
+      "Supabase Storage",
+      "Supabase project HTTPS endpoint for storage and metadata inserts.",
+      true,
+      "VITE_SUPABASE_URL"
+    ),
+    checkEnvItem(
+      "SUPABASE_ANON_KEY",
+      "Supabase Storage",
+      "Supabase anon key used by the initialized server client.",
+      true,
+      "VITE_SUPABASE_ANON_KEY"
+    ),
+    checkEnvItem(
+      "SUPABASE_STORAGE_BUCKET",
+      "Supabase Storage",
+      "Target bucket name for uploaded department photos and files.",
+      false,
+      "VITE_SUPABASE_STORAGE_BUCKET"
+    ),
+    checkEnvItem(
+      "SUPABASE_PHOTOS_TABLE",
+      "Supabase Storage",
+      "Database table recording uploaded file URLs, branch IDs, and captions.",
+      false,
+      "VITE_SUPABASE_PHOTOS_TABLE"
+    ),
+    checkEnvItem(
+      "SUPABASE_PROJECT_REF",
+      "Supabase Storage",
+      "Optional Supabase project ref (auto-detected from SUPABASE_URL).",
+      false
+    ),
+    checkEnvItem(
+      "SUPABASE_ACCESS_TOKEN",
+      "Supabase Storage",
+      "Optional Personal Access Token for automatic Management API storage setup.",
+      false
+    ),
+    checkEnvItem(
+      "SUPABASE_DATABASE_URL",
+      "Supabase Storage",
+      "Optional Postgres connection string for automatic direct SQL storage setup.",
+      false
+    ),
+    checkEnvItem(
+      "RESEND_API_KEY",
+      "Email & Notifications",
+      "Server-side Resend API key for automated onboarding and password reset emails.",
+      false
+    ),
+    checkEnvItem(
+      "EMAIL_FROM",
+      "Email & Notifications",
+      "Verified sender address used on outbound HMS emails.",
+      false
+    ),
+    checkEnvItem(
+      "EMAIL_REPLY_TO",
+      "Email & Notifications",
+      "Reply-To address for staff and guest email replies.",
+      false
+    ),
+    checkEnvItem(
+      "GEMINI_API_KEY",
+      "AI Services",
+      "Optional server-side API key if AI-powered features are enabled.",
+      false
+    ),
+    checkEnvItem(
+      "PAYSTACK_SECRET_KEY",
+      "Payments",
+      "Server-side Paystack secret key for online payment verification and webhooks.",
+      false
+    ),
+    checkEnvItem(
+      "FLUTTERWAVE_SECRET_KEY",
+      "Payments",
+      "Server-side Flutterwave secret key for online settlement verification.",
+      false
+    ),
+    checkEnvItem(
+      "SESSION_SECRET",
+      "Core & Security",
+      "HMAC-SHA256 secret signing staff session tokens across restarts.",
+      true
+    ),
+    checkEnvItem(
+      "APP_URL",
+      "Core & Security",
+      "Canonical public origin URL used in welcome emails and webhook references.",
+      false
+    ),
+    checkEnvItem(
+      "PORT",
+      "Core & Security",
+      "HTTP listening port (managed automatically by Render / hosting runtime).",
+      false
+    )
+  ];
+  const builtInNames = new Set(builtIns.map((b) => b.name));
+  const extras = [];
+  for (const def of customEnvVars) {
+    if (builtInNames.has(def.name)) continue;
+    extras.push(
+      checkEnvItem(def.name, def.category, def.description, def.required, void 0, {
+        id: def.id,
+        isCustom: true
+      })
+    );
+  }
+  return [...builtIns, ...extras];
+}
+function isBlockedIpAddress(ip) {
+  const normalized = ip.toLowerCase();
+  if (normalized === "::1" || normalized === "::" || normalized.startsWith("fe80:") || normalized.startsWith("fc") || normalized.startsWith("fd")) {
+    return true;
+  }
+  const v4Match = normalized.startsWith("::ffff:") ? normalized.slice(7) : normalized;
+  if (net2.isIPv4(v4Match)) {
+    const parts = v4Match.split(".").map(Number);
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+  }
+  return false;
+}
+function validateSafeExternalUrl(rawUrl, requireHttps = true) {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed) return "";
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error("Enter a valid URL starting with https://.");
+  }
+  if (requireHttps && parsed.protocol !== "https:") {
+    throw new Error("Webhook and external integration URLs must use https://.");
+  }
+  if (!requireHttps && parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new Error("URL must use https:// or http://.");
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("Embedded credentials in URLs are not permitted.");
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (hostname === "localhost" || hostname.endsWith(".localhost") || hostname.endsWith(".local") || hostname.endsWith(".internal") || hostname === "metadata.google.internal") {
+    throw new Error("Local, private, and internal hostnames are not permitted.");
+  }
+  if (net2.isIP(hostname) && isBlockedIpAddress(hostname)) {
+    throw new Error("Private, loopback, and link-local IP addresses are not permitted.");
+  }
+  return parsed.toString();
+}
+async function assertSafePublicWebhookTarget(rawUrl) {
+  const validated = validateSafeExternalUrl(rawUrl, true);
+  const parsed = new URL(validated);
+  const hostname = parsed.hostname;
+  if (net2.isIP(hostname)) {
+    if (isBlockedIpAddress(hostname)) {
+      throw new Error("Webhook destination resolves to a blocked internal IP address.");
+    }
+    return parsed;
+  }
+  let addresses;
+  try {
+    addresses = await dns.lookup(hostname, { all: true });
+  } catch {
+    throw new Error(`Could not resolve webhook hostname "${hostname}".`);
+  }
+  if (!addresses.length) {
+    throw new Error(`Webhook hostname "${hostname}" did not resolve to a public IP.`);
+  }
+  for (const entry of addresses) {
+    if (isBlockedIpAddress(entry.address)) {
+      throw new Error("Webhook destination resolves to a blocked private or loopback address.");
+    }
+  }
+  return parsed;
+}
+
+// server/runtimeConfig.ts
+var PROTECTED_BOOTSTRAP_KEYS = /* @__PURE__ */ new Set([
+  "ENCRYPTION_KEY",
+  "SESSION_SECRET",
+  "GLADMANN_DATA_DIR",
+  "PORT",
+  "HOST",
+  "NODE_ENV"
+]);
+var MANAGED_CREDENTIAL_CATALOG = [
+  {
+    key: "SUPABASE_URL",
+    category: "Supabase Storage",
+    label: "Supabase Project URL",
+    description: "HTTPS endpoint for Supabase Storage buckets and metadata inserts.",
+    isSecret: false,
+    required: true,
+    fallbackKey: "VITE_SUPABASE_URL"
+  },
+  {
+    key: "SUPABASE_ANON_KEY",
+    category: "Supabase Storage",
+    label: "Supabase Anon / Publishable Key",
+    description: "API key used by the dynamically initialized server Supabase client.",
+    isSecret: true,
+    required: true,
+    fallbackKey: "VITE_SUPABASE_ANON_KEY"
+  },
+  {
+    key: "SUPABASE_STORAGE_BUCKET",
+    category: "Supabase Storage",
+    label: "Supabase Storage Bucket",
+    description: "Target storage bucket for department photos and repair attachments.",
+    isSecret: false,
+    required: false,
+    fallbackKey: "VITE_SUPABASE_STORAGE_BUCKET"
+  },
+  {
+    key: "SUPABASE_PHOTOS_TABLE",
+    category: "Supabase Storage",
+    label: "Supabase Photos Table",
+    description: "Database table storing uploaded photo URLs, branch IDs, and captions.",
+    isSecret: false,
+    required: false,
+    fallbackKey: "VITE_SUPABASE_PHOTOS_TABLE"
+  },
+  {
+    key: "SUPABASE_PROJECT_REF",
+    category: "Supabase Storage",
+    label: "Supabase Project Ref (Optional)",
+    description: "Short Supabase project ID; auto-detected from SUPABASE_URL if left empty.",
+    isSecret: false,
+    required: false
+  },
+  {
+    key: "SUPABASE_ACCESS_TOKEN",
+    category: "Supabase Storage",
+    label: "Supabase Personal Access Token (Auto-Setup)",
+    description: "Optional admin token for the Management API to auto-create buckets, tables, and RLS policies. May be revoked after setup.",
+    isSecret: true,
+    required: false
+  },
+  {
+    key: "SUPABASE_DATABASE_URL",
+    category: "Supabase Storage",
+    label: "Supabase Postgres Database URL (Auto-Setup)",
+    description: "Optional Postgres connection string used as an alternative or fallback to run automatic storage schema setup.",
+    isSecret: true,
+    required: false
+  },
+  {
+    key: "SUPABASE_SERVICE_ROLE_KEY",
+    category: "Supabase Storage",
+    label: "Supabase Service Role Key (Server Backups & Sync)",
+    description: "Server-only privileged key used for encrypted off-site backups, immutable audit log replication, and sync writes. Never exposed to browser code.",
+    isSecret: true,
+    required: false
+  },
+  {
+    key: "RESEND_API_KEY",
+    category: "Email & Notifications",
+    label: "Resend API Key",
+    description: "API key for automated staff onboarding and password reset emails.",
+    isSecret: true,
+    required: false
+  },
+  {
+    key: "EMAIL_FROM",
+    category: "Email & Notifications",
+    label: "Outbound From Address",
+    description: "Verified sender header used on transactional HMS emails.",
+    isSecret: false,
+    required: false
+  },
+  {
+    key: "EMAIL_REPLY_TO",
+    category: "Email & Notifications",
+    label: "Outbound Reply-To Address",
+    description: "Address where staff and guest replies are routed.",
+    isSecret: false,
+    required: false
+  },
+  {
+    key: "PAYSTACK_SECRET_KEY",
+    category: "Payments",
+    label: "Paystack Secret Key",
+    description: "Server-side secret for Paystack payment verification and webhooks.",
+    isSecret: true,
+    required: false
+  },
+  {
+    key: "FLUTTERWAVE_SECRET_KEY",
+    category: "Payments",
+    label: "Flutterwave Secret Key",
+    description: "Server-side secret for Flutterwave settlement verification.",
+    isSecret: true,
+    required: false
+  },
+  {
+    key: "GEMINI_API_KEY",
+    category: "AI Services",
+    label: "Gemini API Key",
+    description: "Optional server-side API key if AI features are enabled.",
+    isSecret: true,
+    required: false
+  },
+  {
+    key: "APP_URL",
+    category: "Core & Security",
+    label: "Canonical Public App URL",
+    description: "Public origin URL embedded in onboarding emails and webhook metadata.",
+    isSecret: false,
+    required: false
+  }
+];
+var MANAGED_CATALOG_MAP = new Map(MANAGED_CREDENTIAL_CATALOG.map((d) => [d.key, d]));
+var runtimeVault = /* @__PURE__ */ new Map();
+var reloadListeners = /* @__PURE__ */ new Set();
+var lastBootstrappedAt = null;
+function onRuntimeConfigReload(listener) {
+  reloadListeners.add(listener);
+  return () => {
+    reloadListeners.delete(listener);
+  };
+}
+function notifyReloadListeners() {
+  for (const listener of reloadListeners) {
+    try {
+      listener();
+    } catch (err) {
+      console.error("Runtime config reload listener failed:", err);
+    }
+  }
+}
+function classifyEnvValue(raw) {
+  const val = String(raw || "").trim();
+  if (!val) return "missing";
+  if (val.includes("YOUR_PROJECT_REF") || val.includes("YOUR_SUPABASE_ANON_KEY") || val.includes("REPLACE_WITH_") || val === "MY_GEMINI_API_KEY" || val === "MY_APP_URL") {
+    return "placeholder";
+  }
+  return "configured";
+}
+function isSecretCredentialKey(key) {
+  const catalog = MANAGED_CATALOG_MAP.get(key);
+  if (catalog) return catalog.isSecret;
+  return /(KEY|SECRET|TOKEN|PASSWORD|PASS|CREDENTIAL|PRIVATE|DSN|APIKEY|SIGNING|AUTH)/i.test(key);
+}
+function computeCredentialFingerprint(value) {
+  const clean = String(value || "").trim();
+  if (!clean) return "";
+  return crypto2.createHash("sha256").update(clean).digest("hex").slice(0, 12);
+}
+function maskCredentialPreview(value, isSecret) {
+  const clean = String(value || "").trim();
+  if (!clean) return "";
+  if (!isSecret) {
+    return clean.length > 72 ? `${clean.slice(0, 69)}...` : clean;
+  }
+  if (clean.length <= 4) return "\u2022\u2022\u2022\u2022";
+  return `\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022${clean.slice(-4)}`;
+}
+function getEncryptionKeySource() {
+  const enc = String(process.env.ENCRYPTION_KEY || "").trim();
+  if (enc && !enc.includes("REPLACE_WITH_")) return "ENCRYPTION_KEY";
+  const sess = String(process.env.SESSION_SECRET || "").trim();
+  if (sess && !sess.includes("REPLACE_WITH_")) return "SESSION_SECRET";
+  return "derived-dev";
+}
+function syncRuntimeConfigFromDb(db) {
+  const secrets = db.systemSecrets || {};
+  const nextVault = /* @__PURE__ */ new Map();
+  for (const [rawKey, record] of Object.entries(secrets)) {
+    if (!record || typeof record !== "object") continue;
+    const key = rawKey.trim().toUpperCase();
+    if (!key || PROTECTED_BOOTSTRAP_KEYS.has(key)) continue;
+    const decrypted = decryptSensitive(record.encryptedValue).trim();
+    if (!decrypted) continue;
+    const catalog = MANAGED_CATALOG_MAP.get(key);
+    nextVault.set(key, {
+      key,
+      value: decrypted,
+      category: record.category || catalog?.category || "Custom Integration",
+      label: record.label || catalog?.label || key,
+      description: record.description || catalog?.description || "Database-stored runtime override.",
+      isSecret: catalog ? catalog.isSecret : Boolean(record.isSecret),
+      keyFingerprint: record.keyFingerprint || computeCredentialFingerprint(decrypted),
+      updatedAt: record.updatedAt || (/* @__PURE__ */ new Date()).toISOString(),
+      updatedByName: record.updatedByName || "Super Administrator"
+    });
+  }
+  runtimeVault.clear();
+  for (const [k, v] of nextVault.entries()) {
+    runtimeVault.set(k, v);
+  }
+  lastBootstrappedAt = (/* @__PURE__ */ new Date()).toISOString();
+  notifyReloadListeners();
+}
+function bootstrapRuntimeConfig(loadDb2) {
+  const db = loadDb2();
+  syncRuntimeConfigFromDb(db);
+  return buildRuntimeCredentialsPayload(db);
+}
+function getRuntimeEnvInfo(key, fallbackKey) {
+  const normalized = key.trim().toUpperCase();
+  const catalog = MANAGED_CATALOG_MAP.get(normalized);
+  const effectiveFallback = fallbackKey || catalog?.fallbackKey;
+  const dbEntry = !PROTECTED_BOOTSTRAP_KEYS.has(normalized) ? runtimeVault.get(normalized) : void 0;
+  const primaryEnvRaw = String(process.env[normalized] || "").trim();
+  const primaryEnvStatus = classifyEnvValue(primaryEnvRaw);
+  const fallbackEnvRaw = effectiveFallback ? String(process.env[effectiveFallback] || "").trim() : "";
+  const fallbackEnvStatus = effectiveFallback ? classifyEnvValue(fallbackEnvRaw) : "missing";
+  const hasEnvFallback = primaryEnvStatus === "configured" || fallbackEnvStatus === "configured";
+  if (dbEntry && dbEntry.value) {
+    const dbStatus = classifyEnvValue(dbEntry.value);
+    return {
+      value: dbEntry.value,
+      source: "database",
+      status: dbStatus,
+      hasDbOverride: true,
+      hasEnvFallback,
+      fallbackKeyUsed: null,
+      updatedAt: dbEntry.updatedAt,
+      updatedByName: dbEntry.updatedByName,
+      keyFingerprint: dbEntry.keyFingerprint
+    };
+  }
+  if (primaryEnvStatus === "configured") {
+    return {
+      value: primaryEnvRaw,
+      source: "env",
+      status: "configured",
+      hasDbOverride: false,
+      hasEnvFallback: true,
+      fallbackKeyUsed: null,
+      updatedAt: null,
+      updatedByName: null,
+      keyFingerprint: computeCredentialFingerprint(primaryEnvRaw)
+    };
+  }
+  if (effectiveFallback && fallbackEnvStatus === "configured") {
+    return {
+      value: fallbackEnvRaw,
+      source: "env",
+      status: "configured",
+      hasDbOverride: false,
+      hasEnvFallback: true,
+      fallbackKeyUsed: effectiveFallback,
+      updatedAt: null,
+      updatedByName: null,
+      keyFingerprint: computeCredentialFingerprint(fallbackEnvRaw)
+    };
+  }
+  if (primaryEnvStatus === "placeholder" || fallbackEnvStatus === "placeholder") {
+    return {
+      value: primaryEnvRaw || fallbackEnvRaw,
+      source: "placeholder",
+      status: "placeholder",
+      hasDbOverride: false,
+      hasEnvFallback: false,
+      fallbackKeyUsed: primaryEnvStatus === "placeholder" ? null : effectiveFallback || null,
+      updatedAt: null,
+      updatedByName: null,
+      keyFingerprint: null
+    };
+  }
+  return {
+    value: "",
+    source: "missing",
+    status: "missing",
+    hasDbOverride: false,
+    hasEnvFallback: false,
+    fallbackKeyUsed: null,
+    updatedAt: null,
+    updatedByName: null,
+    keyFingerprint: null
+  };
+}
+function getRuntimeEnv(key, fallbackKey) {
+  const info = getRuntimeEnvInfo(key, fallbackKey);
+  if (info.status === "placeholder") return "";
+  return info.value;
+}
+function validateRuntimeCredentialKey(rawKey) {
+  const normalized = validateEnvVarName(rawKey);
+  if (PROTECTED_BOOTSTRAP_KEYS.has(normalized)) {
+    throw new Error(
+      `"${normalized}" is a protected server bootstrap key and must be configured in server environment variables, not the database.`
+    );
+  }
+  return normalized;
+}
+function validateRuntimeCredentialValue(key, rawValue) {
+  const value = String(rawValue ?? "").trim();
+  if (!value) {
+    throw new Error(`Provide a non-empty value for "${key}". To clear an override, use Revert to Env.`);
+  }
+  if (value.length > 4096) {
+    throw new Error(`Value for "${key}" exceeds the maximum length of 4096 characters.`);
+  }
+  if (/[\r\n\0]/.test(value)) {
+    throw new Error(`Value for "${key}" cannot contain newline or null characters.`);
+  }
+  if (classifyEnvValue(value) === "placeholder") {
+    throw new Error(`Replace placeholder text with a real value for "${key}".`);
+  }
+  if (key === "SUPABASE_PROJECT_REF") {
+    if (!/^[a-z0-9]{10,32}$/i.test(value)) {
+      throw new Error("SUPABASE_PROJECT_REF must be a 10\u201332 character alphanumeric Supabase project ID.");
+    }
+    return value.toLowerCase();
+  }
+  if (key === "SUPABASE_DATABASE_URL") {
+    let parsed;
+    try {
+      parsed = new URL(value);
+    } catch {
+      throw new Error("SUPABASE_DATABASE_URL must be a valid postgres:// or postgresql:// connection string.");
+    }
+    if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") {
+      throw new Error("SUPABASE_DATABASE_URL must start with postgres:// or postgresql://.");
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host === "localhost" || host === "127.0.0.1" || host === "::1" || host.startsWith("10.") || host.startsWith("192.168.") || host.startsWith("169.254.") || /^172\.(1[6-9]|2\d|3[01])\./.test(host)) {
+      throw new Error("SUPABASE_DATABASE_URL cannot point to a private or loopback host.");
+    }
+    if (!host.endsWith(".supabase.co") && !host.endsWith(".supabase.com") && !host.endsWith(".supabase.net")) {
+      throw new Error("SUPABASE_DATABASE_URL must point to a Supabase database host (*.supabase.co / *.supabase.com / *.supabase.net).");
+    }
+    return value;
+  }
+  if (key.endsWith("_URL")) {
+    return validateSafeExternalUrl(value, key === "SUPABASE_URL");
+  }
+  if (key === "EMAIL_REPLY_TO" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
+    throw new Error("EMAIL_REPLY_TO must be a valid email address.");
+  }
+  if (key === "EMAIL_FROM") {
+    const bare = value.match(/<([^>]+)>/)?.[1]?.trim() || value;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(bare)) {
+      throw new Error('EMAIL_FROM must be an email address or "Display Name <email@domain.com>".');
+    }
+  }
+  return value;
+}
+function setEncryptedSecretOnDb(db, params) {
+  const key = validateRuntimeCredentialKey(params.key);
+  const validatedValue = validateRuntimeCredentialValue(key, params.value);
+  const catalog = MANAGED_CATALOG_MAP.get(key);
+  const isSecret = catalog !== void 0 ? catalog.isSecret : typeof params.isSecret === "boolean" ? params.isSecret : isSecretCredentialKey(key);
+  if (!db.systemSecrets || typeof db.systemSecrets !== "object") {
+    db.systemSecrets = {};
+  }
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const existing = db.systemSecrets[key];
+  const record = {
+    key,
+    category: params.category || existing?.category || catalog?.category || "Custom Integration",
+    label: (params.label || existing?.label || catalog?.label || key).trim().slice(0, 100),
+    description: (params.description || existing?.description || catalog?.description || "Database-stored runtime override.").trim().slice(0, 240),
+    isSecret,
+    encryptedValue: encryptSensitive(validatedValue),
+    keyFingerprint: computeCredentialFingerprint(validatedValue),
+    updatedAt: nowIso,
+    updatedByStaffId: params.actorStaffId,
+    updatedByName: params.actorName
+  };
+  db.systemSecrets[key] = record;
+  return record;
+}
+function buildRuntimeCredentialsPayload(db) {
+  const storedSecrets = db.systemSecrets || {};
+  const customEnvVars = db.systemSettings?.customEnvVars || [];
+  const keyOrder = [];
+  const seen = /* @__PURE__ */ new Set();
+  const addKey = (k) => {
+    const up = k.trim().toUpperCase();
+    if (!up || seen.has(up)) return;
+    seen.add(up);
+    keyOrder.push(up);
+  };
+  for (const def of MANAGED_CREDENTIAL_CATALOG) addKey(def.key);
+  for (const k of Object.keys(storedSecrets)) addKey(k);
+  for (const custom of customEnvVars) addKey(custom.name);
+  const customDefMap = new Map(customEnvVars.map((c) => [c.name.trim().toUpperCase(), c]));
+  const credentials = keyOrder.map((key) => {
+    const catalog = MANAGED_CATALOG_MAP.get(key);
+    const stored = storedSecrets[key];
+    const customDef = customDefMap.get(key);
+    const isProtected = PROTECTED_BOOTSTRAP_KEYS.has(key);
+    const info = getRuntimeEnvInfo(key, catalog?.fallbackKey);
+    const isSecret = catalog ? catalog.isSecret : stored ? Boolean(stored.isSecret) : isSecretCredentialKey(key);
+    return {
+      key,
+      category: catalog?.category || stored?.category || customDef?.category || "Custom Integration",
+      label: catalog?.label || stored?.label || key,
+      description: catalog?.description || stored?.description || customDef?.description || "Server-side runtime configuration variable.",
+      isSecret,
+      required: catalog?.required ?? customDef?.required ?? false,
+      protected: isProtected,
+      status: info.status,
+      source: info.source,
+      hasDbOverride: info.hasDbOverride,
+      hasEnvFallback: info.hasEnvFallback,
+      fallbackKeyUsed: info.fallbackKeyUsed,
+      maskedPreview: info.status === "configured" ? maskCredentialPreview(info.value, isSecret) : "",
+      keyFingerprint: info.keyFingerprint,
+      updatedAt: stored?.updatedAt || info.updatedAt,
+      updatedByName: stored?.updatedByName || info.updatedByName
+    };
+  });
+  return {
+    credentials,
+    summary: {
+      total: credentials.length,
+      dbOverrides: credentials.filter((c) => c.source === "database").length,
+      envFallbacks: credentials.filter((c) => c.source === "env").length,
+      missing: credentials.filter((c) => c.status !== "configured").length,
+      lastBootstrappedAt,
+      encryptionKeySource: getEncryptionKeySource()
+    },
+    protectedKeys: Array.from(PROTECTED_BOOTSTRAP_KEYS)
+  };
+}
+
+// server/supabaseClient.ts
+var DEFAULT_STORAGE_BUCKET = "department-photos";
+var DEFAULT_PHOTOS_TABLE = "department_photos";
+var cachedClient = null;
+var cachedSignature = "";
+function isValidHttpUrl(value) {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+function isPlaceholder(value) {
+  return !value || value.includes("YOUR_PROJECT_REF") || value.includes("YOUR_SUPABASE_ANON_KEY") || value.includes("REPLACE_WITH_");
+}
+function readSupabaseEnv() {
+  const urlInfo = getRuntimeEnvInfo("SUPABASE_URL", "VITE_SUPABASE_URL");
+  const keyInfo = getRuntimeEnvInfo("SUPABASE_ANON_KEY", "VITE_SUPABASE_ANON_KEY");
+  const bucketInfo = getRuntimeEnvInfo("SUPABASE_STORAGE_BUCKET", "VITE_SUPABASE_STORAGE_BUCKET");
+  const tableInfo = getRuntimeEnvInfo("SUPABASE_PHOTOS_TABLE", "VITE_SUPABASE_PHOTOS_TABLE");
+  return {
+    url: urlInfo.value.trim().replace(/\/+$/, ""),
+    anonKey: keyInfo.value.trim(),
+    bucket: bucketInfo.status !== "placeholder" && bucketInfo.value.trim() ? bucketInfo.value.trim() : DEFAULT_STORAGE_BUCKET,
+    tableName: tableInfo.status !== "placeholder" && tableInfo.value.trim() ? tableInfo.value.trim() : DEFAULT_PHOTOS_TABLE,
+    urlSource: urlInfo.source,
+    keySource: keyInfo.source
+  };
+}
+function extractProjectRefFromUrl(url) {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    const match = /^([a-z0-9]{10,32})\.supabase\.(?:co|in|net)$/i.exec(host);
+    return match ? match[1] : null;
+  } catch {
+    return null;
+  }
+}
+function getSupabaseConfig() {
+  const { url, anonKey, bucket, tableName, urlSource, keySource } = readSupabaseEnv();
+  const hasUrl = Boolean(url) && !isPlaceholder(url) && isValidHttpUrl(url);
+  const hasAnonKey = Boolean(anonKey) && !isPlaceholder(anonKey);
+  const projectRefInfo = getRuntimeEnvInfo("SUPABASE_PROJECT_REF");
+  const accessTokenInfo = getRuntimeEnvInfo("SUPABASE_ACCESS_TOKEN");
+  const databaseUrlInfo = getRuntimeEnvInfo("SUPABASE_DATABASE_URL");
+  const explicitRef = projectRefInfo.status === "configured" && /^[a-z0-9]{10,32}$/i.test(projectRefInfo.value.trim()) ? projectRefInfo.value.trim().toLowerCase() : null;
+  const projectRef = explicitRef || (hasUrl ? extractProjectRefFromUrl(url) : null);
+  return {
+    configured: hasUrl && hasAnonKey,
+    hasUrl,
+    hasAnonKey,
+    bucket,
+    tableName,
+    urlSource,
+    keySource,
+    projectRef,
+    hasAccessToken: accessTokenInfo.status === "configured",
+    accessTokenSource: accessTokenInfo.source,
+    hasDatabaseUrl: databaseUrlInfo.status === "configured",
+    databaseUrlSource: databaseUrlInfo.source
+  };
+}
+function isSupabaseConfigured() {
+  return getSupabaseConfig().configured;
+}
+function getSupabaseClient() {
+  const { url, anonKey } = readSupabaseEnv();
+  const hasValidUrl = Boolean(url) && !isPlaceholder(url) && isValidHttpUrl(url);
+  const hasValidKey = Boolean(anonKey) && !isPlaceholder(anonKey);
+  if (!hasValidUrl || !hasValidKey) {
+    return null;
+  }
+  const signature = crypto3.createHash("sha256").update(url).update("\0").update(anonKey).digest("hex");
+  if (!cachedClient || cachedSignature !== signature) {
+    cachedClient = createClient(url, anonKey, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+        detectSessionInUrl: false
+      }
+    });
+    cachedSignature = signature;
+  }
+  return cachedClient;
+}
+function requireSupabaseClient() {
+  const client = getSupabaseClient();
+  if (!client) {
+    throw new SupabaseConfigError(
+      "Supabase is not configured. Add SUPABASE_URL and SUPABASE_ANON_KEY in System Settings \u2192 API Keys & Env Vars or set them in your server environment variables."
+    );
+  }
+  return client;
+}
+var SupabaseConfigError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "SupabaseConfigError";
+  }
+};
+function resetSupabaseClientCache() {
+  cachedClient = null;
+  cachedSignature = "";
+  cachedAdminClient = null;
+  cachedAdminSignature = "";
+}
+var cachedAdminClient = null;
+var cachedAdminSignature = "";
+function hasSupabaseServiceRoleKey() {
+  const info = getRuntimeEnvInfo("SUPABASE_SERVICE_ROLE_KEY");
+  return info.status === "configured" && Boolean(info.value.trim()) && !isPlaceholder(info.value.trim());
+}
+function getSupabaseAdminClient() {
+  const { url } = readSupabaseEnv();
+  const serviceInfo = getRuntimeEnvInfo("SUPABASE_SERVICE_ROLE_KEY");
+  const serviceKey = serviceInfo.status === "configured" ? serviceInfo.value.trim() : "";
+  if (url && !isPlaceholder(url) && isValidHttpUrl(url) && serviceKey && !isPlaceholder(serviceKey)) {
+    const sig = crypto3.createHash("sha256").update(url).update("\0admin\0").update(serviceKey).digest("hex");
+    if (!cachedAdminClient || cachedAdminSignature !== sig) {
+      cachedAdminClient = createClient(url, serviceKey, {
+        auth: {
+          persistSession: false,
+          autoRefreshToken: false,
+          detectSessionInUrl: false
+        }
+      });
+      cachedAdminSignature = sig;
+    }
+    return cachedAdminClient;
+  }
+  return getSupabaseClient();
+}
+function getPublicRealtimeConfig() {
+  const { url, anonKey } = readSupabaseEnv();
+  const enabled = Boolean(url) && Boolean(anonKey) && !isPlaceholder(url) && !isPlaceholder(anonKey) && isValidHttpUrl(url);
+  if (!enabled) {
+    return { enabled: false, url: "", anonKey: "", tables: [] };
+  }
+  return {
+    enabled: true,
+    url,
+    anonKey,
+    tables: [
+      "hms_sync_records",
+      "hms_immutable_audit_log",
+      "hms_backup_manifests",
+      "hms_system_health_events"
+    ]
+  };
+}
+onRuntimeConfigReload(() => {
+  resetSupabaseClientCache();
+});
+
+// server/dataProtection.ts
+var SCHEMA_VERSION = "2027.01";
+var OFFSITE_DB_BUCKET = "hms-backups";
+var OFFSITE_ATT_BUCKET = "hms-attachment-backups";
 var DATA_DIR = process.env.GLADMANN_DATA_DIR ? path.resolve(process.env.GLADMANN_DATA_DIR) : path.resolve(process.cwd(), "data");
 var BACKUP_DIR = path.join(DATA_DIR, "backups");
-var DB_FILE = path.join(DATA_DIR, "gladmann-db.json");
+var STAGING_DIR = path.join(DATA_DIR, "staging");
+function ensureDir(dir) {
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+}
+function safeFilePath(baseDir, filename) {
+  const leaf = path.basename(String(filename || "").trim());
+  if (!leaf || leaf.includes("..") || leaf.includes("/") || leaf.includes("\\")) {
+    throw new Error("Invalid backup filename.");
+  }
+  const resolved = path.resolve(baseDir, leaf);
+  if (!resolved.startsWith(path.resolve(baseDir) + path.sep)) {
+    throw new Error("Backup path escapes vault directory.");
+  }
+  return resolved;
+}
+function defaultBackupSchedule() {
+  const envMinutes = Number(process.env.GLADMANN_BACKUP_INTERVAL_MINUTES || 360);
+  const intervalMinutes = Number.isFinite(envMinutes) && envMinutes >= 15 ? Math.min(10080, Math.floor(envMinutes)) : 360;
+  const now = Date.now();
+  return {
+    enabled: true,
+    intervalMinutes,
+    attachmentIntervalMinutes: Math.max(intervalMinutes, 1440),
+    retentionCount: 20,
+    offsiteReplicationEnabled: true,
+    lastRunAt: null,
+    lastSuccessfulBackupAt: null,
+    lastSuccessfulAttachmentBackupAt: null,
+    nextScheduledBackupAt: new Date(now + intervalMinutes * 6e4).toISOString(),
+    nextScheduledAttachmentBackupAt: new Date(now + Math.max(intervalMinutes, 1440) * 6e4).toISOString(),
+    lastError: null
+  };
+}
+function ensureDataProtectionState(db) {
+  if (!Array.isArray(db.immutableAuditLogs)) db.immutableAuditLogs = [];
+  if (!Array.isArray(db.stagingRestores)) db.stagingRestores = [];
+  if (!Array.isArray(db.healthAlerts)) db.healthAlerts = [];
+  if (!Array.isArray(db.backups)) db.backups = [];
+  if (!db.processedIdempotencyKeys || typeof db.processedIdempotencyKeys !== "object") {
+    db.processedIdempotencyKeys = {};
+  }
+  if (!Array.isArray(db.pendingSupabaseSync)) db.pendingSupabaseSync = [];
+  if (!db.backupSchedule) db.backupSchedule = defaultBackupSchedule();
+  if (!db.syncMeta) {
+    db.syncMeta = {
+      dbVersion: 1,
+      lastSyncAttemptAt: null,
+      lastSuccessfulSyncAt: null,
+      lastSyncError: null
+    };
+  }
+  if (!db.counters) db.counters = {};
+  if (typeof db.counters.immutableAudit !== "number") {
+    db.counters.immutableAudit = db.immutableAuditLogs.length + 1;
+  }
+  if (typeof db.counters.stagingRestore !== "number") {
+    db.counters.stagingRestore = db.stagingRestores.length + 1;
+  }
+  if (typeof db.counters.healthAlert !== "number") {
+    db.counters.healthAlert = db.healthAlerts.length + 1;
+  }
+}
+function computeAuditHash(payload) {
+  return crypto4.createHash("sha256").update(
+    JSON.stringify({
+      prevHash: payload.prevHash,
+      auditRef: payload.auditRef,
+      entityType: payload.entityType,
+      entityId: payload.entityId,
+      action: payload.action,
+      actorStaffId: payload.actorStaffId,
+      originalValue: payload.originalValue,
+      modifiedValue: payload.modifiedValue,
+      reason: payload.reason,
+      createdAt: payload.createdAt
+    })
+  ).digest("hex");
+}
+function recordImmutableAudit(db, params) {
+  ensureDataProtectionState(db);
+  const seq = (db.counters.immutableAudit = (db.counters.immutableAudit || 1) + 1) - 1;
+  const auditRef = `IAUD-2701-${String(seq).padStart(4, "0")}`;
+  const prevHash = db.immutableAuditLogs[0]?.entryHash || "GENESIS";
+  const createdAt = (/* @__PURE__ */ new Date()).toISOString();
+  const originalValue = params.originalValue ?? null;
+  const modifiedValue = params.modifiedValue ?? null;
+  const reason = String(params.reason || "").trim().slice(0, 400);
+  const entryHash = computeAuditHash({
+    prevHash,
+    auditRef,
+    entityType: params.entityType,
+    entityId: params.entityId,
+    action: params.action,
+    actorStaffId: params.actor.id,
+    originalValue,
+    modifiedValue,
+    reason,
+    createdAt
+  });
+  const entry = {
+    id: `iaud_${Date.now()}_${seq}`,
+    auditRef,
+    entityType: params.entityType,
+    entityId: params.entityId,
+    action: params.action,
+    actorStaffId: params.actor.id,
+    actorName: params.actor.name,
+    actorRole: params.actor.role,
+    branchId: params.actor.branchId || "br_vi",
+    originalValue,
+    modifiedValue,
+    reason,
+    prevHash,
+    entryHash,
+    ipAddress: params.ipAddress || "127.0.0.1",
+    createdAt
+  };
+  db.immutableAuditLogs.unshift(entry);
+  if (db.immutableAuditLogs.length > 2e3) {
+    try {
+      ensureDir(BACKUP_DIR);
+      const overflow = db.immutableAuditLogs.splice(2e3);
+      const archiveFile = path.join(BACKUP_DIR, "immutable-audit-archive.jsonl");
+      const line = overflow.map((e) => encryptSensitive(JSON.stringify(e))).join("\n") + "\n";
+      fs.appendFileSync(archiveFile, line, "utf8");
+    } catch {
+      db.immutableAuditLogs = db.immutableAuditLogs.slice(0, 2e3);
+    }
+  }
+  replicateAuditEntryToSupabase(entry).catch(() => void 0);
+  return entry;
+}
+function verifyImmutableAuditChain(logs) {
+  if (!Array.isArray(logs) || logs.length === 0) {
+    return { verified: true, checkedCount: 0, brokenAtRef: null };
+  }
+  const chronological = [...logs].reverse();
+  let expectedPrev = chronological[0].prevHash || "GENESIS";
+  for (let i = 0; i < chronological.length; i += 1) {
+    const item = chronological[i];
+    if (i > 0 && item.prevHash !== expectedPrev) {
+      return { verified: false, checkedCount: i + 1, brokenAtRef: item.auditRef };
+    }
+    const recomputed = computeAuditHash({
+      prevHash: item.prevHash,
+      auditRef: item.auditRef,
+      entityType: item.entityType,
+      entityId: item.entityId,
+      action: item.action,
+      actorStaffId: item.actorStaffId,
+      originalValue: item.originalValue,
+      modifiedValue: item.modifiedValue,
+      reason: item.reason,
+      createdAt: item.createdAt
+    });
+    if (recomputed !== item.entryHash) {
+      return { verified: false, checkedCount: i + 1, brokenAtRef: item.auditRef };
+    }
+    expectedPrev = item.entryHash;
+  }
+  return { verified: true, checkedCount: chronological.length, brokenAtRef: null };
+}
+function pushDataHealthAlert(db, params) {
+  ensureDataProtectionState(db);
+  const seq = (db.counters.healthAlert = (db.counters.healthAlert || 1) + 1) - 1;
+  const alert = {
+    id: `hlth_${Date.now()}_${seq}`,
+    alertRef: `ALT-2701-${String(seq).padStart(3, "0")}`,
+    severity: params.severity,
+    category: params.category,
+    title: params.title.slice(0, 140),
+    detail: params.detail.slice(0, 500),
+    branchId: params.branchId || "all",
+    acknowledged: false,
+    acknowledgedByName: null,
+    acknowledgedAt: null,
+    createdAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  db.healthAlerts.unshift(alert);
+  if (db.healthAlerts.length > 250) {
+    db.healthAlerts = db.healthAlerts.slice(0, 250);
+  }
+  if (params.notifySuperAdmin !== false) {
+    if (!Array.isArray(db.notifications)) db.notifications = [];
+    if (typeof db.counters.notification !== "number") {
+      db.counters.notification = db.notifications.length + 1;
+    }
+    const nSeq = db.counters.notification++;
+    db.notifications.unshift({
+      id: `ntf_${Date.now()}_${nSeq}`,
+      notifRef: `NTF-2611-${String(nSeq).padStart(2, "0")}`,
+      branchId: "br_vi",
+      category: "System",
+      title: `[Data Health] ${alert.title}`,
+      message: alert.detail,
+      targetRoles: ["Super Administrator"],
+      targetTab: "data_health",
+      resourceType: "DataHealthAlert",
+      resourceId: alert.alertRef,
+      readByStaffIds: [],
+      createdAt: (/* @__PURE__ */ new Date()).toISOString()
+    });
+    if (db.notifications.length > 200) {
+      db.notifications = db.notifications.slice(0, 200);
+    }
+  }
+  replicateHealthAlertToSupabase(alert).catch(() => void 0);
+  return alert;
+}
+function checkIdempotencyKey(db, key) {
+  ensureDataProtectionState(db);
+  const clean = String(key || "").trim();
+  if (!clean) return null;
+  const existing = db.processedIdempotencyKeys[clean];
+  if (!existing) return null;
+  return {
+    found: true,
+    statusCode: existing.statusCode,
+    responseSummary: existing.responseSummary
+  };
+}
+function storeIdempotencyKey(db, params) {
+  ensureDataProtectionState(db);
+  const clean = String(params.key || "").trim().slice(0, 128);
+  if (!clean) return;
+  db.processedIdempotencyKeys[clean] = {
+    endpoint: params.endpoint,
+    actorStaffId: params.actorStaffId,
+    statusCode: params.statusCode,
+    responseSummary: params.responseSummary,
+    createdAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  const keys = Object.keys(db.processedIdempotencyKeys);
+  if (keys.length > 5e3) {
+    keys.sort(
+      (a, b) => (db.processedIdempotencyKeys[a]?.createdAt || "").localeCompare(
+        db.processedIdempotencyKeys[b]?.createdAt || ""
+      )
+    ).slice(0, keys.length - 5e3).forEach((oldKey) => {
+      delete db.processedIdempotencyKeys[oldKey];
+    });
+  }
+  const client = getSupabaseAdminClient();
+  if (client) {
+    Promise.resolve(
+      client.from("hms_idempotency_keys").upsert({
+        idempotency_key: clean,
+        endpoint: params.endpoint,
+        actor_staff_id: params.actorStaffId || null,
+        status_code: params.statusCode,
+        response_summary: params.responseSummary
+      })
+    ).catch(() => void 0);
+  }
+}
+async function replicateAuditEntryToSupabase(entry) {
+  const client = getSupabaseAdminClient();
+  if (!client || !hasSupabaseServiceRoleKey()) return;
+  await client.from("hms_immutable_audit_log").insert({
+    audit_ref: entry.auditRef,
+    entity_type: entry.entityType,
+    entity_id: entry.entityId,
+    action: entry.action,
+    actor_staff_id: entry.actorStaffId,
+    actor_name: entry.actorName,
+    actor_role: entry.actorRole,
+    branch_id: entry.branchId,
+    original_value: entry.originalValue,
+    modified_value: entry.modifiedValue,
+    reason: entry.reason,
+    prev_hash: entry.prevHash,
+    entry_hash: entry.entryHash,
+    ip_address: entry.ipAddress,
+    created_at: entry.createdAt
+  });
+}
+async function replicateHealthAlertToSupabase(alert) {
+  const client = getSupabaseAdminClient();
+  if (!client || !hasSupabaseServiceRoleKey()) return;
+  await client.from("hms_system_health_events").upsert({
+    alert_ref: alert.alertRef,
+    severity: alert.severity,
+    category: alert.category,
+    title: alert.title,
+    detail: alert.detail,
+    branch_id: alert.branchId,
+    acknowledged: alert.acknowledged,
+    acknowledged_by_name: alert.acknowledgedByName,
+    acknowledged_at: alert.acknowledgedAt,
+    created_at: alert.createdAt
+  });
+}
+async function syncSnapshotBatchToSupabase(db, entities) {
+  ensureDataProtectionState(db);
+  db.syncMeta.lastSyncAttemptAt = (/* @__PURE__ */ new Date()).toISOString();
+  const client = getSupabaseAdminClient();
+  if (!client || !isSupabaseConfigured()) {
+    return { synced: 0, failed: 0, error: null };
+  }
+  if (!hasSupabaseServiceRoleKey()) {
+    db.syncMeta.lastSyncError = "Add SUPABASE_SERVICE_ROLE_KEY in System Settings for server-to-Supabase write replication.";
+    return { synced: 0, failed: 0, error: db.syncMeta.lastSyncError };
+  }
+  let synced = 0;
+  let failed = 0;
+  let lastError = null;
+  const rows = entities.slice(0, 50).map((item) => {
+    const serialized = JSON.stringify(item.payload);
+    return {
+      entity_type: item.entityType,
+      record_id: item.recordId,
+      branch_id: item.branchId || "br_vi",
+      department: item.department || null,
+      version: db.syncMeta.dbVersion,
+      checksum_sha256: crypto4.createHash("sha256").update(serialized).digest("hex"),
+      payload: item.payload,
+      is_voided: Boolean(item.isVoided),
+      updated_by_staff_id: item.updatedByStaffId || null,
+      updated_by_name: item.updatedByName || null,
+      updated_at: (/* @__PURE__ */ new Date()).toISOString()
+    };
+  });
+  if (rows.length > 0) {
+    try {
+      const { error } = await client.from("hms_sync_records").upsert(rows, { onConflict: "entity_type,record_id" });
+      if (error) {
+        failed = rows.length;
+        lastError = error.message;
+      } else {
+        synced = rows.length;
+        db.syncMeta.lastSuccessfulSyncAt = (/* @__PURE__ */ new Date()).toISOString();
+        db.syncMeta.lastSyncError = null;
+      }
+    } catch (err) {
+      failed = rows.length;
+      lastError = err instanceof Error ? err.message : "Supabase sync failed.";
+    }
+  }
+  if (lastError) {
+    db.syncMeta.lastSyncError = lastError;
+  }
+  return { synced, failed, error: lastError };
+}
+async function syncAllDepartmentsSummaryToSupabase(db, actor) {
+  ensureDataProtectionState(db);
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  const payload = [
+    {
+      entityType: "management_report",
+      recordId: "dept_summary_live",
+      department: "Executive",
+      payload: {
+        dbVersion: db.syncMeta.dbVersion,
+        reservations: db.reservations.length,
+        folios: db.folios.length,
+        ledgerTransactions: db.ledgerTransactions.length,
+        inventoryItems: db.inventoryItems.length,
+        requisitions: db.stockRequisitions.length,
+        laundryOrders: db.laundryOrders.length,
+        posOrders: db.posOrders.length,
+        restaurantSales: db.posOrders.filter((o) => o.salesPoint === "Main Restaurant").length,
+        barSales: db.posOrders.filter(
+          (o) => o.salesPoint === "Sky Lounge Bar" || o.salesPoint === "Pool Bar"
+        ).length,
+        updatedAt: now
+      },
+      updatedByStaffId: actor?.id,
+      updatedByName: actor?.name || "Sync Engine"
+    },
+    ...db.ledgerTransactions.slice(0, 15).map((tx) => ({
+      entityType: "ledger_transaction",
+      recordId: tx.id,
+      branchId: tx.branchId || "br_vi",
+      department: tx.department,
+      payload: {
+        txRef: tx.txRef,
+        txType: tx.txType,
+        amountNgn: tx.amountNgn,
+        paymentMethod: tx.paymentMethod,
+        voided: Boolean(tx.voided)
+      },
+      isVoided: Boolean(tx.voided),
+      updatedByStaffId: tx.staffId,
+      updatedByName: tx.staffName
+    })),
+    ...db.reservations.slice(0, 15).map((r) => ({
+      entityType: "reservation",
+      recordId: r.id,
+      branchId: r.branchId || "br_vi",
+      department: "Front Desk",
+      payload: {
+        bookingRef: r.bookingRef,
+        status: r.status,
+        checkInDate: r.checkInDate,
+        checkOutDate: r.checkOutDate
+      }
+    })),
+    ...db.inventoryItems.slice(0, 15).map((i) => ({
+      entityType: "inventory_item",
+      recordId: i.id,
+      branchId: i.branchId || "br_vi",
+      department: i.department,
+      payload: {
+        sku: i.sku,
+        name: i.name,
+        storeStock: i.storeStock ?? i.currentStock,
+        departmentStock: i.departmentStock ?? 0
+      },
+      isVoided: i.voidStatus === "Voided"
+    })),
+    ...db.stockRequisitions.slice(0, 10).map((sr) => ({
+      entityType: "requisition",
+      recordId: sr.id,
+      branchId: sr.branchId || "br_vi",
+      department: sr.department,
+      payload: { reqRef: sr.reqRef, status: sr.status }
+    })),
+    ...db.laundryOrders.slice(0, 10).map((lo) => ({
+      entityType: "laundry_order",
+      recordId: lo.id,
+      branchId: lo.branchId || "br_vi",
+      department: "Laundry",
+      payload: {
+        orderRef: lo.orderRef,
+        totalNgn: lo.totalNgn,
+        status: lo.status
+      },
+      isVoided: lo.voidStatus === "Voided"
+    })),
+    ...db.posOrders.slice(0, 15).map((po) => ({
+      entityType: "pos_order",
+      recordId: po.id,
+      branchId: po.branchId || "br_vi",
+      department: po.department,
+      payload: {
+        orderRef: po.orderRef,
+        salesPoint: po.salesPoint,
+        totalNgn: po.totalNgn,
+        paymentMethod: po.paymentMethod
+      },
+      isVoided: po.voidStatus === "Voided"
+    }))
+  ];
+  const result = await syncSnapshotBatchToSupabase(db, payload);
+  if (result.error) {
+    return { ok: false, syncedCount: 0, message: result.error };
+  }
+  return {
+    ok: true,
+    syncedCount: result.synced,
+    message: result.synced > 0 ? `Synchronized ${result.synced} records across all departments to Supabase.` : "Supabase not configured yet \u2014 real-time sync is running via local server SSE."
+  };
+}
+async function replicateBackupToOffsite(params) {
+  const bucket = params.record.backupType === "attachments" ? OFFSITE_ATT_BUCKET : OFFSITE_DB_BUCKET;
+  const storagePath = `${params.record.backupType || "database"}/${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)}/${params.record.filename}`;
+  const client = getSupabaseAdminClient();
+  if (!client || !isSupabaseConfigured()) {
+    return { synced: false, bucket, path: null, error: "Supabase not configured." };
+  }
+  try {
+    const buffer = Buffer.from(params.encryptedContent, "utf8");
+    const { error: uploadErr } = await client.storage.from(bucket).upload(storagePath, buffer, {
+      contentType: "application/octet-stream",
+      upsert: false
+    });
+    if (uploadErr) {
+      return { synced: false, bucket, path: null, error: uploadErr.message };
+    }
+    if (hasSupabaseServiceRoleKey()) {
+      await client.from("hms_backup_manifests").upsert(
+        {
+          backup_ref: params.record.backupRef,
+          backup_type: params.record.backupType || "database",
+          trigger_mode: params.record.triggerMode || "Manual",
+          storage_bucket: bucket,
+          storage_path: storagePath,
+          checksum_sha256: params.record.checksumSha256,
+          encrypted: params.record.encrypted,
+          size_bytes: params.record.sizeBytes,
+          schema_version: params.record.schemaVersion || SCHEMA_VERSION,
+          record_counts: params.record.recordCounts,
+          status: params.record.status || "Succeeded",
+          error_message: null,
+          created_by_staff_id: params.record.createdByStaffId,
+          created_by_name: params.record.createdByName,
+          notes: params.record.notes,
+          created_at: params.record.createdAt
+        },
+        { onConflict: "backup_ref" }
+      );
+    }
+    return { synced: true, bucket, path: storagePath, error: null };
+  } catch (err) {
+    return {
+      synced: false,
+      bucket,
+      path: null,
+      error: err instanceof Error ? err.message : "Off-site replication failed."
+    };
+  }
+}
+function buildAttachmentBackupEnvelope(db) {
+  const attachments = (db.departmentAttachments || []).map((a) => ({
+    id: a.id,
+    attachmentRef: a.attachmentRef,
+    branchId: a.branchId,
+    department: a.department,
+    sourceRef: a.sourceRef,
+    title: a.title,
+    fileName: a.fileName,
+    mimeType: a.mimeType,
+    dataUrl: a.dataUrl,
+    caption: a.caption,
+    uploadedByName: a.uploadedByName,
+    uploadedAt: a.uploadedAt
+  }));
+  const repairAttachments = (db.maintenanceRepairs || []).filter((r) => Array.isArray(r.attachments) && r.attachments.length > 0).map((r) => ({
+    repairRef: r.repairRef,
+    attachments: r.attachments
+  }));
+  const bundle = {
+    schemaVersion: SCHEMA_VERSION,
+    backupType: "attachments",
+    createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+    supabaseConfig: {
+      bucket: getSupabaseConfig().bucket,
+      tableName: getSupabaseConfig().tableName
+    },
+    departmentAttachments: attachments,
+    repairAttachments
+  };
+  const serialized = JSON.stringify(bundle);
+  const checksumSha256 = crypto4.createHash("sha256").update(serialized).digest("hex");
+  const encryptedEnvelope = encryptSensitive(serialized);
+  return {
+    serialized,
+    count: attachments.length + repairAttachments.reduce((s, r) => s + (r.attachments?.length || 0), 0),
+    checksumSha256,
+    encryptedEnvelope
+  };
+}
+function buildFullDatabaseBackupEnvelope(db) {
+  const serialized = JSON.stringify({
+    ...db,
+    __backupMeta: {
+      schemaVersion: SCHEMA_VERSION,
+      includesConfig: true,
+      configRedacted: true,
+      application: "Gladmann Hotel HMS",
+      createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+      supabaseBucket: getSupabaseConfig().bucket,
+      supabaseTable: getSupabaseConfig().tableName
+    }
+  });
+  const checksumSha256 = crypto4.createHash("sha256").update(serialized).digest("hex");
+  const encryptedEnvelope = encryptSensitive(serialized);
+  return { serialized, checksumSha256, encryptedEnvelope };
+}
+var DIFF_COLLECTIONS = [
+  { key: "reservations", label: "Room Bookings" },
+  { key: "folios", label: "Guest Folios" },
+  { key: "folioEntries", label: "Folio Payments & Charges" },
+  { key: "ledgerTransactions", label: "Ledger Transactions" },
+  { key: "posOrders", label: "Restaurant & Bar Sales" },
+  { key: "laundryOrders", label: "Laundry Records" },
+  { key: "inventoryItems", label: "Inventory SKUs" },
+  { key: "stockRequisitions", label: "Store Requisitions" },
+  { key: "expenses", label: "Expenses" },
+  { key: "corporatePayments", label: "Corporate Payments" },
+  { key: "eventBookings", label: "Event Bookings" }
+];
+function computeCollectionDiffs(liveDb, stagingDb) {
+  return DIFF_COLLECTIONS.map(({ key, label }) => {
+    const liveArr = Array.isArray(liveDb[key]) ? liveDb[key] : [];
+    const stagArr = Array.isArray(stagingDb[key]) ? stagingDb[key] : [];
+    const liveMap = new Map(liveArr.filter((i) => i?.id).map((i) => [String(i.id), JSON.stringify(i)]));
+    const stagMap = new Map(stagArr.filter((i) => i?.id).map((i) => [String(i.id), JSON.stringify(i)]));
+    let addedInStaging = 0;
+    let missingInStaging = 0;
+    let modifiedCount = 0;
+    for (const [id, stagJson] of stagMap.entries()) {
+      const liveJson = liveMap.get(id);
+      if (!liveJson) addedInStaging += 1;
+      else if (liveJson !== stagJson) modifiedCount += 1;
+    }
+    for (const id of liveMap.keys()) {
+      if (!stagMap.has(id)) missingInStaging += 1;
+    }
+    return {
+      collection: String(key),
+      label,
+      liveCount: liveArr.length,
+      stagingCount: stagArr.length,
+      addedInStaging,
+      missingInStaging,
+      modifiedCount
+    };
+  });
+}
+function stageBackupForReview(liveDb, params) {
+  ensureDataProtectionState(liveDb);
+  const targetMeta = liveDb.backups.find((b) => b.id === params.backupId);
+  if (!targetMeta) {
+    throw new Error("Selected backup snapshot was not found.");
+  }
+  if (targetMeta.backupType === "attachments") {
+    throw new Error("Attachment backups are verified separately and cannot be staged as database restores.");
+  }
+  const fullPath = safeFilePath(BACKUP_DIR, targetMeta.filename);
+  if (!fs.existsSync(fullPath)) {
+    throw new Error("Encrypted backup file is missing from vault storage.");
+  }
+  const encrypted = fs.readFileSync(fullPath, "utf8");
+  const decrypted = decryptSensitive(encrypted);
+  if (!decrypted) {
+    throw new Error("Failed to decrypt backup snapshot (key or integrity mismatch).");
+  }
+  const checksum = crypto4.createHash("sha256").update(decrypted).digest("hex");
+  if (checksum !== targetMeta.checksumSha256) {
+    throw new Error("Backup integrity check failed (SHA-256 checksum mismatch).");
+  }
+  const parsed = JSON.parse(decrypted);
+  const diffs = computeCollectionDiffs(liveDb, parsed);
+  ensureDir(STAGING_DIR);
+  const seq = (liveDb.counters.stagingRestore = (liveDb.counters.stagingRestore || 1) + 1) - 1;
+  const stagingRef = `STG-2701-${String(seq).padStart(3, "0")}`;
+  const stagingFilename = `${stagingRef.toLowerCase()}_${Date.now()}.staging.enc`;
+  const stagingPath = safeFilePath(STAGING_DIR, stagingFilename);
+  fs.writeFileSync(stagingPath, encrypted, "utf8");
+  const session = {
+    id: `stg_${Date.now()}_${seq}`,
+    stagingRef,
+    sourceBackupId: targetMeta.id,
+    sourceBackupRef: targetMeta.backupRef,
+    pitrTargetTimestamp: params.pitrTargetTimestamp || null,
+    filename: stagingFilename,
+    checksumSha256: checksum,
+    status: "Ready for Review",
+    diffs,
+    createdByStaffId: params.actor.id,
+    createdByName: params.actor.name,
+    appliedByName: null,
+    appliedAt: null,
+    notes: String(params.notes || `Staged from ${targetMeta.backupRef} for isolated verification`).slice(0, 300),
+    createdAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  liveDb.stagingRestores.unshift(session);
+  recordImmutableAudit(liveDb, {
+    entityType: "StagingRestore",
+    entityId: stagingRef,
+    action: "Staged Backup into Isolated Environment",
+    actor: params.actor,
+    originalValue: { liveDbVersion: liveDb.syncMeta?.dbVersion || 1 },
+    modifiedValue: {
+      sourceBackupRef: targetMeta.backupRef,
+      pitrTargetTimestamp: session.pitrTargetTimestamp,
+      diffsCount: diffs.filter((d) => d.addedInStaging || d.missingInStaging || d.modifiedCount).length
+    },
+    reason: session.notes
+  });
+  const client = getSupabaseAdminClient();
+  if (client && hasSupabaseServiceRoleKey()) {
+    Promise.resolve(
+      client.from("hms_staging_restores").upsert({
+        staging_ref: session.stagingRef,
+        source_backup_ref: session.sourceBackupRef,
+        pitr_target_timestamp: session.pitrTargetTimestamp,
+        diff_summary: session.diffs,
+        status: session.status,
+        created_by_staff_id: session.createdByStaffId,
+        created_by_name: session.createdByName,
+        notes: session.notes
+      })
+    ).catch(() => void 0);
+  }
+  return session;
+}
+function loadStagedDatabase(session) {
+  const stagingPath = safeFilePath(STAGING_DIR, session.filename);
+  if (!fs.existsSync(stagingPath)) {
+    throw new Error("Staged recovery file is missing.");
+  }
+  const encrypted = fs.readFileSync(stagingPath, "utf8");
+  const decrypted = decryptSensitive(encrypted);
+  if (!decrypted) {
+    throw new Error("Failed to decrypt staged recovery snapshot.");
+  }
+  const checksum = crypto4.createHash("sha256").update(decrypted).digest("hex");
+  if (checksum !== session.checksumSha256) {
+    throw new Error("Staged recovery checksum mismatch.");
+  }
+  const parsed = JSON.parse(decrypted);
+  delete parsed.__backupMeta;
+  return parsed;
+}
+function deleteStagingSnapshotFile(filename) {
+  try {
+    const target = safeFilePath(STAGING_DIR, filename);
+    if (fs.existsSync(target)) {
+      fs.unlinkSync(target);
+    }
+  } catch {
+  }
+}
+var ALLOWED_MERGE_COLLECTIONS = new Set(
+  DIFF_COLLECTIONS.map((c) => String(c.key))
+);
+function buildDataHealthOverview(db) {
+  ensureDataProtectionState(db);
+  const supaCfg = getSupabaseConfig();
+  const auditChain = verifyImmutableAuditChain(db.immutableAuditLogs || []);
+  return {
+    schedule: db.backupSchedule,
+    sync: {
+      supabaseConfigured: supaCfg.configured,
+      hasServiceRoleKey: hasSupabaseServiceRoleKey(),
+      realtimeEnabled: supaCfg.configured,
+      lastSyncAttemptAt: db.syncMeta.lastSyncAttemptAt,
+      lastSuccessfulSyncAt: db.syncMeta.lastSuccessfulSyncAt,
+      pendingReplicationCount: (db.pendingSupabaseSync || []).length,
+      failedReplicationCount: (db.pendingSupabaseSync || []).filter((q) => q.attempts > 0).length,
+      lastSyncError: db.syncMeta.lastSyncError,
+      totalIdempotencyKeys: Object.keys(db.processedIdempotencyKeys || {}).length,
+      dbVersion: db.syncMeta.dbVersion || 1
+    },
+    backups: db.backups || [],
+    stagingRestores: db.stagingRestores || [],
+    alerts: db.healthAlerts || [],
+    immutableAuditLogs: (db.immutableAuditLogs || []).slice(0, 200),
+    auditChain,
+    pitrGuidance: {
+      supported: Boolean(supaCfg.projectRef),
+      projectRef: supaCfg.projectRef,
+      note: supaCfg.projectRef ? `Supabase project "${supaCfg.projectRef}" supports Point-in-Time Recovery (PITR) on Pro/Enterprise plans with the PITR add-on enabled.` : "Configure SUPABASE_URL to enable Supabase Point-in-Time Recovery guidance and off-site replication."
+    },
+    provisionSqlAvailable: true
+  };
+}
+
+// server/db.ts
+var DATA_DIR2 = process.env.GLADMANN_DATA_DIR ? path2.resolve(process.env.GLADMANN_DATA_DIR) : path2.resolve(process.cwd(), "data");
+var BACKUP_DIR2 = path2.join(DATA_DIR2, "backups");
+var DB_FILE = path2.join(DATA_DIR2, "gladmann-db.json");
 var memoryDb = null;
 var writeQueue = Promise.resolve();
 function generateNextGrnNumber(db) {
@@ -6239,12 +8035,12 @@ function ensureStaffUsernames(staff) {
 }
 function loadDb() {
   if (memoryDb) return memoryDb;
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+  if (!fs2.existsSync(DATA_DIR2)) {
+    fs2.mkdirSync(DATA_DIR2, { recursive: true });
   }
-  if (fs.existsSync(DB_FILE)) {
+  if (fs2.existsSync(DB_FILE)) {
     try {
-      const raw = fs.readFileSync(DB_FILE, "utf8");
+      const raw = fs2.readFileSync(DB_FILE, "utf8");
       const parsed = JSON.parse(raw);
       if (parsed && Array.isArray(parsed.rooms) && Array.isArray(parsed.staff)) {
         let mutated = false;
@@ -6771,6 +8567,9 @@ function loadDb() {
             mutated = true;
           }
         }
+        const prevAuditLen = Array.isArray(parsed.immutableAuditLogs) ? parsed.immutableAuditLogs.length : -1;
+        ensureDataProtectionState(parsed);
+        if (prevAuditLen === -1) mutated = true;
         if (mutated) {
           persistSync(parsed);
         }
@@ -6782,26 +8581,31 @@ function loadDb() {
   }
   memoryDb = createSeedDatabase();
   ensureStaffUsernames(memoryDb.staff);
+  ensureDataProtectionState(memoryDb);
   persistSync(memoryDb);
   return memoryDb;
 }
 function persistSync(db) {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+  if (!fs2.existsSync(DATA_DIR2)) {
+    fs2.mkdirSync(DATA_DIR2, { recursive: true });
   }
   const tmpFile = `${DB_FILE}.tmp`;
-  fs.writeFileSync(tmpFile, JSON.stringify(db, null, 2), "utf8");
-  fs.renameSync(tmpFile, DB_FILE);
+  fs2.writeFileSync(tmpFile, JSON.stringify(db, null, 2), "utf8");
+  fs2.renameSync(tmpFile, DB_FILE);
 }
 function getDbSnapshot() {
   return loadDb();
 }
 async function withTransaction(fn) {
   let result;
+  let dbVersion = 1;
   const task = writeQueue.then(async () => {
     const db = loadDb();
     const clone = structuredClone(db);
+    ensureDataProtectionState(clone);
     result = await fn(clone);
+    clone.syncMeta.dbVersion = (clone.syncMeta.dbVersion || 1) + 1;
+    dbVersion = clone.syncMeta.dbVersion;
     memoryDb = clone;
     persistSync(clone);
   });
@@ -6810,7 +8614,7 @@ async function withTransaction(fn) {
     () => void 0
   );
   await task;
-  broadcastStateUpdate();
+  broadcastStateUpdate(dbVersion);
   return result;
 }
 function applyAutomatedCheckoutSweepOnDb(db, now = /* @__PURE__ */ new Date()) {
@@ -6900,94 +8704,343 @@ async function runAutomatedCheckoutSweep() {
   if (!hasDue) return 0;
   return withTransaction((draft) => applyAutomatedCheckoutSweepOnDb(draft));
 }
-async function createEncryptedBackup(actor, notes) {
-  return withTransaction((db) => {
-    if (!fs.existsSync(BACKUP_DIR)) {
-      fs.mkdirSync(BACKUP_DIR, { recursive: true });
-    }
-    if (!Array.isArray(db.backups)) db.backups = [];
-    if (typeof db.counters.backup !== "number") db.counters.backup = db.backups.length + 1;
-    const seq = db.counters.backup++;
-    const backupRef = `BKP-2611-${String(seq).padStart(3, "0")}`;
-    const filename = `${backupRef.toLowerCase()}_${Date.now()}.gladmann.enc`;
-    const fullPath = path.join(BACKUP_DIR, filename);
-    const serialized = JSON.stringify(db);
-    const checksumSha256 = crypto2.createHash("sha256").update(serialized).digest("hex");
-    const encryptedEnvelope = encryptSensitive(serialized);
-    fs.writeFileSync(fullPath, encryptedEnvelope, "utf8");
-    const record = {
-      id: `bkp_${Date.now()}_${seq}`,
-      backupRef,
-      filename,
-      createdByStaffId: actor.id,
-      createdByName: actor.name,
-      checksumSha256,
-      encrypted: true,
-      sizeBytes: Buffer.byteLength(encryptedEnvelope, "utf8"),
-      recordCounts: {
-        branches: db.branches.length,
-        reservations: db.reservations.length,
-        folios: db.folios.length,
-        ledgerTransactions: db.ledgerTransactions.length,
-        inventoryItems: db.inventoryItems.length,
-        auditEntries: db.securityAuditTrails.length
-      },
-      notes: notes || "Encrypted operational & ledger snapshot",
-      createdAt: (/* @__PURE__ */ new Date()).toISOString()
-    };
-    db.backups.unshift(record);
-    recordSecurityAudit(db, {
-      actorStaffId: actor.id,
-      actorName: actor.name,
-      actorRole: actor.role,
-      branchId: actor.branchId,
-      action: "Encrypted Database Backup Created",
-      resourceType: "BackupSnapshot",
-      resourceId: backupRef,
-      summary: `Created encrypted backup ${filename} (SHA-256: ${checksumSha256.slice(0, 16)}...)`
+async function createEncryptedBackup(actor, notes, options) {
+  const backupType = options?.backupType || "database";
+  const triggerMode = options?.triggerMode || "Manual";
+  let encryptedContent = "";
+  let record;
+  try {
+    record = await withTransaction((db) => {
+      ensureDataProtectionState(db);
+      if (!fs2.existsSync(BACKUP_DIR2)) {
+        fs2.mkdirSync(BACKUP_DIR2, { recursive: true });
+      }
+      if (typeof db.counters.backup !== "number") db.counters.backup = db.backups.length + 1;
+      const seq = db.counters.backup++;
+      const prefix = backupType === "attachments" ? "ATT-2701" : "BKP-2701";
+      const backupRef = `${prefix}-${String(seq).padStart(3, "0")}`;
+      const filename = `${backupRef.toLowerCase()}_${Date.now()}.gladmann.enc`;
+      const fullPath = path2.join(BACKUP_DIR2, filename);
+      let checksumSha256 = "";
+      let attachmentCount = 0;
+      if (backupType === "attachments") {
+        const env = buildAttachmentBackupEnvelope(db);
+        checksumSha256 = env.checksumSha256;
+        encryptedContent = env.encryptedEnvelope;
+        attachmentCount = env.count;
+      } else {
+        const env = buildFullDatabaseBackupEnvelope(db);
+        checksumSha256 = env.checksumSha256;
+        encryptedContent = env.encryptedEnvelope;
+        attachmentCount = (db.departmentAttachments || []).length;
+      }
+      fs2.writeFileSync(fullPath, encryptedContent, "utf8");
+      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      const snap = {
+        id: `bkp_${Date.now()}_${seq}`,
+        backupRef,
+        filename,
+        backupType,
+        triggerMode,
+        schemaVersion: "2027.01",
+        includesConfig: true,
+        offsiteSynced: false,
+        offsiteBucket: backupType === "attachments" ? "hms-attachment-backups" : "hms-backups",
+        offsitePath: null,
+        offsiteError: null,
+        status: "Succeeded",
+        errorMessage: null,
+        createdByStaffId: actor.id,
+        createdByName: actor.name,
+        checksumSha256,
+        encrypted: true,
+        sizeBytes: Buffer.byteLength(encryptedContent, "utf8"),
+        recordCounts: {
+          branches: db.branches.length,
+          reservations: db.reservations.length,
+          folios: db.folios.length,
+          ledgerTransactions: db.ledgerTransactions.length,
+          inventoryItems: db.inventoryItems.length,
+          auditEntries: db.securityAuditTrails.length,
+          attachments: attachmentCount
+        },
+        notes: notes || (backupType === "attachments" ? "Encrypted file & document backup bundle" : "Encrypted database, schema & redacted configuration snapshot"),
+        createdAt: nowIso
+      };
+      db.backups.unshift(snap);
+      const sched = db.backupSchedule;
+      sched.lastRunAt = nowIso;
+      sched.lastError = null;
+      if (backupType === "attachments") {
+        sched.lastSuccessfulAttachmentBackupAt = nowIso;
+        sched.nextScheduledAttachmentBackupAt = new Date(
+          Date.now() + sched.attachmentIntervalMinutes * 6e4
+        ).toISOString();
+      } else {
+        sched.lastSuccessfulBackupAt = nowIso;
+        sched.nextScheduledBackupAt = new Date(
+          Date.now() + sched.intervalMinutes * 6e4
+        ).toISOString();
+      }
+      const maxKeep = Math.max(5, Math.min(200, sched.retentionCount || 20));
+      const sameType = db.backups.filter((b) => (b.backupType || "database") === backupType);
+      if (sameType.length > maxKeep) {
+        const toDrop = new Set(sameType.slice(maxKeep).map((b) => b.id));
+        for (const old of sameType.slice(maxKeep)) {
+          try {
+            const p = path2.join(BACKUP_DIR2, path2.basename(old.filename));
+            if (fs2.existsSync(p)) fs2.unlinkSync(p);
+          } catch {
+          }
+        }
+        db.backups = db.backups.filter((b) => !toDrop.has(b.id));
+      }
+      recordSecurityAudit(db, {
+        actorStaffId: actor.id,
+        actorName: actor.name,
+        actorRole: actor.role,
+        branchId: actor.branchId || "br_vi",
+        action: backupType === "attachments" ? "Encrypted Attachment Backup Created" : "Encrypted Database Backup Created",
+        resourceType: "BackupSnapshot",
+        resourceId: backupRef,
+        summary: `Created ${triggerMode.toLowerCase()} ${backupType} backup ${filename} (SHA-256: ${checksumSha256.slice(0, 16)}...)`
+      });
+      recordImmutableAudit(db, {
+        entityType: "BackupSnapshot",
+        entityId: backupRef,
+        action: `${triggerMode} ${backupType === "attachments" ? "Attachment" : "Database"} Backup`,
+        actor,
+        originalValue: null,
+        modifiedValue: {
+          backupRef,
+          backupType,
+          triggerMode,
+          sizeBytes: snap.sizeBytes,
+          checksumPrefix: checksumSha256.slice(0, 16),
+          recordCounts: snap.recordCounts
+        },
+        reason: snap.notes
+      });
+      return snap;
     });
-    return record;
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : "Unexpected backup creation failure.";
+    await withTransaction((db) => {
+      ensureDataProtectionState(db);
+      db.backupSchedule.lastRunAt = (/* @__PURE__ */ new Date()).toISOString();
+      db.backupSchedule.lastError = errMsg;
+      pushDataHealthAlert(db, {
+        severity: "critical",
+        category: "backup",
+        title: `${backupType === "attachments" ? "Attachment" : "Database"} Backup Failed`,
+        detail: `${triggerMode} backup failed: ${errMsg}`,
+        notifySuperAdmin: true
+      });
+    }).catch(() => void 0);
+    throw err;
+  }
+  const scheduleCfg = loadDb().backupSchedule;
+  if (scheduleCfg?.offsiteReplicationEnabled !== false) {
+    const offsite = await replicateBackupToOffsite({ record, encryptedContent });
+    await withTransaction((db) => {
+      const target = db.backups.find((b) => b.id === record.id);
+      if (target) {
+        target.offsiteSynced = offsite.synced;
+        target.offsiteBucket = offsite.bucket;
+        target.offsitePath = offsite.path;
+        target.offsiteError = offsite.error;
+        record = { ...target };
+      }
+      if (!offsite.synced && offsite.error && offsite.error !== "Supabase not configured.") {
+        pushDataHealthAlert(db, {
+          severity: "warning",
+          category: "backup",
+          title: "Off-Site Backup Replication Failed",
+          detail: `Local backup ${record.backupRef} succeeded, but off-site upload to "${offsite.bucket}" failed: ${offsite.error}`,
+          notifySuperAdmin: true
+        });
+      }
+    }).catch(() => void 0);
+  }
+  return record;
+}
+async function stageBackupRestore(params) {
+  return withTransaction((db) => stageBackupForReview(db, params));
+}
+async function discardStagingRestore(stagingId, actor) {
+  return withTransaction((db) => {
+    ensureDataProtectionState(db);
+    const session = db.stagingRestores.find((s) => s.id === stagingId);
+    if (!session) throw new Error("Staging restore session was not found.");
+    if (session.status === "Applied") {
+      throw new Error("Cannot discard a session that has already been applied.");
+    }
+    session.status = "Discarded";
+    deleteStagingSnapshotFile(session.filename);
+    recordImmutableAudit(db, {
+      entityType: "StagingRestore",
+      entityId: session.stagingRef,
+      action: "Discarded Staging Restore Session",
+      actor,
+      originalValue: { status: "Ready for Review", sourceBackupRef: session.sourceBackupRef },
+      modifiedValue: { status: "Discarded" },
+      reason: "Administrator discarded isolated staging session; live production untouched."
+    });
+    return session;
   });
 }
-async function restoreEncryptedBackup(backupId, actor) {
-  const safety = await createEncryptedBackup(actor, `Pre-restore safety snapshot before restoring ${backupId}`);
+async function applyStagingRestore(params) {
+  if (String(params.confirmation || "").trim().toUpperCase() !== "RESTORE-GLADMANN") {
+    throw new Error("Confirmation code must be exactly RESTORE-GLADMANN to apply a staged restore.");
+  }
+  const cleanReason = String(params.reason || "").trim();
+  if (cleanReason.length < 10) {
+    throw new Error("Provide a clear recovery justification (at least 10 characters).");
+  }
+  const safety = await createEncryptedBackup(
+    params.actor,
+    `Pre-restore safety snapshot before applying staging session ${params.stagingId}`,
+    { backupType: "database", triggerMode: "Pre-Restore Safety" }
+  );
   let restoredRef = "";
+  let mergedCollections = [];
   await withTransaction((currentDb) => {
-    const targetMeta = currentDb.backups.find((b) => b.id === backupId);
-    if (!targetMeta) throw new Error("Selected backup snapshot was not found.");
-    const fullPath = path.join(BACKUP_DIR, targetMeta.filename);
-    if (!fs.existsSync(fullPath)) {
-      throw new Error("Encrypted backup file is missing from vault storage.");
+    ensureDataProtectionState(currentDb);
+    const session = currentDb.stagingRestores.find((s) => s.id === params.stagingId);
+    if (!session) throw new Error("Staging restore session was not found.");
+    if (session.status !== "Ready for Review") {
+      throw new Error(`Staging session is "${session.status}" and cannot be applied.`);
     }
-    const encrypted = fs.readFileSync(fullPath, "utf8");
-    const decrypted = decryptSensitive(encrypted);
-    if (!decrypted) {
-      throw new Error("Failed to decrypt backup snapshot (key or integrity mismatch).");
+    const stagedDb = loadStagedDatabase(session);
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    if (params.mode === "selective") {
+      const requested = Array.isArray(params.collections) ? params.collections : [];
+      const validCols = requested.filter((c) => ALLOWED_MERGE_COLLECTIONS.has(c));
+      if (validCols.length === 0) {
+        throw new Error("Select at least one collection to merge from staging.");
+      }
+      for (const col of validCols) {
+        const key = col;
+        const liveArr = Array.isArray(currentDb[key]) ? currentDb[key] : [];
+        const stagArr = Array.isArray(stagedDb[key]) ? stagedDb[key] : [];
+        const existingIds = new Set(liveArr.filter((i) => i?.id).map((i) => String(i.id)));
+        const restoredMissing = stagArr.filter((i) => i?.id && !existingIds.has(String(i.id)));
+        currentDb[key] = [...restoredMissing, ...liveArr];
+      }
+      mergedCollections = validCols;
+    } else {
+      const preservedBackups = currentDb.backups;
+      const preservedSessions = currentDb.sessions;
+      const preservedImmutable = currentDb.immutableAuditLogs;
+      const preservedStaging = currentDb.stagingRestores;
+      const preservedAlerts = currentDb.healthAlerts;
+      const preservedIdempotency = currentDb.processedIdempotencyKeys;
+      const preservedSchedule = currentDb.backupSchedule;
+      const preservedVersion = currentDb.syncMeta?.dbVersion || 1;
+      for (const k of Object.keys(currentDb)) {
+        delete currentDb[k];
+      }
+      Object.assign(currentDb, stagedDb);
+      currentDb.backups = preservedBackups;
+      currentDb.sessions = preservedSessions;
+      currentDb.immutableAuditLogs = preservedImmutable;
+      currentDb.stagingRestores = preservedStaging;
+      currentDb.healthAlerts = preservedAlerts;
+      currentDb.processedIdempotencyKeys = preservedIdempotency;
+      currentDb.backupSchedule = preservedSchedule;
+      ensureDataProtectionState(currentDb);
+      currentDb.syncMeta.dbVersion = preservedVersion + 1;
+      mergedCollections = ["ALL"];
     }
-    const checksum = crypto2.createHash("sha256").update(decrypted).digest("hex");
-    if (checksum !== targetMeta.checksumSha256) {
-      throw new Error("Backup integrity check failed (SHA-256 checksum mismatch).");
+    const updatedSession = currentDb.stagingRestores.find((s) => s.id === params.stagingId);
+    if (updatedSession) {
+      updatedSession.status = "Applied";
+      updatedSession.appliedByName = params.actor.name;
+      updatedSession.appliedAt = nowIso;
     }
-    const restoredDb = JSON.parse(decrypted);
-    restoredDb.backups = currentDb.backups;
-    restoredDb.sessions = currentDb.sessions;
-    recordSecurityAudit(restoredDb, {
-      actorStaffId: actor.id,
-      actorName: actor.name,
-      actorRole: actor.role,
-      branchId: actor.branchId,
-      action: "Database Restored from Encrypted Backup",
-      resourceType: "BackupSnapshot",
-      resourceId: targetMeta.backupRef,
-      summary: `Restored HMS database from ${targetMeta.backupRef} (Safety backup: ${safety.backupRef}).`
+    deleteStagingSnapshotFile(session.filename);
+    restoredRef = session.stagingRef;
+    recordSecurityAudit(currentDb, {
+      actorStaffId: params.actor.id,
+      actorName: params.actor.name,
+      actorRole: params.actor.role,
+      branchId: params.actor.branchId || "br_vi",
+      action: `Staged Recovery Applied (${params.mode === "selective" ? "Selective Merge" : "Controlled Full Restore"})`,
+      resourceType: "StagingRestore",
+      resourceId: session.stagingRef,
+      summary: `Applied ${session.stagingRef} from ${session.sourceBackupRef} (Safety: ${safety.backupRef}). Collections: ${mergedCollections.join(", ")}.`
     });
-    restoredRef = targetMeta.backupRef;
-    for (const k of Object.keys(currentDb)) {
-      delete currentDb[k];
-    }
-    Object.assign(currentDb, restoredDb);
+    recordImmutableAudit(currentDb, {
+      entityType: "StagingRestore",
+      entityId: session.stagingRef,
+      action: params.mode === "selective" ? "Selective Merge from Staging" : "Controlled Full Restore from Staging",
+      actor: params.actor,
+      originalValue: { safetyBackupRef: safety.backupRef },
+      modifiedValue: {
+        sourceBackupRef: session.sourceBackupRef,
+        mode: params.mode,
+        mergedCollections
+      },
+      reason: cleanReason
+    });
   });
-  return { restoredRef, safetyBackupRef: safety.backupRef };
+  return { restoredRef, safetyBackupRef: safety.backupRef, mode: params.mode, mergedCollections };
+}
+async function restoreEncryptedBackup(backupId, actor) {
+  const staged = await stageBackupRestore({
+    backupId,
+    actor,
+    notes: "Staged via administrator recovery workflow"
+  });
+  const applied = await applyStagingRestore({
+    stagingId: staged.id,
+    actor,
+    mode: "full",
+    reason: `Administrator-controlled restore of ${staged.sourceBackupRef} via staging ${staged.stagingRef}`,
+    confirmation: "RESTORE-GLADMANN"
+  });
+  return { restoredRef: applied.restoredRef, safetyBackupRef: applied.safetyBackupRef };
+}
+var backupSchedulerTimer = null;
+var SCHEDULER_ACTOR = {
+  id: "system_backup_scheduler",
+  name: "Automated Backup Scheduler",
+  role: "System",
+  branchId: "br_vi"
+};
+function startBackupScheduler() {
+  if (backupSchedulerTimer) return;
+  const tick = async () => {
+    try {
+      const db = loadDb();
+      ensureDataProtectionState(db);
+      const sched = db.backupSchedule;
+      if (!sched.enabled) return;
+      const nowMs = Date.now();
+      const dbDue = !sched.nextScheduledBackupAt || new Date(sched.nextScheduledBackupAt).getTime() <= nowMs;
+      if (dbDue) {
+        await createEncryptedBackup(
+          SCHEDULER_ACTOR,
+          "Scheduled automated database, schema & redacted configuration backup",
+          { backupType: "database", triggerMode: "Scheduled" }
+        );
+      }
+      const attDue = !sched.nextScheduledAttachmentBackupAt || new Date(sched.nextScheduledAttachmentBackupAt).getTime() <= nowMs;
+      if (attDue) {
+        await createEncryptedBackup(
+          SCHEDULER_ACTOR,
+          "Scheduled automated file & attachment backup bundle",
+          { backupType: "attachments", triggerMode: "Scheduled" }
+        );
+      }
+    } catch (err) {
+      console.error("Automated backup scheduler error:", err);
+    }
+  };
+  backupSchedulerTimer = setInterval(() => {
+    void tick();
+  }, 5 * 6e4);
+  backupSchedulerTimer.unref?.();
 }
 function touchActiveSession(sessionId, idleMinutes = 30) {
   const db = loadDb();
@@ -7363,8 +9416,8 @@ function subscribeSse(listener) {
     sseListeners.delete(listener);
   };
 }
-function broadcastStateUpdate() {
-  const payload = { updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
+function broadcastStateUpdate(dbVersion) {
+  const payload = { updatedAt: (/* @__PURE__ */ new Date()).toISOString(), dbVersion: dbVersion ?? loadDb().syncMeta?.dbVersion ?? 1 };
   for (const listener of sseListeners) {
     try {
       listener("hotel_sync", payload);
@@ -7380,993 +9433,6 @@ function broadcastRfidEvent(log) {
     }
   }
 }
-
-// server/supabaseClient.ts
-import crypto4 from "node:crypto";
-import { createClient } from "@supabase/supabase-js";
-
-// server/runtimeConfig.ts
-import crypto3 from "node:crypto";
-
-// server/systemSettings.ts
-import dns from "node:dns/promises";
-import net2 from "node:net";
-var ALLOWED_EXTERNAL_SITE_CATEGORIES = [
-  "OTA / Booking Channel",
-  "Corporate Portal",
-  "Webhook Endpoint",
-  "CRM & Analytics",
-  "Custom Integration"
-];
-var DEFAULT_WEBHOOK_EVENTS = [
-  "reservation.created",
-  "guest.checked_in",
-  "guest.checked_out",
-  "payment.received",
-  "void.approved"
-];
-var ALLOWED_STORAGE_MIMES = [
-  "image/jpeg",
-  "image/png",
-  "image/webp",
-  "text/plain",
-  "text/csv",
-  "text/markdown",
-  "application/json"
-];
-var ALLOWED_CUSTOM_SECTIONS = [
-  "general",
-  "external",
-  "storage",
-  "email",
-  "payments",
-  "security",
-  "custom"
-];
-var ALLOWED_CUSTOM_VALUE_TYPES = [
-  "text",
-  "number",
-  "boolean",
-  "url",
-  "json"
-];
-var ALLOWED_ENV_CATEGORIES = [
-  "Supabase Storage",
-  "Email & Notifications",
-  "AI Services",
-  "Payments",
-  "Core & Security",
-  "Custom Integration"
-];
-function normalizeWebhookEventName(raw) {
-  const cleaned = String(raw || "").trim().toLowerCase().replace(/[^a-z0-9_.-]/g, "").slice(0, 48);
-  if (cleaned.length < 2) return null;
-  return cleaned;
-}
-function validateEnvVarName(raw) {
-  const cleaned = String(raw || "").trim().toUpperCase();
-  if (!/^[A-Z][A-Z0-9_]{1,63}$/.test(cleaned)) {
-    throw new Error(
-      "Environment variable name must start with a letter and use only uppercase letters, digits, and underscores (e.g. STRIPE_SECRET_KEY)."
-    );
-  }
-  return cleaned;
-}
-function validateCustomSettingKey(raw) {
-  const cleaned = String(raw || "").trim();
-  if (!/^[a-zA-Z][a-zA-Z0-9_.-]{1,63}$/.test(cleaned)) {
-    throw new Error(
-      "Setting key must start with a letter and use only letters, digits, dots, underscores, or hyphens."
-    );
-  }
-  return cleaned;
-}
-function coerceCustomSettingValue(valueType, raw) {
-  if (valueType === "boolean") {
-    if (typeof raw === "boolean") return raw;
-    const str = String(raw ?? "").trim().toLowerCase();
-    return str === "true" || str === "1" || str === "yes";
-  }
-  if (valueType === "number") {
-    const n = Number(raw);
-    if (!Number.isFinite(n)) {
-      throw new Error("Provide a valid numeric value.");
-    }
-    return n;
-  }
-  if (valueType === "url") {
-    const str = String(raw ?? "").trim();
-    if (!str) return "";
-    return validateSafeExternalUrl(str, false);
-  }
-  if (valueType === "json") {
-    const str = typeof raw === "string" ? raw.trim() : JSON.stringify(raw ?? {});
-    if (!str) return "{}";
-    try {
-      const parsed = JSON.parse(str);
-      return JSON.stringify(parsed);
-    } catch {
-      throw new Error("Value must be valid JSON.");
-    }
-  }
-  return String(raw ?? "").trim().slice(0, 1e3);
-}
-function createDefaultPaymentGateways() {
-  return [
-    {
-      id: "pg_paystack",
-      provider: "Paystack",
-      enabled: true,
-      mode: "Test",
-      settlementCurrency: "NGN",
-      envSecretName: "PAYSTACK_SECRET_KEY",
-      notes: "Primary online card & transfer gateway."
-    },
-    {
-      id: "pg_flutterwave",
-      provider: "Flutterwave",
-      enabled: false,
-      mode: "Test",
-      settlementCurrency: "NGN",
-      envSecretName: "FLUTTERWAVE_SECRET_KEY",
-      notes: "Secondary online checkout provider."
-    },
-    {
-      id: "pg_moniepoint",
-      provider: "Moniepoint POS",
-      enabled: true,
-      mode: "Live",
-      settlementCurrency: "NGN"
-    },
-    {
-      id: "pg_opay",
-      provider: "Opay Business",
-      enabled: true,
-      mode: "Live",
-      settlementCurrency: "NGN"
-    },
-    {
-      id: "pg_zenith",
-      provider: "Zenith NIBSS",
-      enabled: true,
-      mode: "Live",
-      settlementCurrency: "NGN"
-    },
-    {
-      id: "pg_gtb",
-      provider: "GTBank Terminal",
-      enabled: true,
-      mode: "Live",
-      settlementCurrency: "NGN"
-    }
-  ];
-}
-function createDefaultSystemSettings() {
-  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  return {
-    general: {
-      appName: "Gladmann Hotel Management System",
-      primaryDomain: process.env.APP_URL && process.env.APP_URL !== "MY_APP_URL" ? process.env.APP_URL.trim() : "https://gladmannhotel.ng",
-      supportEmail: "it-support@gladmannhotel.ng",
-      supportPhone: "+234 800 GLADMANN",
-      timezone: "Africa/Lagos",
-      currency: "NGN",
-      standardCheckOutTimeWat: "14:00",
-      publicBookingEnabled: true,
-      maintenanceMode: false,
-      maintenanceMessage: ""
-    },
-    storage: {
-      provider: getRuntimeEnvInfo("SUPABASE_URL", "VITE_SUPABASE_URL").status === "configured" && getRuntimeEnvInfo("SUPABASE_ANON_KEY", "VITE_SUPABASE_ANON_KEY").status === "configured" ? "Hybrid" : "Local Encrypted Store",
-      maxUploadSizeMb: 5,
-      maxImageDimensionPx: 1280,
-      allowedMimeTypes: [...ALLOWED_STORAGE_MIMES],
-      useSignedUrls: false,
-      signedUrlExpirySeconds: 3600
-    },
-    email: {
-      senderName: "Gladmann Hotel HMS",
-      fromAddress: "noreply@gladmannhotel.ng",
-      replyToAddress: "it-support@gladmannhotel.ng",
-      welcomeEmailEnabled: true,
-      deliveryMode: getRuntimeEnvInfo("RESEND_API_KEY").status === "configured" ? "Live Send" : "Queue Only"
-    },
-    paymentGateways: createDefaultPaymentGateways(),
-    externalSites: [],
-    customWebhookEvents: [],
-    storageProfiles: [],
-    emailProfiles: [],
-    customEnvVars: [],
-    customSettings: [],
-    security: {
-      mfaRequiredForPrivileged: true,
-      sessionIdleTimeoutMinutes: 30,
-      maxFailedLoginAttempts: 5,
-      allowedCorsOrigins: []
-    },
-    updatedAt: nowIso,
-    updatedByName: "System Default"
-  };
-}
-function ensureSystemSettings(raw) {
-  const defaults = createDefaultSystemSettings();
-  if (!raw) return defaults;
-  return {
-    general: {
-      ...defaults.general,
-      ...raw.general || {}
-    },
-    storage: {
-      ...defaults.storage,
-      ...raw.storage || {},
-      allowedMimeTypes: Array.isArray(raw.storage?.allowedMimeTypes) && raw.storage.allowedMimeTypes.length > 0 ? raw.storage.allowedMimeTypes.filter((m) => ALLOWED_STORAGE_MIMES.includes(m)) : defaults.storage.allowedMimeTypes
-    },
-    email: {
-      ...defaults.email,
-      ...raw.email || {}
-    },
-    paymentGateways: Array.isArray(raw.paymentGateways) ? raw.paymentGateways : defaults.paymentGateways,
-    externalSites: Array.isArray(raw.externalSites) ? raw.externalSites : [],
-    customWebhookEvents: Array.isArray(raw.customWebhookEvents) ? raw.customWebhookEvents : [],
-    storageProfiles: Array.isArray(raw.storageProfiles) ? raw.storageProfiles : [],
-    emailProfiles: Array.isArray(raw.emailProfiles) ? raw.emailProfiles : [],
-    customEnvVars: Array.isArray(raw.customEnvVars) ? raw.customEnvVars : [],
-    customSettings: Array.isArray(raw.customSettings) ? raw.customSettings : [],
-    security: {
-      ...defaults.security,
-      ...raw.security || {},
-      allowedCorsOrigins: Array.isArray(raw.security?.allowedCorsOrigins) ? raw.security.allowedCorsOrigins : []
-    },
-    updatedAt: raw.updatedAt || defaults.updatedAt,
-    updatedByName: raw.updatedByName || defaults.updatedByName
-  };
-}
-function checkEnvItem(name, category, description, required, fallbackName, meta) {
-  const info = getRuntimeEnvInfo(name, fallbackName);
-  return {
-    id: meta?.id,
-    name,
-    category,
-    description,
-    required,
-    status: info.status,
-    source: info.source,
-    hasDbOverride: info.hasDbOverride,
-    keyFingerprint: info.keyFingerprint,
-    fallbackUsed: info.fallbackKeyUsed,
-    isCustom: meta?.isCustom
-  };
-}
-function getEnvironmentIntegrationChecklist(customEnvVars = []) {
-  const builtIns = [
-    checkEnvItem(
-      "SUPABASE_URL",
-      "Supabase Storage",
-      "Supabase project HTTPS endpoint for storage and metadata inserts.",
-      true,
-      "VITE_SUPABASE_URL"
-    ),
-    checkEnvItem(
-      "SUPABASE_ANON_KEY",
-      "Supabase Storage",
-      "Supabase anon key used by the initialized server client.",
-      true,
-      "VITE_SUPABASE_ANON_KEY"
-    ),
-    checkEnvItem(
-      "SUPABASE_STORAGE_BUCKET",
-      "Supabase Storage",
-      "Target bucket name for uploaded department photos and files.",
-      false,
-      "VITE_SUPABASE_STORAGE_BUCKET"
-    ),
-    checkEnvItem(
-      "SUPABASE_PHOTOS_TABLE",
-      "Supabase Storage",
-      "Database table recording uploaded file URLs, branch IDs, and captions.",
-      false,
-      "VITE_SUPABASE_PHOTOS_TABLE"
-    ),
-    checkEnvItem(
-      "SUPABASE_PROJECT_REF",
-      "Supabase Storage",
-      "Optional Supabase project ref (auto-detected from SUPABASE_URL).",
-      false
-    ),
-    checkEnvItem(
-      "SUPABASE_ACCESS_TOKEN",
-      "Supabase Storage",
-      "Optional Personal Access Token for automatic Management API storage setup.",
-      false
-    ),
-    checkEnvItem(
-      "SUPABASE_DATABASE_URL",
-      "Supabase Storage",
-      "Optional Postgres connection string for automatic direct SQL storage setup.",
-      false
-    ),
-    checkEnvItem(
-      "RESEND_API_KEY",
-      "Email & Notifications",
-      "Server-side Resend API key for automated onboarding and password reset emails.",
-      false
-    ),
-    checkEnvItem(
-      "EMAIL_FROM",
-      "Email & Notifications",
-      "Verified sender address used on outbound HMS emails.",
-      false
-    ),
-    checkEnvItem(
-      "EMAIL_REPLY_TO",
-      "Email & Notifications",
-      "Reply-To address for staff and guest email replies.",
-      false
-    ),
-    checkEnvItem(
-      "GEMINI_API_KEY",
-      "AI Services",
-      "Optional server-side API key if AI-powered features are enabled.",
-      false
-    ),
-    checkEnvItem(
-      "PAYSTACK_SECRET_KEY",
-      "Payments",
-      "Server-side Paystack secret key for online payment verification and webhooks.",
-      false
-    ),
-    checkEnvItem(
-      "FLUTTERWAVE_SECRET_KEY",
-      "Payments",
-      "Server-side Flutterwave secret key for online settlement verification.",
-      false
-    ),
-    checkEnvItem(
-      "SESSION_SECRET",
-      "Core & Security",
-      "HMAC-SHA256 secret signing staff session tokens across restarts.",
-      true
-    ),
-    checkEnvItem(
-      "APP_URL",
-      "Core & Security",
-      "Canonical public origin URL used in welcome emails and webhook references.",
-      false
-    ),
-    checkEnvItem(
-      "PORT",
-      "Core & Security",
-      "HTTP listening port (managed automatically by Render / hosting runtime).",
-      false
-    )
-  ];
-  const builtInNames = new Set(builtIns.map((b) => b.name));
-  const extras = [];
-  for (const def of customEnvVars) {
-    if (builtInNames.has(def.name)) continue;
-    extras.push(
-      checkEnvItem(def.name, def.category, def.description, def.required, void 0, {
-        id: def.id,
-        isCustom: true
-      })
-    );
-  }
-  return [...builtIns, ...extras];
-}
-function isBlockedIpAddress(ip) {
-  const normalized = ip.toLowerCase();
-  if (normalized === "::1" || normalized === "::" || normalized.startsWith("fe80:") || normalized.startsWith("fc") || normalized.startsWith("fd")) {
-    return true;
-  }
-  const v4Match = normalized.startsWith("::ffff:") ? normalized.slice(7) : normalized;
-  if (net2.isIPv4(v4Match)) {
-    const parts = v4Match.split(".").map(Number);
-    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
-    const [a, b] = parts;
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
-    if (a >= 224) return true;
-  }
-  return false;
-}
-function validateSafeExternalUrl(rawUrl, requireHttps = true) {
-  const trimmed = String(rawUrl || "").trim();
-  if (!trimmed) return "";
-  let parsed;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    throw new Error("Enter a valid URL starting with https://.");
-  }
-  if (requireHttps && parsed.protocol !== "https:") {
-    throw new Error("Webhook and external integration URLs must use https://.");
-  }
-  if (!requireHttps && parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    throw new Error("URL must use https:// or http://.");
-  }
-  if (parsed.username || parsed.password) {
-    throw new Error("Embedded credentials in URLs are not permitted.");
-  }
-  const hostname = parsed.hostname.toLowerCase();
-  if (hostname === "localhost" || hostname.endsWith(".localhost") || hostname.endsWith(".local") || hostname.endsWith(".internal") || hostname === "metadata.google.internal") {
-    throw new Error("Local, private, and internal hostnames are not permitted.");
-  }
-  if (net2.isIP(hostname) && isBlockedIpAddress(hostname)) {
-    throw new Error("Private, loopback, and link-local IP addresses are not permitted.");
-  }
-  return parsed.toString();
-}
-async function assertSafePublicWebhookTarget(rawUrl) {
-  const validated = validateSafeExternalUrl(rawUrl, true);
-  const parsed = new URL(validated);
-  const hostname = parsed.hostname;
-  if (net2.isIP(hostname)) {
-    if (isBlockedIpAddress(hostname)) {
-      throw new Error("Webhook destination resolves to a blocked internal IP address.");
-    }
-    return parsed;
-  }
-  let addresses;
-  try {
-    addresses = await dns.lookup(hostname, { all: true });
-  } catch {
-    throw new Error(`Could not resolve webhook hostname "${hostname}".`);
-  }
-  if (!addresses.length) {
-    throw new Error(`Webhook hostname "${hostname}" did not resolve to a public IP.`);
-  }
-  for (const entry of addresses) {
-    if (isBlockedIpAddress(entry.address)) {
-      throw new Error("Webhook destination resolves to a blocked private or loopback address.");
-    }
-  }
-  return parsed;
-}
-
-// server/runtimeConfig.ts
-var PROTECTED_BOOTSTRAP_KEYS = /* @__PURE__ */ new Set([
-  "ENCRYPTION_KEY",
-  "SESSION_SECRET",
-  "GLADMANN_DATA_DIR",
-  "PORT",
-  "HOST",
-  "NODE_ENV"
-]);
-var MANAGED_CREDENTIAL_CATALOG = [
-  {
-    key: "SUPABASE_URL",
-    category: "Supabase Storage",
-    label: "Supabase Project URL",
-    description: "HTTPS endpoint for Supabase Storage buckets and metadata inserts.",
-    isSecret: false,
-    required: true,
-    fallbackKey: "VITE_SUPABASE_URL"
-  },
-  {
-    key: "SUPABASE_ANON_KEY",
-    category: "Supabase Storage",
-    label: "Supabase Anon / Publishable Key",
-    description: "API key used by the dynamically initialized server Supabase client.",
-    isSecret: true,
-    required: true,
-    fallbackKey: "VITE_SUPABASE_ANON_KEY"
-  },
-  {
-    key: "SUPABASE_STORAGE_BUCKET",
-    category: "Supabase Storage",
-    label: "Supabase Storage Bucket",
-    description: "Target storage bucket for department photos and repair attachments.",
-    isSecret: false,
-    required: false,
-    fallbackKey: "VITE_SUPABASE_STORAGE_BUCKET"
-  },
-  {
-    key: "SUPABASE_PHOTOS_TABLE",
-    category: "Supabase Storage",
-    label: "Supabase Photos Table",
-    description: "Database table storing uploaded photo URLs, branch IDs, and captions.",
-    isSecret: false,
-    required: false,
-    fallbackKey: "VITE_SUPABASE_PHOTOS_TABLE"
-  },
-  {
-    key: "SUPABASE_PROJECT_REF",
-    category: "Supabase Storage",
-    label: "Supabase Project Ref (Optional)",
-    description: "Short Supabase project ID; auto-detected from SUPABASE_URL if left empty.",
-    isSecret: false,
-    required: false
-  },
-  {
-    key: "SUPABASE_ACCESS_TOKEN",
-    category: "Supabase Storage",
-    label: "Supabase Personal Access Token (Auto-Setup)",
-    description: "Optional admin token for the Management API to auto-create buckets, tables, and RLS policies. May be revoked after setup.",
-    isSecret: true,
-    required: false
-  },
-  {
-    key: "SUPABASE_DATABASE_URL",
-    category: "Supabase Storage",
-    label: "Supabase Postgres Database URL (Auto-Setup)",
-    description: "Optional Postgres connection string used as an alternative or fallback to run automatic storage schema setup.",
-    isSecret: true,
-    required: false
-  },
-  {
-    key: "RESEND_API_KEY",
-    category: "Email & Notifications",
-    label: "Resend API Key",
-    description: "API key for automated staff onboarding and password reset emails.",
-    isSecret: true,
-    required: false
-  },
-  {
-    key: "EMAIL_FROM",
-    category: "Email & Notifications",
-    label: "Outbound From Address",
-    description: "Verified sender header used on transactional HMS emails.",
-    isSecret: false,
-    required: false
-  },
-  {
-    key: "EMAIL_REPLY_TO",
-    category: "Email & Notifications",
-    label: "Outbound Reply-To Address",
-    description: "Address where staff and guest replies are routed.",
-    isSecret: false,
-    required: false
-  },
-  {
-    key: "PAYSTACK_SECRET_KEY",
-    category: "Payments",
-    label: "Paystack Secret Key",
-    description: "Server-side secret for Paystack payment verification and webhooks.",
-    isSecret: true,
-    required: false
-  },
-  {
-    key: "FLUTTERWAVE_SECRET_KEY",
-    category: "Payments",
-    label: "Flutterwave Secret Key",
-    description: "Server-side secret for Flutterwave settlement verification.",
-    isSecret: true,
-    required: false
-  },
-  {
-    key: "GEMINI_API_KEY",
-    category: "AI Services",
-    label: "Gemini API Key",
-    description: "Optional server-side API key if AI features are enabled.",
-    isSecret: true,
-    required: false
-  },
-  {
-    key: "APP_URL",
-    category: "Core & Security",
-    label: "Canonical Public App URL",
-    description: "Public origin URL embedded in onboarding emails and webhook metadata.",
-    isSecret: false,
-    required: false
-  }
-];
-var MANAGED_CATALOG_MAP = new Map(MANAGED_CREDENTIAL_CATALOG.map((d) => [d.key, d]));
-var runtimeVault = /* @__PURE__ */ new Map();
-var reloadListeners = /* @__PURE__ */ new Set();
-var lastBootstrappedAt = null;
-function onRuntimeConfigReload(listener) {
-  reloadListeners.add(listener);
-  return () => {
-    reloadListeners.delete(listener);
-  };
-}
-function notifyReloadListeners() {
-  for (const listener of reloadListeners) {
-    try {
-      listener();
-    } catch (err) {
-      console.error("Runtime config reload listener failed:", err);
-    }
-  }
-}
-function classifyEnvValue(raw) {
-  const val = String(raw || "").trim();
-  if (!val) return "missing";
-  if (val.includes("YOUR_PROJECT_REF") || val.includes("YOUR_SUPABASE_ANON_KEY") || val.includes("REPLACE_WITH_") || val === "MY_GEMINI_API_KEY" || val === "MY_APP_URL") {
-    return "placeholder";
-  }
-  return "configured";
-}
-function isSecretCredentialKey(key) {
-  const catalog = MANAGED_CATALOG_MAP.get(key);
-  if (catalog) return catalog.isSecret;
-  return /(KEY|SECRET|TOKEN|PASSWORD|PASS|CREDENTIAL|PRIVATE|DSN|APIKEY|SIGNING|AUTH)/i.test(key);
-}
-function computeCredentialFingerprint(value) {
-  const clean = String(value || "").trim();
-  if (!clean) return "";
-  return crypto3.createHash("sha256").update(clean).digest("hex").slice(0, 12);
-}
-function maskCredentialPreview(value, isSecret) {
-  const clean = String(value || "").trim();
-  if (!clean) return "";
-  if (!isSecret) {
-    return clean.length > 72 ? `${clean.slice(0, 69)}...` : clean;
-  }
-  if (clean.length <= 4) return "\u2022\u2022\u2022\u2022";
-  return `\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022${clean.slice(-4)}`;
-}
-function getEncryptionKeySource() {
-  const enc = String(process.env.ENCRYPTION_KEY || "").trim();
-  if (enc && !enc.includes("REPLACE_WITH_")) return "ENCRYPTION_KEY";
-  const sess = String(process.env.SESSION_SECRET || "").trim();
-  if (sess && !sess.includes("REPLACE_WITH_")) return "SESSION_SECRET";
-  return "derived-dev";
-}
-function syncRuntimeConfigFromDb(db) {
-  const secrets = db.systemSecrets || {};
-  const nextVault = /* @__PURE__ */ new Map();
-  for (const [rawKey, record] of Object.entries(secrets)) {
-    if (!record || typeof record !== "object") continue;
-    const key = rawKey.trim().toUpperCase();
-    if (!key || PROTECTED_BOOTSTRAP_KEYS.has(key)) continue;
-    const decrypted = decryptSensitive(record.encryptedValue).trim();
-    if (!decrypted) continue;
-    const catalog = MANAGED_CATALOG_MAP.get(key);
-    nextVault.set(key, {
-      key,
-      value: decrypted,
-      category: record.category || catalog?.category || "Custom Integration",
-      label: record.label || catalog?.label || key,
-      description: record.description || catalog?.description || "Database-stored runtime override.",
-      isSecret: catalog ? catalog.isSecret : Boolean(record.isSecret),
-      keyFingerprint: record.keyFingerprint || computeCredentialFingerprint(decrypted),
-      updatedAt: record.updatedAt || (/* @__PURE__ */ new Date()).toISOString(),
-      updatedByName: record.updatedByName || "Super Administrator"
-    });
-  }
-  runtimeVault.clear();
-  for (const [k, v] of nextVault.entries()) {
-    runtimeVault.set(k, v);
-  }
-  lastBootstrappedAt = (/* @__PURE__ */ new Date()).toISOString();
-  notifyReloadListeners();
-}
-function bootstrapRuntimeConfig(loadDb2) {
-  const db = loadDb2();
-  syncRuntimeConfigFromDb(db);
-  return buildRuntimeCredentialsPayload(db);
-}
-function getRuntimeEnvInfo(key, fallbackKey) {
-  const normalized = key.trim().toUpperCase();
-  const catalog = MANAGED_CATALOG_MAP.get(normalized);
-  const effectiveFallback = fallbackKey || catalog?.fallbackKey;
-  const dbEntry = !PROTECTED_BOOTSTRAP_KEYS.has(normalized) ? runtimeVault.get(normalized) : void 0;
-  const primaryEnvRaw = String(process.env[normalized] || "").trim();
-  const primaryEnvStatus = classifyEnvValue(primaryEnvRaw);
-  const fallbackEnvRaw = effectiveFallback ? String(process.env[effectiveFallback] || "").trim() : "";
-  const fallbackEnvStatus = effectiveFallback ? classifyEnvValue(fallbackEnvRaw) : "missing";
-  const hasEnvFallback = primaryEnvStatus === "configured" || fallbackEnvStatus === "configured";
-  if (dbEntry && dbEntry.value) {
-    const dbStatus = classifyEnvValue(dbEntry.value);
-    return {
-      value: dbEntry.value,
-      source: "database",
-      status: dbStatus,
-      hasDbOverride: true,
-      hasEnvFallback,
-      fallbackKeyUsed: null,
-      updatedAt: dbEntry.updatedAt,
-      updatedByName: dbEntry.updatedByName,
-      keyFingerprint: dbEntry.keyFingerprint
-    };
-  }
-  if (primaryEnvStatus === "configured") {
-    return {
-      value: primaryEnvRaw,
-      source: "env",
-      status: "configured",
-      hasDbOverride: false,
-      hasEnvFallback: true,
-      fallbackKeyUsed: null,
-      updatedAt: null,
-      updatedByName: null,
-      keyFingerprint: computeCredentialFingerprint(primaryEnvRaw)
-    };
-  }
-  if (effectiveFallback && fallbackEnvStatus === "configured") {
-    return {
-      value: fallbackEnvRaw,
-      source: "env",
-      status: "configured",
-      hasDbOverride: false,
-      hasEnvFallback: true,
-      fallbackKeyUsed: effectiveFallback,
-      updatedAt: null,
-      updatedByName: null,
-      keyFingerprint: computeCredentialFingerprint(fallbackEnvRaw)
-    };
-  }
-  if (primaryEnvStatus === "placeholder" || fallbackEnvStatus === "placeholder") {
-    return {
-      value: primaryEnvRaw || fallbackEnvRaw,
-      source: "placeholder",
-      status: "placeholder",
-      hasDbOverride: false,
-      hasEnvFallback: false,
-      fallbackKeyUsed: primaryEnvStatus === "placeholder" ? null : effectiveFallback || null,
-      updatedAt: null,
-      updatedByName: null,
-      keyFingerprint: null
-    };
-  }
-  return {
-    value: "",
-    source: "missing",
-    status: "missing",
-    hasDbOverride: false,
-    hasEnvFallback: false,
-    fallbackKeyUsed: null,
-    updatedAt: null,
-    updatedByName: null,
-    keyFingerprint: null
-  };
-}
-function getRuntimeEnv(key, fallbackKey) {
-  const info = getRuntimeEnvInfo(key, fallbackKey);
-  if (info.status === "placeholder") return "";
-  return info.value;
-}
-function validateRuntimeCredentialKey(rawKey) {
-  const normalized = validateEnvVarName(rawKey);
-  if (PROTECTED_BOOTSTRAP_KEYS.has(normalized)) {
-    throw new Error(
-      `"${normalized}" is a protected server bootstrap key and must be configured in server environment variables, not the database.`
-    );
-  }
-  return normalized;
-}
-function validateRuntimeCredentialValue(key, rawValue) {
-  const value = String(rawValue ?? "").trim();
-  if (!value) {
-    throw new Error(`Provide a non-empty value for "${key}". To clear an override, use Revert to Env.`);
-  }
-  if (value.length > 4096) {
-    throw new Error(`Value for "${key}" exceeds the maximum length of 4096 characters.`);
-  }
-  if (/[\r\n\0]/.test(value)) {
-    throw new Error(`Value for "${key}" cannot contain newline or null characters.`);
-  }
-  if (classifyEnvValue(value) === "placeholder") {
-    throw new Error(`Replace placeholder text with a real value for "${key}".`);
-  }
-  if (key === "SUPABASE_PROJECT_REF") {
-    if (!/^[a-z0-9]{10,32}$/i.test(value)) {
-      throw new Error("SUPABASE_PROJECT_REF must be a 10\u201332 character alphanumeric Supabase project ID.");
-    }
-    return value.toLowerCase();
-  }
-  if (key === "SUPABASE_DATABASE_URL") {
-    let parsed;
-    try {
-      parsed = new URL(value);
-    } catch {
-      throw new Error("SUPABASE_DATABASE_URL must be a valid postgres:// or postgresql:// connection string.");
-    }
-    if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") {
-      throw new Error("SUPABASE_DATABASE_URL must start with postgres:// or postgresql://.");
-    }
-    const host = parsed.hostname.toLowerCase();
-    if (!host || host === "localhost" || host === "127.0.0.1" || host === "::1" || host.startsWith("10.") || host.startsWith("192.168.") || host.startsWith("169.254.") || /^172\.(1[6-9]|2\d|3[01])\./.test(host)) {
-      throw new Error("SUPABASE_DATABASE_URL cannot point to a private or loopback host.");
-    }
-    if (!host.endsWith(".supabase.co") && !host.endsWith(".supabase.com") && !host.endsWith(".supabase.net")) {
-      throw new Error("SUPABASE_DATABASE_URL must point to a Supabase database host (*.supabase.co / *.supabase.com / *.supabase.net).");
-    }
-    return value;
-  }
-  if (key.endsWith("_URL")) {
-    return validateSafeExternalUrl(value, key === "SUPABASE_URL");
-  }
-  if (key === "EMAIL_REPLY_TO" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
-    throw new Error("EMAIL_REPLY_TO must be a valid email address.");
-  }
-  if (key === "EMAIL_FROM") {
-    const bare = value.match(/<([^>]+)>/)?.[1]?.trim() || value;
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(bare)) {
-      throw new Error('EMAIL_FROM must be an email address or "Display Name <email@domain.com>".');
-    }
-  }
-  return value;
-}
-function setEncryptedSecretOnDb(db, params) {
-  const key = validateRuntimeCredentialKey(params.key);
-  const validatedValue = validateRuntimeCredentialValue(key, params.value);
-  const catalog = MANAGED_CATALOG_MAP.get(key);
-  const isSecret = catalog !== void 0 ? catalog.isSecret : typeof params.isSecret === "boolean" ? params.isSecret : isSecretCredentialKey(key);
-  if (!db.systemSecrets || typeof db.systemSecrets !== "object") {
-    db.systemSecrets = {};
-  }
-  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  const existing = db.systemSecrets[key];
-  const record = {
-    key,
-    category: params.category || existing?.category || catalog?.category || "Custom Integration",
-    label: (params.label || existing?.label || catalog?.label || key).trim().slice(0, 100),
-    description: (params.description || existing?.description || catalog?.description || "Database-stored runtime override.").trim().slice(0, 240),
-    isSecret,
-    encryptedValue: encryptSensitive(validatedValue),
-    keyFingerprint: computeCredentialFingerprint(validatedValue),
-    updatedAt: nowIso,
-    updatedByStaffId: params.actorStaffId,
-    updatedByName: params.actorName
-  };
-  db.systemSecrets[key] = record;
-  return record;
-}
-function buildRuntimeCredentialsPayload(db) {
-  const storedSecrets = db.systemSecrets || {};
-  const customEnvVars = db.systemSettings?.customEnvVars || [];
-  const keyOrder = [];
-  const seen = /* @__PURE__ */ new Set();
-  const addKey = (k) => {
-    const up = k.trim().toUpperCase();
-    if (!up || seen.has(up)) return;
-    seen.add(up);
-    keyOrder.push(up);
-  };
-  for (const def of MANAGED_CREDENTIAL_CATALOG) addKey(def.key);
-  for (const k of Object.keys(storedSecrets)) addKey(k);
-  for (const custom of customEnvVars) addKey(custom.name);
-  const customDefMap = new Map(customEnvVars.map((c) => [c.name.trim().toUpperCase(), c]));
-  const credentials = keyOrder.map((key) => {
-    const catalog = MANAGED_CATALOG_MAP.get(key);
-    const stored = storedSecrets[key];
-    const customDef = customDefMap.get(key);
-    const isProtected = PROTECTED_BOOTSTRAP_KEYS.has(key);
-    const info = getRuntimeEnvInfo(key, catalog?.fallbackKey);
-    const isSecret = catalog ? catalog.isSecret : stored ? Boolean(stored.isSecret) : isSecretCredentialKey(key);
-    return {
-      key,
-      category: catalog?.category || stored?.category || customDef?.category || "Custom Integration",
-      label: catalog?.label || stored?.label || key,
-      description: catalog?.description || stored?.description || customDef?.description || "Server-side runtime configuration variable.",
-      isSecret,
-      required: catalog?.required ?? customDef?.required ?? false,
-      protected: isProtected,
-      status: info.status,
-      source: info.source,
-      hasDbOverride: info.hasDbOverride,
-      hasEnvFallback: info.hasEnvFallback,
-      fallbackKeyUsed: info.fallbackKeyUsed,
-      maskedPreview: info.status === "configured" ? maskCredentialPreview(info.value, isSecret) : "",
-      keyFingerprint: info.keyFingerprint,
-      updatedAt: stored?.updatedAt || info.updatedAt,
-      updatedByName: stored?.updatedByName || info.updatedByName
-    };
-  });
-  return {
-    credentials,
-    summary: {
-      total: credentials.length,
-      dbOverrides: credentials.filter((c) => c.source === "database").length,
-      envFallbacks: credentials.filter((c) => c.source === "env").length,
-      missing: credentials.filter((c) => c.status !== "configured").length,
-      lastBootstrappedAt,
-      encryptionKeySource: getEncryptionKeySource()
-    },
-    protectedKeys: Array.from(PROTECTED_BOOTSTRAP_KEYS)
-  };
-}
-
-// server/supabaseClient.ts
-var DEFAULT_STORAGE_BUCKET = "department-photos";
-var DEFAULT_PHOTOS_TABLE = "department_photos";
-var cachedClient = null;
-var cachedSignature = "";
-function isValidHttpUrl(value) {
-  try {
-    const parsed = new URL(value);
-    return parsed.protocol === "https:" || parsed.protocol === "http:";
-  } catch {
-    return false;
-  }
-}
-function isPlaceholder(value) {
-  return !value || value.includes("YOUR_PROJECT_REF") || value.includes("YOUR_SUPABASE_ANON_KEY") || value.includes("REPLACE_WITH_");
-}
-function readSupabaseEnv() {
-  const urlInfo = getRuntimeEnvInfo("SUPABASE_URL", "VITE_SUPABASE_URL");
-  const keyInfo = getRuntimeEnvInfo("SUPABASE_ANON_KEY", "VITE_SUPABASE_ANON_KEY");
-  const bucketInfo = getRuntimeEnvInfo("SUPABASE_STORAGE_BUCKET", "VITE_SUPABASE_STORAGE_BUCKET");
-  const tableInfo = getRuntimeEnvInfo("SUPABASE_PHOTOS_TABLE", "VITE_SUPABASE_PHOTOS_TABLE");
-  return {
-    url: urlInfo.value.trim().replace(/\/+$/, ""),
-    anonKey: keyInfo.value.trim(),
-    bucket: bucketInfo.status !== "placeholder" && bucketInfo.value.trim() ? bucketInfo.value.trim() : DEFAULT_STORAGE_BUCKET,
-    tableName: tableInfo.status !== "placeholder" && tableInfo.value.trim() ? tableInfo.value.trim() : DEFAULT_PHOTOS_TABLE,
-    urlSource: urlInfo.source,
-    keySource: keyInfo.source
-  };
-}
-function extractProjectRefFromUrl(url) {
-  try {
-    const host = new URL(url).hostname.toLowerCase();
-    const match = /^([a-z0-9]{10,32})\.supabase\.(?:co|in|net)$/i.exec(host);
-    return match ? match[1] : null;
-  } catch {
-    return null;
-  }
-}
-function getSupabaseConfig() {
-  const { url, anonKey, bucket, tableName, urlSource, keySource } = readSupabaseEnv();
-  const hasUrl = Boolean(url) && !isPlaceholder(url) && isValidHttpUrl(url);
-  const hasAnonKey = Boolean(anonKey) && !isPlaceholder(anonKey);
-  const projectRefInfo = getRuntimeEnvInfo("SUPABASE_PROJECT_REF");
-  const accessTokenInfo = getRuntimeEnvInfo("SUPABASE_ACCESS_TOKEN");
-  const databaseUrlInfo = getRuntimeEnvInfo("SUPABASE_DATABASE_URL");
-  const explicitRef = projectRefInfo.status === "configured" && /^[a-z0-9]{10,32}$/i.test(projectRefInfo.value.trim()) ? projectRefInfo.value.trim().toLowerCase() : null;
-  const projectRef = explicitRef || (hasUrl ? extractProjectRefFromUrl(url) : null);
-  return {
-    configured: hasUrl && hasAnonKey,
-    hasUrl,
-    hasAnonKey,
-    bucket,
-    tableName,
-    urlSource,
-    keySource,
-    projectRef,
-    hasAccessToken: accessTokenInfo.status === "configured",
-    accessTokenSource: accessTokenInfo.source,
-    hasDatabaseUrl: databaseUrlInfo.status === "configured",
-    databaseUrlSource: databaseUrlInfo.source
-  };
-}
-function getSupabaseClient() {
-  const { url, anonKey } = readSupabaseEnv();
-  const hasValidUrl = Boolean(url) && !isPlaceholder(url) && isValidHttpUrl(url);
-  const hasValidKey = Boolean(anonKey) && !isPlaceholder(anonKey);
-  if (!hasValidUrl || !hasValidKey) {
-    return null;
-  }
-  const signature = crypto4.createHash("sha256").update(url).update("\0").update(anonKey).digest("hex");
-  if (!cachedClient || cachedSignature !== signature) {
-    cachedClient = createClient(url, anonKey, {
-      auth: {
-        persistSession: false,
-        autoRefreshToken: false,
-        detectSessionInUrl: false
-      }
-    });
-    cachedSignature = signature;
-  }
-  return cachedClient;
-}
-function requireSupabaseClient() {
-  const client = getSupabaseClient();
-  if (!client) {
-    throw new SupabaseConfigError(
-      "Supabase is not configured. Add SUPABASE_URL and SUPABASE_ANON_KEY in System Settings \u2192 API Keys & Env Vars or set them in your server environment variables."
-    );
-  }
-  return client;
-}
-var SupabaseConfigError = class extends Error {
-  constructor(message) {
-    super(message);
-    this.name = "SupabaseConfigError";
-  }
-};
-function resetSupabaseClientCache() {
-  cachedClient = null;
-  cachedSignature = "";
-}
-onRuntimeConfigReload(() => {
-  resetSupabaseClientCache();
-});
 
 // server/supabaseProvision.ts
 import { Client } from "pg";
@@ -15917,6 +16983,582 @@ function registerExtendedRoutes(router, requireStaff) {
   registerModuleRoutes(router, requireStaff);
 }
 
+// server/routesDataProtection.ts
+import fs3 from "node:fs";
+import path3 from "node:path";
+var SENSITIVE_FIELD_RE = /password|secret|token|key|mfa|pin|credential|authorization|cookie|private/i;
+function redactObject(raw, depth = 0) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || depth > 2) return null;
+  const out = {};
+  for (const [k, v] of Object.entries(raw).slice(0, 24)) {
+    if (SENSITIVE_FIELD_RE.test(k)) {
+      out[k] = "[REDACTED]";
+      continue;
+    }
+    if (typeof v === "string") {
+      out[k] = v.length > 180 ? `${v.slice(0, 180)}...` : v;
+    } else if (typeof v === "number" || typeof v === "boolean" || v === null) {
+      out[k] = v;
+    } else if (Array.isArray(v)) {
+      out[k] = `[${v.length} item(s)]`;
+    } else if (typeof v === "object") {
+      out[k] = redactObject(v, depth + 1) || "[object]";
+    }
+  }
+  return out;
+}
+var AUDITED_MUTATION_PATTERNS = [
+  { re: /^\/staff\/reservations$/, entityType: "Reservation", action: "Created Reservation" },
+  { re: /^\/staff\/reservations\/[^/]+\/check-in$/, entityType: "Reservation", action: "Guest Check-In" },
+  { re: /^\/staff\/folios\/[^/]+\/entries$/, entityType: "FolioEntry", action: "Posted Folio Entry / Payment" },
+  { re: /^\/staff\/folios\/[^/]+\/checkout$/, entityType: "Folio", action: "Guest Check-Out" },
+  { re: /^\/staff\/pos\/orders$/, entityType: "PosOrder", action: "Recorded POS Sale" },
+  { re: /^\/staff\/laundry\/orders$/, entityType: "LaundryOrder", action: "Recorded Laundry Order" },
+  { re: /^\/staff\/expenses$/, entityType: "Expense", action: "Recorded Expense" },
+  { re: /^\/staff\/approvals\/[^/]+\/resolve$/, entityType: "Approval", action: "Resolved Approval" },
+  { re: /^\/staff\/voids/, entityType: "VoidRequest", action: "Void Request / Resolution" },
+  { re: /^\/staff\/inventory/, entityType: "Inventory", action: "Inventory Operation" },
+  { re: /^\/staff\/grn/, entityType: "GRN", action: "Goods Received Note Operation" },
+  { re: /^\/staff\/market-lists/, entityType: "MarketList", action: "Market List Operation" },
+  { re: /^\/staff\/housekeeping-inventory/, entityType: "HousekeepingInventory", action: "Housekeeping Inventory Action" },
+  { re: /^\/staff\/maintenance/, entityType: "Maintenance", action: "Maintenance Store / Asset Action" },
+  { re: /^\/staff\/generators/, entityType: "Generator", action: "Generator / Fuel Action" }
+];
+function createMutationGuardMiddleware(req, res, next) {
+  const isMutation = req.method === "POST" || req.method === "PUT" || req.method === "PATCH";
+  const apiPath = req.path.startsWith("/staff/") ? req.path : `/staff${req.path}`;
+  if (!isMutation || !apiPath.startsWith("/staff/")) {
+    next();
+    return;
+  }
+  if (apiPath.startsWith("/staff/data-protection/") || apiPath.startsWith("/staff/sync/replay") || apiPath.startsWith("/staff/system-settings/")) {
+    next();
+    return;
+  }
+  if (!req.staffUser) {
+    next();
+    return;
+  }
+  const headerKey = String(req.headers["x-idempotency-key"] || "").trim();
+  const bodyKey = req.body && typeof req.body === "object" && typeof req.body.idempotencyKey === "string" ? req.body.idempotencyKey.trim() : "";
+  const idempotencyKey = (headerKey || bodyKey).slice(0, 128);
+  if (idempotencyKey) {
+    const existing = checkIdempotencyKey(getDbSnapshot(), idempotencyKey);
+    if (existing) {
+      res.status(200).json({
+        ...existing.responseSummary,
+        duplicate: true,
+        idempotencyKey,
+        message: "Duplicate transaction prevented (already processed safely)."
+      });
+      return;
+    }
+  }
+  const matchedRule = AUDITED_MUTATION_PATTERNS.find((p) => p.re.test(apiPath));
+  const shouldCapture = Boolean(idempotencyKey || matchedRule);
+  if (!shouldCapture) {
+    next();
+    return;
+  }
+  const origJson = res.json.bind(res);
+  res.json = ((payload) => {
+    const status = res.statusCode || 200;
+    if (status >= 200 && status < 300) {
+      const actor = req.staffUser;
+      const bodySnap = redactObject(req.body);
+      const resSummary = redactObject(payload) || { ok: true };
+      const reason = req.body && typeof req.body.reason === "string" && req.body.reason || req.body && typeof req.body.notes === "string" && req.body.notes || `${req.method} ${req.path}`;
+      const ip = String(req.headers["x-forwarded-for"] || req.ip || "127.0.0.1").split(",")[0].trim();
+      void withTransaction((db) => {
+        if (idempotencyKey) {
+          storeIdempotencyKey(db, {
+            key: idempotencyKey,
+            endpoint: `${req.method} ${apiPath}`,
+            actorStaffId: actor?.id,
+            statusCode: status,
+            responseSummary: resSummary
+          });
+        }
+        if (matchedRule && actor) {
+          recordImmutableAudit(db, {
+            entityType: matchedRule.entityType,
+            entityId: String(req.params?.id || apiPath.split("/").pop() || matchedRule.entityType),
+            action: matchedRule.action,
+            actor,
+            originalValue: null,
+            modifiedValue: bodySnap,
+            reason: String(reason).slice(0, 300),
+            ipAddress: ip
+          });
+          if (matchedRule.entityType === "VoidRequest") {
+            const fiveMinAgo = Date.now() - 5 * 6e4;
+            const recentVoids = (db.immutableAuditLogs || []).filter(
+              (l) => l.entityType === "VoidRequest" && new Date(l.createdAt).getTime() >= fiveMinAgo
+            );
+            const alreadyAlerted = (db.healthAlerts || []).some(
+              (a) => a.category === "anomaly" && a.title.includes("Elevated Void Activity") && new Date(a.createdAt).getTime() >= fiveMinAgo
+            );
+            if (recentVoids.length >= 3 && !alreadyAlerted) {
+              pushDataHealthAlert(db, {
+                severity: "warning",
+                category: "anomaly",
+                title: "Elevated Void Activity Detected",
+                detail: `${recentVoids.length} void requests/resolutions recorded within the last 5 minutes (latest by ${actor.name}). Please review the immutable audit log.`,
+                branchId: actor.branchId || "br_vi",
+                notifySuperAdmin: true
+              });
+            }
+          }
+        }
+      }).catch(() => void 0);
+    }
+    return origJson(payload);
+  });
+  next();
+}
+function registerDataProtectionRoutes(router, requireStaff) {
+  router.get("/sync/realtime-config", requireStaff(), (_req, res) => {
+    const cfg = getPublicRealtimeConfig();
+    res.json({
+      enabled: cfg.enabled,
+      url: cfg.url,
+      anonKey: cfg.anonKey,
+      tables: cfg.tables
+    });
+  });
+  router.get("/staff/sync/status", requireStaff(), (_req, res) => {
+    const db = getDbSnapshot();
+    ensureDataProtectionState(db);
+    const rt = getPublicRealtimeConfig();
+    res.json({
+      ok: true,
+      dbVersion: db.syncMeta.dbVersion || 1,
+      realtimeEnabled: rt.enabled,
+      lastSyncAttemptAt: db.syncMeta.lastSyncAttemptAt,
+      lastSuccessfulSyncAt: db.syncMeta.lastSuccessfulSyncAt,
+      pendingReplicationCount: (db.pendingSupabaseSync || []).length,
+      lastBackupAt: db.backupSchedule.lastSuccessfulBackupAt,
+      nextScheduledBackupAt: db.backupSchedule.nextScheduledBackupAt,
+      serverTime: (/* @__PURE__ */ new Date()).toISOString()
+    });
+  });
+  router.post("/staff/sync/replay", requireStaff(), async (req, res) => {
+    try {
+      const actor = req.staffUser;
+      const idempotencyKey = String(
+        req.headers["x-idempotency-key"] || req.body?.idempotencyKey || ""
+      ).trim().slice(0, 128);
+      if (!idempotencyKey) {
+        res.status(400).json({ error: "idempotencyKey is required for offline queue replay." });
+        return;
+      }
+      const actionType = String(req.body?.actionType || "").trim();
+      const payload = req.body?.payload && typeof req.body.payload === "object" ? req.body.payload : {};
+      const expectedDbVersion = req.body?.expectedDbVersion !== void 0 ? Number(req.body.expectedDbVersion) : null;
+      const resolution = String(req.body?.resolution || "").trim();
+      const queuedAt = String(req.body?.queuedAt || (/* @__PURE__ */ new Date()).toISOString());
+      const existing = checkIdempotencyKey(getDbSnapshot(), idempotencyKey);
+      if (existing) {
+        res.status(200).json({
+          ok: true,
+          duplicate: true,
+          idempotencyKey,
+          statusCode: existing.statusCode,
+          summary: existing.responseSummary,
+          message: "Duplicate offline action prevented (already synced earlier)."
+        });
+        return;
+      }
+      if (actionType === "audit_ping" && actor.role !== "Super Administrator") {
+        res.status(403).json({ error: "Only Super Administrator can run diagnostic sync pings." });
+        return;
+      }
+      const outcome = await withTransaction((db) => {
+        ensureDataProtectionState(db);
+        const innerExisting = checkIdempotencyKey(db, idempotencyKey);
+        if (innerExisting) {
+          return {
+            status: 200,
+            body: {
+              ok: true,
+              duplicate: true,
+              idempotencyKey,
+              summary: innerExisting.responseSummary,
+              message: "Duplicate offline action prevented (already synced earlier)."
+            }
+          };
+        }
+        const currentVersion = db.syncMeta.dbVersion || 1;
+        if (actionType === "reservation_note" && expectedDbVersion !== null && Number.isFinite(expectedDbVersion) && expectedDbVersion < currentVersion && resolution !== "merge_note") {
+          const targetId = String(payload.reservationId || "");
+          const targetRes = db.reservations.find((r) => r.id === targetId);
+          return {
+            status: 409,
+            body: {
+              conflict: true,
+              idempotencyKey,
+              error: "Record was updated by another user while offline. Review before applying.",
+              serverVersion: currentVersion,
+              expectedDbVersion,
+              serverSnapshot: targetRes ? {
+                bookingRef: targetRes.bookingRef,
+                status: targetRes.status,
+                notes: targetRes.notes || ""
+              } : null
+            }
+          };
+        }
+        let summary = { ok: true, actionType, queuedAt };
+        if (actionType === "reservation_note") {
+          const reservationId = String(payload.reservationId || "").trim();
+          const noteText = String(payload.note || "").trim().slice(0, 300);
+          if (!reservationId || !noteText) {
+            throw new Error("reservationId and note are required.");
+          }
+          const target = db.reservations.find((r) => r.id === reservationId);
+          if (!target) {
+            throw new Error("Target reservation not found.");
+          }
+          const prevNote = target.notes || "";
+          const stamp = `[Offline Sync ${queuedAt.slice(0, 16).replace("T", " ")}] ${actor.name}: ${noteText}`;
+          target.notes = prevNote ? `${prevNote}
+${stamp}` : stamp;
+          recordImmutableAudit(db, {
+            entityType: "Reservation",
+            entityId: target.bookingRef,
+            action: "Synced Offline Reservation Note",
+            actor,
+            originalValue: { notes: prevNote.slice(0, 200) },
+            modifiedValue: { notes: target.notes.slice(0, 200) },
+            reason: `Replayed queued offline action (${idempotencyKey.slice(0, 12)})`
+          });
+          summary = {
+            ok: true,
+            actionType,
+            bookingRef: target.bookingRef,
+            message: `Offline note merged into ${target.bookingRef}.`
+          };
+        } else if (actionType === "audit_ping") {
+          const label = String(payload.label || "Duplicate-guard diagnostic").slice(0, 120);
+          recordImmutableAudit(db, {
+            entityType: "SyncDiagnostic",
+            entityId: idempotencyKey.slice(0, 16),
+            action: "Idempotency Diagnostic Ping",
+            actor,
+            originalValue: null,
+            modifiedValue: { label, queuedAt },
+            reason: "Super Administrator verified duplicate-prevention guard"
+          });
+          summary = {
+            ok: true,
+            actionType,
+            label,
+            message: "Diagnostic sync recorded safely."
+          };
+        } else if (actionType === "queued_operation") {
+          const desc = String(payload.description || "Offline operational record").slice(0, 240);
+          const dept = String(payload.department || actor.department || "Front Desk").slice(0, 60);
+          db.activityLogs.unshift({
+            id: `act_sync_${Date.now()}`,
+            branchId: actor.branchId || "br_vi",
+            action: "Offline Queued Action Synchronized",
+            department: dept,
+            actorName: actor.name,
+            actorRole: actor.role,
+            details: `${desc} (Key: ${idempotencyKey.slice(0, 12)})`,
+            createdAt: (/* @__PURE__ */ new Date()).toISOString()
+          });
+          recordImmutableAudit(db, {
+            entityType: "OfflineSync",
+            entityId: idempotencyKey.slice(0, 16),
+            action: "Replayed Queued Offline Operation",
+            actor,
+            originalValue: null,
+            modifiedValue: redactObject(payload),
+            reason: desc
+          });
+          summary = {
+            ok: true,
+            actionType,
+            message: "Queued offline operation synchronized safely."
+          };
+        } else {
+          throw new Error(`Unsupported offline action type "${actionType}".`);
+        }
+        storeIdempotencyKey(db, {
+          key: idempotencyKey,
+          endpoint: "POST /staff/sync/replay",
+          actorStaffId: actor.id,
+          statusCode: 200,
+          responseSummary: summary
+        });
+        return {
+          status: 200,
+          body: { ...summary, duplicate: false, idempotencyKey }
+        };
+      });
+      res.status(outcome.status).json(outcome.body);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : "Unable to replay queued offline operation."
+      });
+    }
+  });
+  router.get(
+    "/staff/data-protection/overview",
+    requireStaff(["Super Administrator"]),
+    (_req, res) => {
+      const overview = buildDataHealthOverview(getDbSnapshot());
+      res.json(overview);
+    }
+  );
+  router.get(
+    "/staff/data-protection/audit-logs",
+    requireStaff(["Super Administrator", "Auditor"]),
+    (req, res) => {
+      const db = getDbSnapshot();
+      ensureDataProtectionState(db);
+      const q = String(req.query.q || "").trim().toLowerCase();
+      const entityType = String(req.query.entityType || "").trim();
+      let logs = db.immutableAuditLogs || [];
+      if (entityType && entityType !== "All") {
+        logs = logs.filter((l) => l.entityType === entityType);
+      }
+      if (q) {
+        logs = logs.filter(
+          (l) => l.auditRef.toLowerCase().includes(q) || l.action.toLowerCase().includes(q) || l.actorName.toLowerCase().includes(q) || l.entityId.toLowerCase().includes(q) || l.reason.toLowerCase().includes(q)
+        );
+      }
+      res.json({
+        logs: logs.slice(0, 300),
+        totalCount: (db.immutableAuditLogs || []).length,
+        chain: verifyImmutableAuditChain(db.immutableAuditLogs || [])
+      });
+    }
+  );
+  router.get(
+    "/staff/data-protection/verify-chain",
+    requireStaff(["Super Administrator", "Auditor"]),
+    (_req, res) => {
+      const db = getDbSnapshot();
+      ensureDataProtectionState(db);
+      res.json(verifyImmutableAuditChain(db.immutableAuditLogs || []));
+    }
+  );
+  router.post(
+    "/staff/data-protection/backups",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      try {
+        const backupType = req.body?.backupType === "attachments" ? "attachments" : "database";
+        const notes = String(req.body?.notes || "").trim().slice(0, 240);
+        const backup = await createEncryptedBackup(req.staffUser, notes, {
+          backupType,
+          triggerMode: "Manual"
+        });
+        res.status(201).json({ backup });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : "Unable to create encrypted backup."
+        });
+      }
+    }
+  );
+  router.post(
+    "/staff/data-protection/schedule",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      try {
+        const schedule = await withTransaction((db) => {
+          ensureDataProtectionState(db);
+          const sched = db.backupSchedule;
+          const prev = { ...sched };
+          if (typeof req.body?.enabled === "boolean") sched.enabled = req.body.enabled;
+          if (req.body?.intervalMinutes !== void 0) {
+            const mins = Number(req.body.intervalMinutes);
+            if (!Number.isFinite(mins) || mins < 15 || mins > 10080) {
+              throw new Error("Database backup interval must be between 15 and 10,080 minutes.");
+            }
+            sched.intervalMinutes = Math.floor(mins);
+            sched.nextScheduledBackupAt = new Date(Date.now() + sched.intervalMinutes * 6e4).toISOString();
+          }
+          if (req.body?.attachmentIntervalMinutes !== void 0) {
+            const mins = Number(req.body.attachmentIntervalMinutes);
+            if (!Number.isFinite(mins) || mins < 60 || mins > 20160) {
+              throw new Error("Attachment backup interval must be between 60 and 20,160 minutes.");
+            }
+            sched.attachmentIntervalMinutes = Math.floor(mins);
+            sched.nextScheduledAttachmentBackupAt = new Date(
+              Date.now() + sched.attachmentIntervalMinutes * 6e4
+            ).toISOString();
+          }
+          if (req.body?.retentionCount !== void 0) {
+            const keep = Number(req.body.retentionCount);
+            if (!Number.isFinite(keep) || keep < 5 || keep > 200) {
+              throw new Error("Retention count must be between 5 and 200 snapshots.");
+            }
+            sched.retentionCount = Math.floor(keep);
+          }
+          if (typeof req.body?.offsiteReplicationEnabled === "boolean") {
+            sched.offsiteReplicationEnabled = req.body.offsiteReplicationEnabled;
+          }
+          recordImmutableAudit(db, {
+            entityType: "BackupSchedule",
+            entityId: "global",
+            action: "Updated Backup Schedule",
+            actor: req.staffUser,
+            originalValue: {
+              enabled: prev.enabled,
+              intervalMinutes: prev.intervalMinutes,
+              attachmentIntervalMinutes: prev.attachmentIntervalMinutes,
+              retentionCount: prev.retentionCount,
+              offsiteReplicationEnabled: prev.offsiteReplicationEnabled
+            },
+            modifiedValue: {
+              enabled: sched.enabled,
+              intervalMinutes: sched.intervalMinutes,
+              attachmentIntervalMinutes: sched.attachmentIntervalMinutes,
+              retentionCount: sched.retentionCount,
+              offsiteReplicationEnabled: sched.offsiteReplicationEnabled
+            },
+            reason: "Super Administrator adjusted automated backup policy."
+          });
+          return { ...sched };
+        });
+        res.json({ schedule });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to update backup schedule."
+        });
+      }
+    }
+  );
+  router.post(
+    "/staff/data-protection/sync-now",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      try {
+        const result = await withTransaction(async (db) => {
+          return syncAllDepartmentsSummaryToSupabase(db, req.staffUser);
+        });
+        res.json(result);
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : "Synchronization failed."
+        });
+      }
+    }
+  );
+  router.post(
+    "/staff/data-protection/staging-restore",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      try {
+        const backupId = String(req.body?.backupId || "").trim();
+        if (!backupId) {
+          res.status(400).json({ error: "Select a database backup snapshot to stage." });
+          return;
+        }
+        const pitrTargetTimestamp = req.body?.pitrTargetTimestamp ? String(req.body.pitrTargetTimestamp).trim() : null;
+        const notes = String(req.body?.notes || "").trim().slice(0, 300);
+        const session = await stageBackupRestore({
+          backupId,
+          actor: req.staffUser,
+          pitrTargetTimestamp,
+          notes
+        });
+        res.status(201).json({ session });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to stage backup for recovery review."
+        });
+      }
+    }
+  );
+  router.post(
+    "/staff/data-protection/staging-restore/:id/apply",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      try {
+        const mode = req.body?.mode === "full" ? "full" : "selective";
+        const collections = Array.isArray(req.body?.collections) ? req.body.collections.map((c) => String(c)) : [];
+        const reason = String(req.body?.reason || "").trim();
+        const confirmation = String(req.body?.confirmation || "").trim();
+        const result = await applyStagingRestore({
+          stagingId: req.params.id,
+          actor: req.staffUser,
+          mode,
+          collections,
+          reason,
+          confirmation
+        });
+        res.json({ ok: true, ...result });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to apply staged recovery."
+        });
+      }
+    }
+  );
+  router.post(
+    "/staff/data-protection/staging-restore/:id/discard",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      try {
+        const session = await discardStagingRestore(req.params.id, req.staffUser);
+        res.json({ ok: true, session });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to discard staging session."
+        });
+      }
+    }
+  );
+  router.post(
+    "/staff/data-protection/alerts/:id/ack",
+    requireStaff(["Super Administrator"]),
+    async (req, res) => {
+      try {
+        const alert = await withTransaction((db) => {
+          ensureDataProtectionState(db);
+          const found = db.healthAlerts.find((a) => a.id === req.params.id);
+          if (!found) throw new Error("Health alert not found.");
+          found.acknowledged = true;
+          found.acknowledgedByName = req.staffUser.name;
+          found.acknowledgedAt = (/* @__PURE__ */ new Date()).toISOString();
+          return found;
+        });
+        res.json({ alert });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to acknowledge alert."
+        });
+      }
+    }
+  );
+  router.get(
+    "/staff/data-protection/migration-sql",
+    requireStaff(["Super Administrator"]),
+    (_req, res) => {
+      const sqlPath = path3.resolve(
+        process.cwd(),
+        "supabase",
+        "migrations",
+        "20270101_enterprise_sync_backup_audit.sql"
+      );
+      if (!fs3.existsSync(sqlPath)) {
+        res.status(404).json({ error: "Enterprise SQL migration file not found." });
+        return;
+      }
+      const sql = fs3.readFileSync(sqlPath, "utf8");
+      res.json({
+        filename: "20270101_enterprise_sync_backup_audit.sql",
+        sql
+      });
+    }
+  );
+}
+
 // server/routes.ts
 var VALID_SUPERVISOR_UNITS = [
   "Front Desk & Rooms",
@@ -16049,6 +17691,20 @@ function createApiRouter() {
   );
   router.get("/health", (_req, res) => {
     res.json({ ok: true, status: "healthy", timestamp: (/* @__PURE__ */ new Date()).toISOString() });
+  });
+  const staffAuthGate = requireStaff();
+  router.use("/staff", (req, res, next) => {
+    if (req.method === "POST" || req.method === "PUT" || req.method === "PATCH") {
+      staffAuthGate(req, res, (err) => {
+        if (err) {
+          next(err);
+          return;
+        }
+        createMutationGuardMiddleware(req, res, next);
+      });
+      return;
+    }
+    next();
   });
   router.get("/events", (req, res) => {
     res.setHeader("Content-Type", "text/event-stream");
@@ -22308,6 +23964,7 @@ data: ${JSON.stringify(data)}
     }
   );
   registerExtendedRoutes(router, requireStaff);
+  registerDataProtectionRoutes(router, requireStaff);
   return router;
 }
 
@@ -22316,20 +23973,20 @@ dotenv.config();
 var PORT = Number(process.env.PORT || 3e3);
 var HOST = process.env.HOST || "0.0.0.0";
 var isProd = process.env.NODE_ENV === "production";
-var currentDir = path2.dirname(fileURLToPath(import.meta.url));
+var currentDir = path4.dirname(fileURLToPath(import.meta.url));
 function resolveDistDir() {
   if (process.env.GLADMANN_DIST_DIR) {
-    return path2.resolve(process.env.GLADMANN_DIST_DIR);
+    return path4.resolve(process.env.GLADMANN_DIST_DIR);
   }
-  const sameDirDist = path2.resolve(currentDir, "dist");
-  if (fs2.existsSync(path2.join(sameDirDist, "index.html"))) {
+  const sameDirDist = path4.resolve(currentDir, "dist");
+  if (fs4.existsSync(path4.join(sameDirDist, "index.html"))) {
     return sameDirDist;
   }
-  const parentDirDist = path2.resolve(currentDir, "..", "dist");
-  if (fs2.existsSync(path2.join(parentDirDist, "index.html"))) {
+  const parentDirDist = path4.resolve(currentDir, "..", "dist");
+  if (fs4.existsSync(path4.join(parentDirDist, "index.html"))) {
     return parentDirDist;
   }
-  return path2.resolve(process.cwd(), "dist");
+  return path4.resolve(process.cwd(), "dist");
 }
 async function startServer() {
   getDbSnapshot();
@@ -22347,6 +24004,7 @@ async function startServer() {
   }, 6e4);
   checkoutInterval.unref?.();
   startEmailOutboxWorker();
+  startBackupScheduler();
   const app = express2();
   app.set("trust proxy", true);
   app.disable("x-powered-by");
@@ -22361,7 +24019,7 @@ async function startServer() {
   });
   app.use(express2.json({ limit: "5mb" }));
   app.use("/api", createApiRouter());
-  if (!isProd && fs2.existsSync(path2.resolve(process.cwd(), "index.html"))) {
+  if (!isProd && fs4.existsSync(path4.resolve(process.cwd(), "index.html"))) {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: {
@@ -22375,7 +24033,7 @@ async function startServer() {
     const distDir = resolveDistDir();
     app.use(express2.static(distDir));
     app.get("*", (_req, res) => {
-      res.sendFile(path2.join(distDir, "index.html"));
+      res.sendFile(path4.join(distDir, "index.html"));
     });
   }
   app.listen(PORT, HOST, () => {

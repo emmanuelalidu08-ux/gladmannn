@@ -9,6 +9,7 @@ import {
   Building2,
   CalendarDays,
   ClipboardList,
+  DatabaseBackup,
   ExternalLink,
   Image as ImageIcon,
   KeyRound,
@@ -27,11 +28,15 @@ import {
   TrendingUp,
   Users,
   UtensilsCrossed,
+  Wifi,
+  WifiOff,
   Wine,
   Wrench,
   X,
 } from 'lucide-react';
-import { api, subscribeToHotelEvents } from '../lib/api';
+import { api } from '../lib/api';
+import { subscribeToDualRealtimeSync, type LiveSyncMode } from '../lib/realtimeSync';
+import { useSyncAndOfflineStatus } from '../lib/offlineSync';
 import { formatLagosDateTime, formatStaffRoleLabel } from '../lib/format';
 import { getBlockingHandoverForUser, getPendingHandoversForUser } from '../lib/shiftHandover';
 import {
@@ -59,6 +64,7 @@ import { CostControlView } from './management/CostControlView';
 import { ExecutiveDashboardsView } from './management/ExecutiveDashboardsView';
 import { BranchManagementView } from './management/BranchManagementView';
 import { SecurityConsoleView } from './management/SecurityConsoleView';
+import { DataHealthView } from './management/DataHealthView';
 import { CorporateAccountsView } from './management/CorporateAccountsView';
 import { EventsManagementView } from './management/EventsManagementView';
 import {
@@ -370,6 +376,12 @@ const NAV_ITEMS: NavItem[] = [
     ],
   },
   {
+    id: 'data_health',
+    label: 'Data Health & Backups',
+    icon: DatabaseBackup,
+    roles: ['Super Administrator'],
+  },
+  {
     id: 'settings',
     label: 'System Settings',
     icon: Settings,
@@ -446,6 +458,7 @@ export const ManagementPortal: React.FC<ManagementPortalProps> = ({
       if (!user.supervisorUnit) return item.id === 'finance' || item.id === 'inventory';
       return item.supervisorUnits.includes(user.supervisorUnit);
     }
+    if (item.id === 'data_health' && user.role !== 'Super Administrator') return false;
     if (item.id === 'settings' && user.role !== 'Super Administrator') return false;
     return true;
   });
@@ -455,6 +468,8 @@ export const ManagementPortal: React.FC<ManagementPortalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [liveSyncMode, setLiveSyncMode] = useState<LiveSyncMode>('reconnecting');
+  const syncStatus = useSyncAndOfflineStatus(liveSyncMode);
 
   const fetchState = useCallback(async () => {
     try {
@@ -470,8 +485,13 @@ export const ManagementPortal: React.FC<ManagementPortalProps> = ({
 
   useEffect(() => {
     fetchState();
-    const unsub = subscribeToHotelEvents(() => {
-      fetchState();
+    const unsub = subscribeToDualRealtimeSync({
+      onSync: () => {
+        fetchState();
+      },
+      onStatusChange: ({ mode }) => {
+        setLiveSyncMode(mode);
+      },
     });
     return unsub;
   }, [fetchState]);
@@ -652,6 +672,30 @@ export const ManagementPortal: React.FC<ManagementPortalProps> = ({
           </div>
 
           <div className="flex items-center gap-3 shrink-0 text-xs relative">
+            <span
+              className={`hidden sm:inline-flex items-center gap-1 font-mono text-[11px] whitespace-nowrap ${
+                syncStatus.liveMode === 'offline'
+                  ? 'text-rose-700'
+                  : syncStatus.conflictCount > 0 || syncStatus.pendingCount > 0
+                    ? 'text-amber-700'
+                    : 'text-emerald-700'
+              }`}
+              title="Real-time synchronization status"
+            >
+              {syncStatus.liveMode === 'offline' ? (
+                <WifiOff className="w-3.5 h-3.5" />
+              ) : (
+                <Wifi className="w-3.5 h-3.5" />
+              )}
+              {syncStatus.liveMode === 'offline'
+                ? 'Offline'
+                : syncStatus.liveMode === 'live-supabase'
+                  ? 'Realtime'
+                  : syncStatus.liveMode === 'live-sse'
+                    ? 'Live'
+                    : 'Syncing'}
+              {syncStatus.pendingCount > 0 ? ` (${syncStatus.pendingCount} queued)` : ''}
+            </span>
             <span className="hidden md:inline font-mono text-slate-500">
               {activeBranch ? `${activeBranch.code} · ` : ''}
               {formatStaffRoleLabel(user)} · WAT (Africa/Lagos) · NGN
@@ -987,6 +1031,13 @@ export const ManagementPortal: React.FC<ManagementPortalProps> = ({
               )}
               {activeItem?.id === 'security' && (
                 <SecurityConsoleView state={state} user={user} onRefresh={fetchState} />
+              )}
+              {activeItem?.id === 'data_health' && user.role === 'Super Administrator' && (
+                <DataHealthView
+                  user={user}
+                  liveSyncMode={syncStatus.liveMode}
+                  onRefreshParent={fetchState}
+                />
               )}
               {activeItem?.id === 'settings' && user.role === 'Super Administrator' && (
                 <SystemSettingsView user={user} onRefresh={fetchState} />

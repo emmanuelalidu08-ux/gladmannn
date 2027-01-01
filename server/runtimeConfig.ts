@@ -108,6 +108,14 @@ export const MANAGED_CREDENTIAL_CATALOG: CredentialCatalogDefinition[] = [
     required: false,
   },
   {
+    key: 'SUPABASE_SERVICE_ROLE_KEY',
+    category: 'Supabase Storage',
+    label: 'Supabase Service Role Key (Server Backups & Sync)',
+    description: 'Server-only privileged key used for encrypted off-site backups, immutable audit log replication, and sync writes. Never exposed to browser code.',
+    isSecret: true,
+    required: false,
+  },
+  {
     key: 'RESEND_API_KEY',
     category: 'Email & Notifications',
     label: 'Resend API Key',

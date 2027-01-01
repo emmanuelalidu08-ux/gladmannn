@@ -99,7 +99,10 @@ export function setStoredCsrf(token: string | null): void {
   }
 }
 
-async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
+async function request<T>(
+  url: string,
+  options: RequestInit & { idempotencyKey?: string } = {}
+): Promise<T> {
   const token = getStoredToken();
   const csrf = getStoredCsrf();
   const headers = new Headers(options.headers || {});
@@ -113,9 +116,13 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
   if (csrf && !['GET', 'HEAD', 'OPTIONS'].includes(method) && !headers.has('X-CSRF-Token')) {
     headers.set('X-CSRF-Token', csrf);
   }
+  if (options.idempotencyKey && !headers.has('X-Idempotency-Key')) {
+    headers.set('X-Idempotency-Key', options.idempotencyKey);
+  }
 
+  const { idempotencyKey: _ignored, ...fetchOpts } = options;
   const res = await fetch(url, {
-    ...options,
+    ...fetchOpts,
     headers,
     credentials: 'include',
   });
@@ -1553,6 +1560,132 @@ export const api = {
       `/api/staff/housekeeping/write-offs/${encodeURIComponent(id)}/review`,
       { method: 'POST', body: JSON.stringify({ decision, comment }) }
     ),
+
+  // Enterprise Data Protection, Backup, Staging Recovery & Realtime Sync
+  getSyncStatus: () =>
+    request<{
+      ok: boolean;
+      dbVersion: number;
+      realtimeEnabled: boolean;
+      lastSyncAttemptAt: string | null;
+      lastSuccessfulSyncAt: string | null;
+      pendingReplicationCount: number;
+      lastBackupAt: string | null;
+      nextScheduledBackupAt: string | null;
+      serverTime: string;
+    }>('/api/staff/sync/status'),
+
+  replayOfflineAction: (payload: {
+    idempotencyKey: string;
+    actionType: 'reservation_note' | 'queued_operation' | 'audit_ping';
+    payload: Record<string, unknown>;
+    expectedDbVersion?: number | null;
+    queuedAt?: string;
+    resolution?: string;
+  }) =>
+    request<{
+      ok: boolean;
+      duplicate?: boolean;
+      idempotencyKey: string;
+      message?: string;
+      label?: string;
+    }>('/api/staff/sync/replay', {
+      method: 'POST',
+      idempotencyKey: payload.idempotencyKey,
+      body: JSON.stringify(payload),
+    }),
+
+  getDataHealthOverview: () =>
+    request<import('../types/hotel').DataHealthOverview>('/api/staff/data-protection/overview'),
+
+  getImmutableAuditLogs: (params?: { q?: string; entityType?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.q) qs.set('q', params.q);
+    if (params?.entityType) qs.set('entityType', params.entityType);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<{
+      logs: import('../types/hotel').ImmutableAuditEntry[];
+      totalCount: number;
+      chain: { verified: boolean; checkedCount: number; brokenAtRef: string | null };
+    }>(`/api/staff/data-protection/audit-logs${suffix}`);
+  },
+
+  verifyAuditHashChain: () =>
+    request<{ verified: boolean; checkedCount: number; brokenAtRef: string | null }>(
+      '/api/staff/data-protection/verify-chain'
+    ),
+
+  createEnterpriseBackup: (payload: {
+    backupType: 'database' | 'attachments';
+    notes?: string;
+  }) =>
+    request<{ backup: BackupSnapshotRecord }>('/api/staff/data-protection/backups', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateBackupSchedule: (payload: {
+    enabled?: boolean;
+    intervalMinutes?: number;
+    attachmentIntervalMinutes?: number;
+    retentionCount?: number;
+    offsiteReplicationEnabled?: boolean;
+  }) =>
+    request<{ schedule: import('../types/hotel').BackupScheduleConfig }>(
+      '/api/staff/data-protection/schedule',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  syncAllDepartmentsNow: () =>
+    request<{ ok: boolean; syncedCount: number; message: string }>(
+      '/api/staff/data-protection/sync-now',
+      { method: 'POST' }
+    ),
+
+  stageBackupForRecovery: (payload: {
+    backupId: string;
+    pitrTargetTimestamp?: string | null;
+    notes?: string;
+  }) =>
+    request<{ session: import('../types/hotel').StagingRestoreSession }>(
+      '/api/staff/data-protection/staging-restore',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  applyStagingRestore: (
+    stagingId: string,
+    payload: {
+      mode: 'selective' | 'full';
+      collections?: string[];
+      reason: string;
+      confirmation: string;
+    }
+  ) =>
+    request<{
+      ok: boolean;
+      restoredRef: string;
+      safetyBackupRef: string;
+      mode: string;
+      mergedCollections: string[];
+    }>(`/api/staff/data-protection/staging-restore/${encodeURIComponent(stagingId)}/apply`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  discardStagingRestore: (stagingId: string) =>
+    request<{ ok: boolean; session: import('../types/hotel').StagingRestoreSession }>(
+      `/api/staff/data-protection/staging-restore/${encodeURIComponent(stagingId)}/discard`,
+      { method: 'POST' }
+    ),
+
+  acknowledgeHealthAlert: (alertId: string) =>
+    request<{ alert: import('../types/hotel').DataHealthAlert }>(
+      `/api/staff/data-protection/alerts/${encodeURIComponent(alertId)}/ack`,
+      { method: 'POST' }
+    ),
+
+  getEnterpriseMigrationSql: () =>
+    request<{ filename: string; sql: string }>('/api/staff/data-protection/migration-sql'),
 };
 
 export function subscribeToHotelEvents(onSync: () => void): () => void {

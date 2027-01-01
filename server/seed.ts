@@ -2,12 +2,16 @@ import type {
   ActivityLog,
   ApprovalRequest,
   AuditFinding,
+  BackupScheduleConfig,
   BackupSnapshotRecord,
   BranchTransferRecord,
   CorporateAccount,
   CorporatePaymentRecord,
   DamagedStockReport,
+  DataHealthAlert,
   DepartmentAttachmentRecord,
+  ImmutableAuditEntry,
+  StagingRestoreSession,
   EmailOutboxJob,
   EventBooking,
   ExecutiveReportReview,
@@ -90,7 +94,19 @@ export interface HotelDatabase {
   sessions: StaffSession[];
   loginAttempts: LoginAttemptRecord[];
   securityAuditTrails: SecurityAuditEntry[];
+  immutableAuditLogs?: ImmutableAuditEntry[];
   backups: BackupSnapshotRecord[];
+  backupSchedule?: BackupScheduleConfig;
+  stagingRestores?: StagingRestoreSession[];
+  healthAlerts?: DataHealthAlert[];
+  processedIdempotencyKeys?: Record<string, { endpoint: string; statusCode: number; responseSummary: Record<string, unknown>; actorStaffId?: string; createdAt: string }>;
+  pendingSupabaseSync?: Array<{ id: string; entityType: string; recordId: string; branchId: string; department?: string; payload: Record<string, unknown>; attempts: number; lastError?: string; queuedAt: string }>;
+  syncMeta?: {
+    dbVersion: number;
+    lastSyncAttemptAt: string | null;
+    lastSuccessfulSyncAt: string | null;
+    lastSyncError: string | null;
+  };
   securityPolicy: SecurityPolicyConfig;
   categories: RoomCategory[];
   rooms: Room[];

@@ -72,6 +72,10 @@ import {
 } from './db.ts';
 import { pushStaffNotification, registerExtendedRoutes } from './routesExtensions.ts';
 import {
+  createMutationGuardMiddleware,
+  registerDataProtectionRoutes,
+} from './routesDataProtection.ts';
+import {
   enqueueStaffWelcomeEmail,
   resolveSafeAppOrigin,
   scheduleOutboxDispatch,
@@ -290,6 +294,23 @@ export function createApiRouter() {
 
   router.get('/health', (_req, res) => {
     res.json({ ok: true, status: 'healthy', timestamp: new Date().toISOString() });
+  });
+
+  // Enterprise idempotency (duplicate prevention) & immutable audit hook
+  // Authenticate first so unauthenticated callers can never probe cached idempotency keys.
+  const staffAuthGate = requireStaff();
+  router.use('/staff', (req: AuthedRequest, res, next) => {
+    if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH') {
+      staffAuthGate(req, res, (err?: unknown) => {
+        if (err) {
+          next(err);
+          return;
+        }
+        createMutationGuardMiddleware(req, res, next);
+      });
+      return;
+    }
+    next();
   });
 
   // ---------------------------------------------------------------------------
@@ -7525,6 +7546,7 @@ export function createApiRouter() {
   );
 
   registerExtendedRoutes(router, requireStaff);
+  registerDataProtectionRoutes(router, requireStaff);
 
   return router;
 }
