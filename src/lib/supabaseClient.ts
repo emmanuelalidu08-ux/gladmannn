@@ -8,7 +8,7 @@ export const SUPABASE_STORAGE_BUCKET: string =
 export const SUPABASE_PHOTOS_TABLE: string =
   env.VITE_SUPABASE_PHOTOS_TABLE || 'department_photos';
 
-const supabaseUrl = (env.VITE_SUPABASE_URL || '').trim();
+const supabaseUrl = (env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const supabaseAnonKey = (env.VITE_SUPABASE_ANON_KEY || '').trim();
 
 let cachedClient: SupabaseClient | null = null;

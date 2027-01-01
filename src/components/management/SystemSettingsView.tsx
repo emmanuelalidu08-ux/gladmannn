@@ -1523,11 +1523,14 @@ values (
   array[${mimeSqlArray}]::text[]
 )
 on conflict (id) do update set
+  name = excluded.name,
   public = excluded.public,
   file_size_limit = excluded.file_size_limit,
   allowed_mime_types = excluded.allowed_mime_types;
 
 -- 2. Create metadata table used by Gladmann HMS uploads
+create extension if not exists pgcrypto;
+
 create table if not exists public.${safeTable} (
   id uuid primary key default gen_random_uuid(),
   file_url text not null,
@@ -1543,9 +1546,33 @@ create table if not exists public.${safeTable} (
   created_at timestamptz not null default now()
 );
 
+-- Upgrade legacy tables safely (replace image-only checks if present)
+alter table public.${safeTable}
+  add column if not exists department text,
+  add column if not exists uploaded_by_staff_id text,
+  add column if not exists uploaded_by_name text;
+
+alter table public.${safeTable}
+  drop constraint if exists ${safeTable}_mime_type_check,
+  drop constraint if exists ${safeTable}_file_size_bytes_check;
+
+alter table public.${safeTable}
+  add constraint ${safeTable}_mime_type_check
+    check (mime_type in (${draft.storage.allowedMimeTypes.map((m) => `'${m}'`).join(', ')})),
+  add constraint ${safeTable}_file_size_bytes_check
+    check (file_size_bytes > 0 and file_size_bytes <= ${Math.max(1, Number(draft.storage.maxUploadSizeMb) || 5) * 1024 * 1024});
+
+create index if not exists idx_${safeTable}_branch_created
+  on public.${safeTable} (branch_id, created_at desc);
+
+-- 3. Schema & table grants for SUPABASE_URL + SUPABASE_ANON_KEY runtime
+grant usage on schema public to anon, authenticated;
+grant select, insert, delete on table public.${safeTable} to anon, authenticated;
+
 alter table public.${safeTable} enable row level security;
 
--- 3. Policies for the metadata table (tighten to authenticated/service_role in production)
+drop policy if exists "Authenticated users can read ${safeTable}" on public.${safeTable};
+drop policy if exists "Authenticated users can insert ${safeTable}" on public.${safeTable};
 drop policy if exists "hms_${safeTable}_select" on public.${safeTable};
 create policy "hms_${safeTable}_select"
   on public.${safeTable} for select
@@ -1556,9 +1583,21 @@ drop policy if exists "hms_${safeTable}_insert" on public.${safeTable};
 create policy "hms_${safeTable}_insert"
   on public.${safeTable} for insert
   to anon, authenticated
-  with check (true);
+  with check (
+    mime_type in (${draft.storage.allowedMimeTypes.map((m) => `'${m}'`).join(', ')})
+    and file_size_bytes > 0
+    and file_size_bytes <= ${Math.max(1, Number(draft.storage.maxUploadSizeMb) || 5) * 1024 * 1024}
+  );
+
+drop policy if exists "hms_${safeTable}_delete" on public.${safeTable};
+create policy "hms_${safeTable}_delete"
+  on public.${safeTable} for delete
+  to anon, authenticated
+  using (true);
 
 -- 4. Storage object policies scoped to bucket "${safeBucket}"
+drop policy if exists "Authenticated users can upload department photos" on storage.objects;
+drop policy if exists "Public read access for department photos" on storage.objects;
 drop policy if exists "hms_${safeBucket}_read" on storage.objects;
 create policy "hms_${safeBucket}_read"
   on storage.objects for select
@@ -1571,11 +1610,21 @@ create policy "hms_${safeBucket}_insert"
   to anon, authenticated
   with check (bucket_id = '${safeBucket}');
 
+drop policy if exists "hms_${safeBucket}_update" on storage.objects;
+create policy "hms_${safeBucket}_update"
+  on storage.objects for update
+  to anon, authenticated
+  using (bucket_id = '${safeBucket}')
+  with check (bucket_id = '${safeBucket}');
+
 drop policy if exists "hms_${safeBucket}_delete" on storage.objects;
 create policy "hms_${safeBucket}_delete"
   on storage.objects for delete
   to anon, authenticated
-  using (bucket_id = '${safeBucket}');`;
+  using (bucket_id = '${safeBucket}');
+
+-- 5. Reload PostgREST schema cache
+notify pgrst, 'reload schema';`;
 
             return (
               <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">

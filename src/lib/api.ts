@@ -784,7 +784,18 @@ export const api = {
       body: JSON.stringify({ reason }),
     }),
 
-  createVoidRequest: (payload: { sourceType: 'POS' | 'Laundry' | 'Front Desk'; sourceId: string; flagReason: string }) =>
+  createVoidRequest: (payload: {
+    sourceType:
+      | 'POS'
+      | 'Laundry'
+      | 'Front Desk'
+      | 'Inventory'
+      | 'Maintenance Store'
+      | 'Housekeeping Inventory'
+      | 'Fuel Ledger';
+    sourceId: string;
+    flagReason: string;
+  }) =>
     request<{ voidRequest: any }>('/api/staff/void-requests', { method: 'POST', body: JSON.stringify(payload) }),
 
   resolveVoidRequest: (id: string, payload: { decision: 'Voided' | 'Rejected'; adminNote?: string }) =>

@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Ban,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -37,6 +38,7 @@ import { ImageLightbox, type LightboxImageItem } from './ImageLightbox';
 import { DepartmentAttachmentsView } from './DepartmentAttachmentsView';
 import { MarketListGrnPanel } from './MarketListGrnPanel';
 import { HousekeepingInventoryView } from './HousekeepingInventoryView';
+import { MaintenanceGeneratorsAndStore } from './MaintenanceGeneratorsAndStore';
 
 interface AuditDashboardViewProps {
   state: ManagementStateSnapshot;
@@ -97,7 +99,16 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
 }) => {
   const shiftToday = getLagosShiftDate();
   const [auditSection, setAuditSection] = useState<
-    'overview' | 'shift_summaries' | 'damaged_stock' | 'grn_voids' | 'maintenance_audit' | 'market_grn_audit' | 'hk_writeoffs' | 'attachments'
+    | 'overview'
+    | 'shift_summaries'
+    | 'damaged_stock'
+    | 'grn_voids'
+    | 'maintenance_audit'
+    | 'generators_store'
+    | 'void_register'
+    | 'market_grn_audit'
+    | 'hk_writeoffs'
+    | 'attachments'
   >('overview');
   const [auditLightbox, setAuditLightbox] = useState<{
     images: LightboxImageItem[];
@@ -108,6 +119,7 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
   const [expandedShiftId, setExpandedShiftId] = useState<string | null>(null);
   const [expandedGrnId, setExpandedGrnId] = useState<string | null>(null);
   const [grnVoidComments, setGrnVoidComments] = useState<Record<string, string>>({});
+  const [voidAuditNotes, setVoidAuditNotes] = useState<Record<string, string>>({});
   const [mprComments, setMprComments] = useState<Record<string, string>>({});
   const [utilityComments, setUtilityComments] = useState<Record<string, string>>({});
   const [repairComments, setRepairComments] = useState<Record<string, string>>({});
@@ -162,6 +174,36 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
   const pendingHkWriteOffCount = useMemo(
     () => (state.housekeepingWriteOffs || []).filter((w) => w.status === 'Pending').length,
     [state.housekeepingWriteOffs]
+  );
+
+  const isNonSaleVoid = (sourceType: string) =>
+    sourceType === 'Inventory' ||
+    sourceType === 'Maintenance Store' ||
+    sourceType === 'Housekeeping Inventory' ||
+    sourceType === 'Fuel Ledger';
+
+  const allVoidRequests = useMemo(
+    () =>
+      [...(state.voidRequests || [])].sort((a, b) =>
+        (b.resolvedAt || b.createdAt).localeCompare(a.resolvedAt || a.createdAt)
+      ),
+    [state.voidRequests]
+  );
+  const pendingNonSaleVoids = useMemo(
+    () =>
+      allVoidRequests.filter(
+        (v) => v.status === 'Pending Void' && isNonSaleVoid(v.sourceType)
+      ),
+    [allVoidRequests]
+  );
+  const pendingNonSaleVoidCount = pendingNonSaleVoids.length;
+  const voidedGrns = useMemo(
+    () => allGrns.filter((g) => g.status === 'Voided'),
+    [allGrns]
+  );
+  const allVoidedEntries = useMemo(
+    () => allVoidRequests.filter((v) => v.status === 'Voided'),
+    [allVoidRequests]
   );
 
   const unverifiedUtilities = useMemo(
@@ -745,6 +787,44 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
     }
   };
 
+  const handleResolveAuditVoid = async (
+    id: string,
+    decision: 'Voided' | 'Rejected'
+  ) => {
+    const note = (voidAuditNotes[id] || '').trim();
+    if (decision === 'Rejected' && note.length < 3) {
+      setFeedback({
+        type: 'err',
+        text: 'Enter a rejection comment (minimum 3 characters) before rejecting an Audit Void flag.',
+      });
+      return;
+    }
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await api.resolveVoidRequest(id, {
+        decision,
+        adminNote: note || undefined,
+      });
+      setVoidAuditNotes((prev) => ({ ...prev, [id]: '' }));
+      await onRefresh();
+      setFeedback({
+        type: 'ok',
+        text:
+          decision === 'Voided'
+            ? `Audit Void ${res.voidRequest.voidRef} approved (${res.voidRequest.sourceType} · ${res.voidRequest.sourceRef}).`
+            : `Audit Void flag ${res.voidRequest.voidRef} rejected and item retained.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to resolve Audit Void request.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleVerifyUtility = async (entry: UtilityLogEntry) => {
     setBusy(true);
     setFeedback(null);
@@ -1005,6 +1085,30 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => setAuditSection('generators_store')}
+            className={`pb-1.5 border-b-2 font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              auditSection === 'generators_store'
+                ? 'border-[#0B192C] text-[#0B192C]'
+                : 'border-transparent text-slate-500 hover:text-[#0B192C]'
+            }`}
+          >
+            Generators &amp; Store (Audit)
+          </button>
+          <button
+            type="button"
+            onClick={() => setAuditSection('void_register')}
+            className={`pb-1.5 border-b-2 font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              auditSection === 'void_register'
+                ? 'border-[#0B192C] text-[#0B192C]'
+                : pendingNonSaleVoidCount > 0
+                  ? 'border-transparent text-rose-700 hover:text-rose-800'
+                  : 'border-transparent text-slate-500 hover:text-[#0B192C]'
+            }`}
+          >
+            Void Register ({pendingNonSaleVoidCount})
+          </button>
+          <button
+            type="button"
             onClick={() => setAuditSection('market_grn_audit')}
             className={`pb-1.5 border-b-2 font-semibold transition-colors cursor-pointer whitespace-nowrap ${
               auditSection === 'market_grn_audit'
@@ -1086,6 +1190,231 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
         <MarketListGrnPanel mode="audit" state={state} user={user} onRefresh={onRefresh} />
       ) : auditSection === 'hk_writeoffs' ? (
         <HousekeepingInventoryView approvalsOnly state={state} user={user} onRefresh={onRefresh} />
+      ) : auditSection === 'generators_store' ? (
+        <div className="space-y-6">
+          <div className="bg-white border border-slate-200 rounded-lg px-5 py-4 text-xs">
+            <h3 className="text-sm font-semibold text-[#0B192C]">
+              Generator Registry &amp; Maintenance Store Item Control (Audit Exclusive)
+            </h3>
+            <p className="text-slate-500 mt-0.5">
+              Adding/editing generators and editing Maintenance Store item metadata are locked out of the Maintenance Dashboard and managed exclusively here by Internal Audit. Stock quantities remain immutable and can only move via logged receipts/discharges or Audit Void.
+            </p>
+          </div>
+          <MaintenanceGeneratorsAndStore
+            mode="generators"
+            auditMode
+            state={state}
+            user={user}
+            onRefresh={onRefresh}
+          />
+          <MaintenanceGeneratorsAndStore
+            mode="store"
+            auditMode
+            state={state}
+            user={user}
+            onRefresh={onRefresh}
+          />
+        </div>
+      ) : auditSection === 'void_register' ? (
+        <div className="space-y-6">
+          {/* Pending Non-Sale Audit Void Flags */}
+          <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-[#0B192C]">
+                  Pending Non-Sale Audit Void Flags ({pendingNonSaleVoidCount})
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Inventory, Maintenance Store, Housekeeping Inventory, and Fuel Ledger void requests are approved exclusively by the Auditor.
+                </p>
+              </div>
+              {user.role !== 'Auditor' && (
+                <span className="text-[11px] font-medium text-amber-800">
+                  Read-only: Only the Auditor role can approve or reject Non-Sale Audit Voids.
+                </span>
+              )}
+            </div>
+
+            {pendingNonSaleVoids.length === 0 ? (
+              <div className="border border-slate-200 rounded p-5 text-center text-xs text-slate-500">
+                No pending non-sale Audit Void requests at this time.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {pendingNonSaleVoids.map((vr) => (
+                  <div
+                    key={vr.id}
+                    className="border border-amber-200 bg-amber-50/30 rounded-lg p-4 space-y-2.5 text-xs"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <p className="font-mono font-bold text-sm text-[#0B192C]">
+                          {vr.voidRef} · {vr.sourceType} ({vr.sourceRef})
+                        </p>
+                        <p className="text-slate-600 mt-0.5">
+                          Dept: <strong>{vr.department}</strong> · Flagged by{' '}
+                          <strong>{vr.flaggedByName}</strong> ({vr.flaggedByRole}) ·{' '}
+                          {formatLagosDateTime(vr.createdAt)}
+                        </p>
+                        <p className="text-slate-700 mt-1">
+                          <strong>Reason:</strong> {vr.flagReason}
+                        </p>
+                      </div>
+                      <div className="text-right font-mono tabular-nums">
+                        <p className="text-sm font-bold text-[#0B192C]">
+                          {formatNgn(vr.amountNgn)}
+                        </p>
+                        <span className="text-[10px] font-sans font-semibold text-amber-800">
+                          Audit Void · Auditor
+                        </span>
+                      </div>
+                    </div>
+
+                    {user.role === 'Auditor' && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <input
+                          type="text"
+                          value={voidAuditNotes[vr.id] || ''}
+                          onChange={(e) =>
+                            setVoidAuditNotes((prev) => ({ ...prev, [vr.id]: e.target.value }))
+                          }
+                          placeholder="Audit verification comment (mandatory on reject)..."
+                          className="flex-1 min-w-[240px] h-9 px-2.5 border border-slate-300 rounded bg-white"
+                        />
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleResolveAuditVoid(vr.id, 'Voided')}
+                          className="inline-flex items-center gap-1.5 h-9 px-3.5 bg-rose-700 hover:bg-rose-800 text-white font-semibold rounded cursor-pointer whitespace-nowrap"
+                        >
+                          <Ban className="w-3.5 h-3.5" />
+                          Approve Audit Void
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleResolveAuditVoid(vr.id, 'Rejected')}
+                          className="h-9 px-3.5 border border-slate-300 bg-white hover:bg-slate-50 text-[#0B192C] font-semibold rounded cursor-pointer whitespace-nowrap"
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* All Voided Transactions (Sales Finance Voids + Non-Sale Audit Voids) */}
+          <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
+            <div>
+              <h3 className="text-sm font-semibold text-[#0B192C]">
+                All Voided Transactions Register ({allVoidedEntries.length + voidedGrns.length})
+              </h3>
+              <p className="text-xs text-slate-500">
+                Unified immutable visibility across Sales Finance Voids (Accountant), Non-Sale Audit Voids (Auditor), and Voided GRNs.
+              </p>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 text-left text-slate-500">
+                    <th className="py-2 pr-3">Ref</th>
+                    <th className="py-2 pr-3">Scope &amp; Channel</th>
+                    <th className="py-2 pr-3">Department</th>
+                    <th className="py-2 pr-3 text-right">Amount</th>
+                    <th className="py-2 pr-3">Flagged By &amp; Reason</th>
+                    <th className="py-2">Approved By &amp; Note</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {allVoidedEntries.length === 0 && voidedGrns.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-6 text-center text-slate-400">
+                        No voided transactions recorded yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    <>
+                      {allVoidedEntries.map((vr) => {
+                        const nonSale = isNonSaleVoid(vr.sourceType);
+                        return (
+                          <tr key={vr.id} className="align-top">
+                            <td className="py-2.5 pr-3 font-mono font-semibold text-[#0B192C] whitespace-nowrap">
+                              {vr.voidRef}
+                              <span className="block text-[10px] font-normal text-slate-400">
+                                {formatLagosDateTime(vr.resolvedAt || vr.createdAt)}
+                              </span>
+                            </td>
+                            <td className="py-2.5 pr-3">
+                              <span
+                                className={`font-semibold ${
+                                  nonSale ? 'text-amber-800' : 'text-rose-700'
+                                }`}
+                              >
+                                {nonSale ? 'Audit Void' : 'Finance Void'}
+                              </span>
+                              <span className="block text-[11px] text-slate-600">
+                                {vr.sourceType} · {vr.sourceRef}
+                              </span>
+                            </td>
+                            <td className="py-2.5 pr-3 text-slate-700">{vr.department}</td>
+                            <td className="py-2.5 pr-3 text-right font-mono tabular-nums font-semibold text-rose-700 whitespace-nowrap">
+                              {formatNgn(vr.amountNgn)}
+                            </td>
+                            <td className="py-2.5 pr-3 text-slate-600">
+                              <span className="font-medium text-[#0B192C]">{vr.flaggedByName}:</span>{' '}
+                              {vr.flagReason}
+                            </td>
+                            <td className="py-2.5 text-slate-600">
+                              <span className="font-medium text-[#0B192C]">
+                                {vr.reviewedByName} ({vr.reviewedByRole})
+                              </span>
+                              {vr.adminNote ? ` — ${vr.adminNote}` : ''}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {voidedGrns.map((grn) => (
+                        <tr key={`grn_${grn.id}`} className="align-top bg-rose-50/20">
+                          <td className="py-2.5 pr-3 font-mono font-semibold text-[#0B192C] whitespace-nowrap">
+                            {grn.grnNumber}
+                            <span className="block text-[10px] font-normal text-slate-400">
+                              {formatLagosDateTime(grn.voidResolution?.resolvedAt || grn.createdAt)}
+                            </span>
+                          </td>
+                          <td className="py-2.5 pr-3">
+                            <span className="font-semibold text-amber-800">Audit Void (GRN)</span>
+                            <span className="block text-[11px] text-slate-600">
+                              Goods Received Note · {grn.supplierName}
+                            </span>
+                          </td>
+                          <td className="py-2.5 pr-3 text-slate-700">Inventory</td>
+                          <td className="py-2.5 pr-3 text-right font-mono tabular-nums font-semibold text-rose-700 whitespace-nowrap">
+                            {formatNgn(grn.totalValueNgn)}
+                          </td>
+                          <td className="py-2.5 pr-3 text-slate-600">
+                            <span className="font-medium text-[#0B192C]">
+                              {grn.voidRequest?.requestedByName || grn.createdByName}:
+                            </span>{' '}
+                            {grn.voidRequest?.reason || 'GRN void request'}
+                          </td>
+                          <td className="py-2.5 text-slate-600">
+                            <span className="font-medium text-[#0B192C]">
+                              {grn.voidResolution?.actorName || 'Auditor'}
+                            </span>
+                            {grn.voidResolution?.comment ? ` — ${grn.voidResolution.comment}` : ''}
+                          </td>
+                        </tr>
+                      ))}
+                    </>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
       ) : auditSection === 'attachments' ? (
         <DepartmentAttachmentsView state={state} user={user} onRefresh={onRefresh} />
       ) : auditSection === 'maintenance_audit' ? (

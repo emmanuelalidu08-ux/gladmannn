@@ -62,7 +62,7 @@ function readSupabaseEnv(): ResolvedSupabaseEnv {
   const tableInfo = getRuntimeEnvInfo('SUPABASE_PHOTOS_TABLE', 'VITE_SUPABASE_PHOTOS_TABLE');
 
   return {
-    url: urlInfo.value.trim(),
+    url: urlInfo.value.trim().replace(/\/+$/, ''),
     anonKey: keyInfo.value.trim(),
     bucket: bucketInfo.status !== 'placeholder' && bucketInfo.value.trim()
       ? bucketInfo.value.trim()

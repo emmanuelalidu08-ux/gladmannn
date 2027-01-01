@@ -1277,6 +1277,41 @@ export const InventoryView: React.FC<SharedModuleProps> = ({ state, user, onRefr
 
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [flagInvId, setFlagInvId] = useState<string | null>(null);
+  const [flagInvReason, setFlagInvReason] = useState('');
+
+  const handleFlagInventoryVoid = async (item: InventoryItem) => {
+    if (flagInvReason.trim().length < 4) {
+      setFeedback({
+        type: 'err',
+        text: 'Enter a clear reason (minimum 4 characters) to flag this inventory item for Audit Void.',
+      });
+      return;
+    }
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await api.createVoidRequest({
+        sourceType: 'Inventory',
+        sourceId: item.id,
+        flagReason: flagInvReason.trim(),
+      });
+      setFlagInvId(null);
+      setFlagInvReason('');
+      await onRefresh();
+      setFeedback({
+        type: 'ok',
+        text: `${item.name} flagged for Audit Void (${res.voidRequest.voidRef}). Routed to the Auditor for review.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to flag inventory item for void.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const filteredItems = useMemo(
     () =>
@@ -2253,7 +2288,7 @@ export const InventoryView: React.FC<SharedModuleProps> = ({ state, user, onRefr
                         </>
                       )}
                       <th className="py-2 pr-3 text-right">Status</th>
-                      <th className="py-2 text-right">Bin Card</th>
+                      <th className="py-2 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -2270,83 +2305,155 @@ export const InventoryView: React.FC<SharedModuleProps> = ({ state, user, onRefr
                         sold: 0,
                         balance: deptVal,
                       };
+                      const isFlagging = flagInvId === item.id;
+                      const isVoided = item.voidStatus === 'Voided';
+                      const isFlagged = item.voidStatus === 'Flagged for Void';
+                      const colCount =
+                        5 +
+                        (stockScopeTab !== 'department' ? 2 : 0) +
+                        (stockScopeTab !== 'store' ? 4 : 0);
 
                       return (
-                        <tr key={item.id} className="h-10">
-                          <td className="py-2 pr-3 font-mono text-slate-500">{item.sku}</td>
-                          <td className="py-2 pr-3 font-medium text-[#0B192C]">{item.name}</td>
-                          <td className="py-2 pr-3 text-slate-600">{item.department}</td>
-                          {stockScopeTab !== 'department' && (
-                            <>
-                              <td className="py-2 pr-3 text-right font-mono tabular-nums font-bold text-[#0B192C]">
-                                {storeVal} {item.unit}
-                                <span className="block text-[10px] font-normal text-slate-400">
-                                  min {item.reorderLevel}
-                                </span>
-                              </td>
-                              <td className="py-2 pr-3 text-right font-mono tabular-nums">
-                                {pendInfo && pendInfo.totalPendingQty > 0 ? (
-                                  <span
-                                    className="text-amber-700 font-semibold"
-                                    title="Pending (unapproved) releases do not reduce Central Store balance"
-                                  >
-                                    {pendInfo.totalPendingQty} {item.unit}
-                                    <span className="block text-[10px] font-normal text-amber-600">
-                                      Pending (Not Deducted)
-                                    </span>
-                                  </span>
-                                ) : (
-                                  <span className="text-slate-400">0</span>
-                                )}
-                              </td>
-                            </>
-                          )}
-                          {stockScopeTab !== 'store' && (
-                            <>
-                              <td className="py-2 pr-3 text-right font-mono tabular-nums text-slate-600">
-                                {deptMetrics.opening}
-                              </td>
-                              <td className="py-2 pr-3 text-right font-mono tabular-nums text-emerald-700">
-                                +{deptMetrics.received}
-                              </td>
-                              <td className="py-2 pr-3 text-right font-mono tabular-nums text-rose-700">
-                                -{deptMetrics.sold}
-                              </td>
-                              <td className="py-2 pr-3 text-right font-mono tabular-nums font-bold text-[#0B192C]">
-                                {deptMetrics.balance} {item.unit}
-                                <span className="block text-[10px] font-normal text-slate-400">
-                                  min {deptReorder}
-                                </span>
-                              </td>
-                            </>
-                          )}
-                          <td className="py-2 pr-3 text-right">
-                            {lowStore || lowDept ? (
-                              <span className="text-rose-700 font-semibold">
-                                {lowStore && lowDept
-                                  ? 'Low Store & Dept'
-                                  : lowStore
-                                    ? 'Low Store'
-                                    : 'Low Dept'}
+                        <React.Fragment key={item.id}>
+                          <tr className={`h-10 ${isVoided ? 'bg-rose-50/30 opacity-75' : ''}`}>
+                            <td className="py-2 pr-3 font-mono text-slate-500">{item.sku}</td>
+                            <td className="py-2 pr-3 font-medium text-[#0B192C]">
+                              <span className={isVoided ? 'line-through text-slate-400' : ''}>
+                                {item.name}
                               </span>
-                            ) : (
-                              <span className="text-emerald-700 font-medium">Nominal</span>
+                              {isVoided && (
+                                <span className="block text-[10px] font-semibold text-rose-700">
+                                  Audit Voided
+                                </span>
+                              )}
+                              {isFlagged && (
+                                <span className="block text-[10px] font-semibold text-amber-700">
+                                  Flagged (Audit Void)
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2 pr-3 text-slate-600">{item.department}</td>
+                            {stockScopeTab !== 'department' && (
+                              <>
+                                <td className="py-2 pr-3 text-right font-mono tabular-nums font-bold text-[#0B192C]">
+                                  {storeVal} {item.unit}
+                                  <span className="block text-[10px] font-normal text-slate-400">
+                                    min {item.reorderLevel}
+                                  </span>
+                                </td>
+                                <td className="py-2 pr-3 text-right font-mono tabular-nums">
+                                  {pendInfo && pendInfo.totalPendingQty > 0 ? (
+                                    <span
+                                      className="text-amber-700 font-semibold"
+                                      title="Pending (unapproved) releases do not reduce Central Store balance"
+                                    >
+                                      {pendInfo.totalPendingQty} {item.unit}
+                                      <span className="block text-[10px] font-normal text-amber-600">
+                                        Pending (Not Deducted)
+                                      </span>
+                                    </span>
+                                  ) : (
+                                    <span className="text-slate-400">0</span>
+                                  )}
+                                </td>
+                              </>
                             )}
-                          </td>
-                          <td className="py-2 text-right">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedBinItemId(item.id);
-                                setBinFilterMode('all');
-                                setInvSectionTab('bincards');
-                              }}
-                              className="px-2 py-1 border border-slate-300 rounded text-[11px] font-semibold text-[#0B192C] hover:bg-slate-50 whitespace-nowrap cursor-pointer"
-                            >
-                              Bin Card
-                            </button>
-                          </td>
-                        </tr>
+                            {stockScopeTab !== 'store' && (
+                              <>
+                                <td className="py-2 pr-3 text-right font-mono tabular-nums text-slate-600">
+                                  {deptMetrics.opening}
+                                </td>
+                                <td className="py-2 pr-3 text-right font-mono tabular-nums text-emerald-700">
+                                  +{deptMetrics.received}
+                                </td>
+                                <td className="py-2 pr-3 text-right font-mono tabular-nums text-rose-700">
+                                  -{deptMetrics.sold}
+                                </td>
+                                <td className="py-2 pr-3 text-right font-mono tabular-nums font-bold text-[#0B192C]">
+                                  {deptMetrics.balance} {item.unit}
+                                  <span className="block text-[10px] font-normal text-slate-400">
+                                    min {deptReorder}
+                                  </span>
+                                </td>
+                              </>
+                            )}
+                            <td className="py-2 pr-3 text-right">
+                              {lowStore || lowDept ? (
+                                <span className="text-rose-700 font-semibold">
+                                  {lowStore && lowDept
+                                    ? 'Low Store & Dept'
+                                    : lowStore
+                                      ? 'Low Store'
+                                      : 'Low Dept'}
+                                </span>
+                              ) : (
+                                <span className="text-emerald-700 font-medium">Nominal</span>
+                              )}
+                            </td>
+                            <td className="py-2 text-right whitespace-nowrap space-x-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedBinItemId(item.id);
+                                  setBinFilterMode('all');
+                                  setInvSectionTab('bincards');
+                                }}
+                                className="px-2 py-1 border border-slate-300 rounded text-[11px] font-semibold text-[#0B192C] hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                              >
+                                Bin Card
+                              </button>
+                              {!isVoided && !isFlagged && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    setFlagInvId(isFlagging ? null : item.id);
+                                    setFlagInvReason('');
+                                  }}
+                                  className="px-2 py-1 border border-rose-300 rounded text-[11px] font-semibold text-rose-700 hover:bg-rose-50 whitespace-nowrap cursor-pointer"
+                                >
+                                  Flag Void
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                          {isFlagging && (
+                            <tr className="bg-rose-50/70">
+                              <td colSpan={colCount} className="px-3 py-2.5">
+                                <div className="flex flex-wrap items-center gap-2 text-xs">
+                                  <span className="font-semibold text-rose-900">
+                                    Audit Void Reason ({item.sku}):
+                                  </span>
+                                  <input
+                                    type="text"
+                                    value={flagInvReason}
+                                    onChange={(e) => setFlagInvReason(e.target.value)}
+                                    placeholder="Mandatory reason for flagging this stock SKU for Audit Void..."
+                                    className="flex-1 min-w-[200px] h-8 px-2.5 border border-rose-300 rounded bg-white"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => handleFlagInventoryVoid(item)}
+                                    className="h-8 px-3 bg-rose-700 hover:bg-rose-800 text-white font-semibold rounded cursor-pointer whitespace-nowrap"
+                                  >
+                                    Submit to Auditor
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setFlagInvId(null);
+                                      setFlagInvReason('');
+                                    }}
+                                    className="h-8 px-2 text-slate-600 cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
                       );
                     })}
                   </tbody>

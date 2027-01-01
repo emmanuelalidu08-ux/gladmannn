@@ -566,13 +566,9 @@ export function registerModuleRoutes(
   // ---------------------------------------------------------------------------
   router.post(
     '/staff/maintenance/generators',
-    requireStaff(['Super Administrator', 'Administrator', 'Supervisor']),
+    requireStaff(['Auditor']),
     async (req: AuthedRequest, res) => {
       const actor = req.staffUser!;
-      if (actor.role === 'Supervisor' && actor.supervisorUnit !== 'Maintenance & Utilities') {
-        res.status(403).json({ error: 'Only Maintenance & Utilities Supervisor or Admin can register generators.' });
-        return;
-      }
       const { name, ratedCapacityKva, fuelConsumptionLph, tankCapacityLiters, currentTankLiters, status, notes } =
         req.body ?? {};
       const cleanName = sanitizePlainText(name, 100);
@@ -622,14 +618,24 @@ export function registerModuleRoutes(
 
   router.patch(
     '/staff/maintenance/generators/:id',
-    requireStaff(['Super Administrator', 'Administrator', 'Supervisor']),
+    requireStaff(['Auditor', 'Super Administrator', 'Administrator', 'Supervisor']),
     async (req: AuthedRequest, res) => {
       const actor = req.staffUser!;
-      if (actor.role === 'Supervisor' && actor.supervisorUnit !== 'Maintenance & Utilities') {
-        res.status(403).json({ error: 'Only Maintenance & Utilities Supervisor or Admin can update generators.' });
+      const { name, ratedCapacityKva, fuelConsumptionLph, tankCapacityLiters, status, notes } = req.body ?? {};
+      const editsSpecs =
+        name !== undefined ||
+        ratedCapacityKva !== undefined ||
+        fuelConsumptionLph !== undefined ||
+        tankCapacityLiters !== undefined ||
+        notes !== undefined;
+      if (editsSpecs && actor.role !== 'Auditor') {
+        res.status(403).json({ error: 'Editing generator specifications is restricted to the Audit Dashboard (Auditor).' });
         return;
       }
-      const { name, ratedCapacityKva, fuelConsumptionLph, tankCapacityLiters, status, notes } = req.body ?? {};
+      if (actor.role === 'Supervisor' && actor.supervisorUnit !== 'Maintenance & Utilities') {
+        res.status(403).json({ error: 'Only Maintenance & Utilities Supervisor or Auditor can update generator status.' });
+        return;
+      }
       try {
         const generator = await withTransaction((db) => {
           const target = (db.generators || []).find((g) => g.id === req.params.id);
@@ -824,15 +830,21 @@ export function registerModuleRoutes(
   // ---------------------------------------------------------------------------
   router.post(
     '/staff/maintenance/store/items',
-    requireStaff(['Super Administrator', 'Administrator', 'Supervisor']),
+    requireStaff(['Auditor', 'Super Administrator', 'Administrator', 'Supervisor']),
     async (req: AuthedRequest, res) => {
       const actor = req.staffUser!;
-      if (actor.role === 'Supervisor' && actor.supervisorUnit !== 'Maintenance & Utilities') {
-        res.status(403).json({ error: 'Only Maintenance & Utilities Supervisor or Admin can manage Maintenance Store items.' });
-        return;
-      }
       const { id, name, category, unit, currentStock, reorderLevel, unitCostNgn, location, supplierName, notes } =
         req.body ?? {};
+      if (id && actor.role !== 'Auditor') {
+        res.status(403).json({
+          error: 'Editing Maintenance Store items has been moved to the Audit Dashboard (Auditor only). Flag the item with a reason for Audit Void instead.',
+        });
+        return;
+      }
+      if (!id && actor.role === 'Supervisor' && actor.supervisorUnit !== 'Maintenance & Utilities') {
+        res.status(403).json({ error: 'Only Maintenance & Utilities Supervisor, Auditor, or Admin can add Maintenance Store items.' });
+        return;
+      }
       const cleanName = sanitizePlainText(name, 120);
       if (!cleanName || !MAINTENANCE_STORE_CATEGORIES.includes(category)) {
         res.status(400).json({ error: 'Item name and a valid Maintenance Store category are required.' });
@@ -849,12 +861,24 @@ export function registerModuleRoutes(
             existing.name = cleanName;
             existing.category = category;
             existing.unit = sanitizePlainText(unit || existing.unit, 30);
+            // Stock count cannot be directly edited; stock changes only via Receipts, Issues, or Approved Voids.
             existing.reorderLevel = Math.max(0, Number(reorderLevel ?? existing.reorderLevel));
             existing.unitCostNgn = Math.max(0, Math.round(Number(unitCostNgn ?? existing.unitCostNgn)));
             existing.location = sanitizePlainText(location ?? existing.location, 100);
             existing.supplierName = sanitizePlainText(supplierName ?? existing.supplierName, 120);
             existing.notes = sanitizePlainText(notes ?? existing.notes, 240);
             existing.updatedAt = nowIso;
+            recordSecurityAudit(db, {
+              actorStaffId: actor.id,
+              actorName: actor.name,
+              actorRole: actor.role,
+              branchId: existing.branchId || actor.branchId || 'br_vi',
+              action: 'Maintenance Store Item Metadata Updated (Audit)',
+              resourceType: 'MaintenanceStoreItem',
+              resourceId: existing.sku,
+              summary: `Auditor ${actor.name} updated Maintenance Store item ${existing.sku} (${existing.name}).`,
+              ipAddress: req.ip,
+            });
             return existing;
           }
 
@@ -898,8 +922,14 @@ export function registerModuleRoutes(
       }
       const { itemId, movementType, quantity, unitCostNgn, issuedTo, supplierName, purchaseRequestRef, notes } =
         req.body ?? {};
-      if (!['Receipt', 'Issue', 'Purchase Receipt', 'Adjustment'].includes(movementType)) {
-        res.status(400).json({ error: 'Valid movementType is required (Receipt, Purchase Receipt, Issue, or Adjustment).' });
+      if (movementType === 'Adjustment') {
+        res.status(403).json({
+          error: 'Direct stock adjustments are disabled across all branches. Flag the item with a reason for Audit Void review instead.',
+        });
+        return;
+      }
+      if (!['Receipt', 'Issue', 'Purchase Receipt'].includes(movementType)) {
+        res.status(400).json({ error: 'Valid movementType is required (Receipt, Purchase Receipt, or Issue).' });
         return;
       }
       const qty = Number(quantity);
@@ -1017,31 +1047,17 @@ export function registerModuleRoutes(
         return;
       }
 
+      if (id) {
+        res.status(403).json({
+          error: 'Direct editing of inventory or stock is disabled for all staff in every branch. Flag the item with a reason for Audit Void review instead.',
+        });
+        return;
+      }
+
       try {
         const item = await withTransaction((db) => {
           if (!Array.isArray(db.housekeepingInventoryItems)) db.housekeepingInventoryItems = [];
           const nowIso = new Date().toISOString();
-
-          if (id) {
-            const existing = db.housekeepingInventoryItems.find((i) => i.id === id);
-            if (!existing) throw new Error('Housekeeping inventory item not found.');
-            existing.name = cleanName;
-            existing.category = category;
-            existing.unit = sanitizePlainText(unit || existing.unit, 30);
-            existing.storeStock = Math.max(0, Math.round(Number(storeStock ?? existing.storeStock)));
-            existing.inUseStock = Math.max(0, Math.round(Number(inUseStock ?? existing.inUseStock)));
-            existing.damagedStock = Math.max(0, Math.round(Number(damagedStock ?? existing.damagedStock)));
-            existing.totalStock = existing.storeStock + existing.inUseStock + existing.damagedStock;
-            existing.reorderLevel = Math.max(0, Math.round(Number(reorderLevel ?? existing.reorderLevel)));
-            existing.unitValueNgn = Math.max(0, Math.round(Number(unitValueNgn ?? existing.unitValueNgn)));
-            if (['Good', 'Fair', 'Needs Replacement'].includes(condition)) {
-              existing.condition = condition;
-            }
-            existing.location = sanitizePlainText(location ?? existing.location, 120);
-            existing.notes = sanitizePlainText(notes ?? existing.notes, 240);
-            existing.updatedAt = nowIso;
-            return existing;
-          }
 
           const sStock = Math.max(0, Math.round(Number(storeStock || 0)));
           const uStock = Math.max(0, Math.round(Number(inUseStock || 0)));
@@ -1088,56 +1104,10 @@ export function registerModuleRoutes(
       'General Manager',
       'Supervisor',
     ]),
-    async (req: AuthedRequest, res) => {
-      const actor = req.staffUser!;
-      const { itemId, action, quantity } = req.body ?? {};
-      const qty = Math.round(Number(quantity));
-      if (!Number.isFinite(qty) || qty <= 0) {
-        res.status(400).json({ error: 'Quantity must be a positive whole number.' });
-        return;
-      }
-
-      try {
-        const item = await withTransaction((db) => {
-          const target = (db.housekeepingInventoryItems || []).find((i) => i.id === itemId);
-          if (!target) throw new Error('Housekeeping item not found.');
-          switch (action) {
-            case 'restock':
-              target.storeStock += qty;
-              break;
-            case 'issue_to_rooms':
-              if (qty > target.storeStock) throw new Error(`Only ${target.storeStock} ${target.unit} in store.`);
-              target.storeStock -= qty;
-              target.inUseStock += qty;
-              break;
-            case 'return_to_store':
-              if (qty > target.inUseStock) throw new Error(`Only ${target.inUseStock} ${target.unit} in rooms/use.`);
-              target.inUseStock -= qty;
-              target.storeStock += qty;
-              break;
-            case 'mark_damaged_from_use':
-              if (qty > target.inUseStock) throw new Error(`Only ${target.inUseStock} ${target.unit} in rooms/use.`);
-              target.inUseStock -= qty;
-              target.damagedStock += qty;
-              break;
-            case 'mark_damaged_from_store':
-              if (qty > target.storeStock) throw new Error(`Only ${target.storeStock} ${target.unit} in store.`);
-              target.storeStock -= qty;
-              target.damagedStock += qty;
-              break;
-            default:
-              throw new Error('Invalid housekeeping adjustment action.');
-          }
-          target.totalStock = target.storeStock + target.inUseStock + target.damagedStock;
-          target.updatedAt = new Date().toISOString();
-          return target;
-        });
-        res.json({ item });
-      } catch (err) {
-        res.status(400).json({
-          error: err instanceof Error ? err.message : 'Unable to adjust housekeeping stock.',
-        });
-      }
+    async (_req: AuthedRequest, res) => {
+      res.status(403).json({
+        error: 'Direct inventory/stock adjustments are disabled for all staff in every branch. Flag the item with a reason for Audit Void review, or submit a Write-Off Request.',
+      });
     }
   );
 

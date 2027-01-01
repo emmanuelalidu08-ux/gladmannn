@@ -143,7 +143,7 @@ function formatSurchargeRateLabel(
   return 'None';
 }
 
-function pushStaffNotification(
+export function pushStaffNotification(
   db: HotelDatabase,
   params: {
     branchId: string;

@@ -794,6 +794,10 @@ export interface InventoryItem {
   reorderLevel: number;
   departmentReorderLevel?: number;
   unitCostNgn: number;
+  voidStatus?: 'None' | 'Flagged for Void' | 'Voided';
+  voidReason?: string;
+  voidedByName?: string;
+  voidedAt?: string;
 }
 
 export type RequisitionLineStatus = 'Pending' | 'Released' | 'Rejected';
@@ -1259,6 +1263,10 @@ export interface FuelLedgerEntry {
   auditorVerified: boolean;
   auditorVerifiedByName?: string | null;
   auditorVerifiedAt?: string | null;
+  voidStatus?: 'None' | 'Flagged for Void' | 'Voided';
+  voidReason?: string;
+  voidedByName?: string;
+  voidedAt?: string;
   createdAt: string;
 }
 
@@ -1288,6 +1296,10 @@ export interface MaintenanceStoreItem {
   location: string;
   supplierName: string;
   notes: string;
+  voidStatus?: 'None' | 'Flagged for Void' | 'Voided';
+  voidReason?: string;
+  voidedByName?: string;
+  voidedAt?: string;
   updatedAt: string;
 }
 
@@ -1341,6 +1353,10 @@ export interface HousekeepingInventoryItem {
   condition: 'Good' | 'Fair' | 'Needs Replacement';
   location: string;
   notes: string;
+  voidStatus?: 'None' | 'Flagged for Void' | 'Voided';
+  voidReason?: string;
+  voidedByName?: string;
+  voidedAt?: string;
   updatedAt: string;
 }
 
@@ -1374,7 +1390,7 @@ export interface LedgerTransaction {
   txRef: string;
   dateLagos: string;
   department: DepartmentName;
-  salesPoint: SalesPointName;
+  salesPoint: SalesPointName | 'Central Store';
   txType: 'Revenue' | 'Refund' | 'Discount' | 'Expense' | 'Purchase Commitment' | 'Void';
   paymentMethod: PaymentMethod;
   amountNgn: number;
@@ -1628,15 +1644,26 @@ export interface PosCatalogChangeLog {
   createdAt: string;
 }
 
+export type VoidSourceType =
+  | 'POS'
+  | 'Laundry'
+  | 'Front Desk'
+  | 'Inventory'
+  | 'Maintenance Store'
+  | 'Housekeeping Inventory'
+  | 'Fuel Ledger';
+
 export interface VoidRequest {
   id: string;
   branchId?: string;
   voidRef: string;
-  sourceType: 'POS' | 'Laundry' | 'Front Desk';
+  sourceType: VoidSourceType;
+  voidScope?: 'Sale' | 'Non-Sale';
+  approvalAuthority?: 'Accountant (Finance Void)' | 'Auditor (Audit Void)';
   sourceId: string;
   sourceRef: string;
   department: DepartmentName;
-  salesPoint: SalesPointName;
+  salesPoint: SalesPointName | 'Central Store';
   amountNgn: number;
   paymentMethod: PaymentMethod;
   flagReason: string;

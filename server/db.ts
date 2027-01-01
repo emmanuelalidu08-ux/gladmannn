@@ -1313,7 +1313,10 @@ export function getManagementSnapshot(viewer?: StaffUser): ManagementStateSnapsh
       posTerminals: branchFiltered.posTerminals.filter((t) => allowedPoints.includes(t.salesPoint)),
       posCatalogLogs: [],
       voidRequests: branchFiltered.voidRequests.filter(
-        (vr) => vr.department === waiterDept && allowedPoints.includes(vr.salesPoint)
+        (vr) =>
+          vr.department === waiterDept &&
+          vr.salesPoint !== 'Central Store' &&
+          allowedPoints.includes(vr.salesPoint)
       ),
       activityLogs: branchFiltered.activityLogs.filter((a) => a.department === waiterDept),
     };

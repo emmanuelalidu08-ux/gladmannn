@@ -1,8 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowRightLeft,
   CheckCircle2,
+  Flag,
   PackagePlus,
   Plus,
   Trash2,
@@ -70,7 +70,6 @@ export const HousekeepingInventoryView: React.FC<HousekeepingInventoryViewProps>
 
   const [catFilter, setCatFilter] = useState<string>('All');
   const [search, setSearch] = useState('');
-  const [editingId, setEditingId] = useState<string | null>(null);
   const [itemForm, setItemForm] = useState({
     name: '',
     category: 'Linen & Bedding' as HousekeepingItemCategory,
@@ -85,20 +84,8 @@ export const HousekeepingInventoryView: React.FC<HousekeepingInventoryViewProps>
     notes: '',
   });
 
-  const [adjustState, setAdjustState] = useState<{
-    itemId: string;
-    action:
-      | 'restock'
-      | 'issue_to_rooms'
-      | 'return_to_store'
-      | 'mark_damaged_from_use'
-      | 'mark_damaged_from_store';
-    quantity: number;
-  }>({
-    itemId: items[0]?.id || '',
-    action: 'issue_to_rooms',
-    quantity: 1,
-  });
+  const [flagItemId, setFlagItemId] = useState<string | null>(null);
+  const [flagReason, setFlagReason] = useState('');
 
   const [writeOffForm, setWriteOffForm] = useState({
     itemId: items[0]?.id || '',
@@ -141,7 +128,6 @@ export const HousekeepingInventoryView: React.FC<HousekeepingInventoryViewProps>
     setFeedback(null);
     try {
       await api.saveHousekeepingItem({
-        ...(editingId ? { id: editingId } : {}),
         name: itemForm.name.trim(),
         category: itemForm.category,
         unit: itemForm.unit.trim() || 'pcs',
@@ -155,7 +141,6 @@ export const HousekeepingInventoryView: React.FC<HousekeepingInventoryViewProps>
         notes: itemForm.notes.trim(),
       });
       await onRefresh();
-      setEditingId(null);
       setItemForm({
         name: '',
         category: 'Linen & Bedding',
@@ -171,7 +156,7 @@ export const HousekeepingInventoryView: React.FC<HousekeepingInventoryViewProps>
       });
       setFeedback({
         type: 'ok',
-        text: editingId ? 'Housekeeping inventory item updated.' : 'New housekeeping item recorded.',
+        text: 'New housekeeping item recorded.',
       });
     } catch (err) {
       setFeedback({
@@ -183,20 +168,33 @@ export const HousekeepingInventoryView: React.FC<HousekeepingInventoryViewProps>
     }
   };
 
-  const handleAdjust = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const targetId = adjustState.itemId || items[0]?.id;
-    if (!targetId) return;
+  const handleFlagVoid = async (it: HousekeepingInventoryItem) => {
+    if (flagReason.trim().length < 4) {
+      setFeedback({
+        type: 'err',
+        text: 'Provide a clear reason (minimum 4 characters) to flag this item for Audit Void.',
+      });
+      return;
+    }
     setBusy(true);
     setFeedback(null);
     try {
-      await api.adjustHousekeepingItem(targetId, adjustState.action, Number(adjustState.quantity));
+      const res = await api.createVoidRequest({
+        sourceType: 'Housekeeping Inventory',
+        sourceId: it.id,
+        flagReason: flagReason.trim(),
+      });
+      setFlagItemId(null);
+      setFlagReason('');
       await onRefresh();
-      setFeedback({ type: 'ok', text: 'Housekeeping stock movement recorded.' });
+      setFeedback({
+        type: 'ok',
+        text: `${it.name} flagged for Audit Void (${res.voidRequest.voidRef}). Routed to the Auditor for review.`,
+      });
     } catch (err) {
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Stock adjustment failed.',
+        text: err instanceof Error ? err.message : 'Unable to flag housekeeping item for void.',
       });
     } finally {
       setBusy(false);
@@ -265,22 +263,6 @@ export const HousekeepingInventoryView: React.FC<HousekeepingInventoryViewProps>
     }
   };
 
-  const loadForEdit = (it: HousekeepingInventoryItem) => {
-    setEditingId(it.id);
-    setItemForm({
-      name: it.name,
-      category: it.category,
-      unit: it.unit,
-      storeStock: it.storeStock,
-      inUseStock: it.inUseStock,
-      damagedStock: it.damagedStock,
-      reorderLevel: it.reorderLevel,
-      unitValueNgn: it.unitValueNgn,
-      condition: it.condition,
-      location: it.location,
-      notes: it.notes,
-    });
-  };
 
   const writeOffQueueSection = (
     <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
@@ -478,8 +460,8 @@ export const HousekeepingInventoryView: React.FC<HousekeepingInventoryViewProps>
 
       {/* Forms Grid */}
       {canRecordInventory && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 text-xs">
-          {/* Add / Edit Item */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 text-xs">
+          {/* Record New Item (Editing locked across all branches) */}
           <form
             onSubmit={handleSaveItem}
             className="bg-white border border-slate-200 rounded-lg p-4 space-y-2.5"
@@ -487,17 +469,11 @@ export const HousekeepingInventoryView: React.FC<HousekeepingInventoryViewProps>
             <div className="flex items-center justify-between border-b border-slate-100 pb-2">
               <span className="inline-flex items-center gap-1.5 font-semibold text-[#0B192C]">
                 <PackagePlus className="w-4 h-4 text-[#A8802B]" />
-                {editingId ? 'Edit Inventory Item' : 'Record Linen / Asset / Amenity'}
+                Record New Linen / Asset / Amenity
               </span>
-              {editingId && (
-                <button
-                  type="button"
-                  onClick={() => setEditingId(null)}
-                  className="text-[11px] text-slate-500 underline cursor-pointer"
-                >
-                  Cancel
-                </button>
-              )}
+              <span className="text-[10px] font-medium text-slate-500">
+                Stock editing locked — flag below for Audit Void
+              </span>
             </div>
             <input
               type="text"
@@ -618,73 +594,7 @@ export const HousekeepingInventoryView: React.FC<HousekeepingInventoryViewProps>
               className="w-full h-9 bg-[#0B192C] hover:bg-[#132844] text-white font-semibold rounded cursor-pointer inline-flex items-center justify-center gap-1"
             >
               <Plus className="w-3.5 h-3.5" />
-              {editingId ? 'Save Changes' : 'Add Housekeeping Item'}
-            </button>
-          </form>
-
-          {/* Quick Stock Movement */}
-          <form
-            onSubmit={handleAdjust}
-            className="bg-white border border-slate-200 rounded-lg p-4 space-y-2.5"
-          >
-            <div className="flex items-center gap-1.5 border-b border-slate-100 pb-2 font-semibold text-[#0B192C]">
-              <ArrowRightLeft className="w-4 h-4 text-[#A8802B]" />
-              Quick Stock Movement
-            </div>
-            <select
-              required
-              value={adjustState.itemId || items[0]?.id || ''}
-              onChange={(e) => setAdjustState({ ...adjustState, itemId: e.target.value })}
-              className="w-full h-9 px-2 border border-slate-300 rounded bg-white"
-            >
-              {items.length === 0 ? (
-                <option value="">No items yet</option>
-              ) : (
-                items.map((it) => (
-                  <option key={it.id} value={it.id}>
-                    {it.name} (Store: {it.storeStock} · Use: {it.inUseStock} · Dmg: {it.damagedStock})
-                  </option>
-                ))
-              )}
-            </select>
-            <select
-              value={adjustState.action}
-              onChange={(e) =>
-                setAdjustState({
-                  ...adjustState,
-                  action: e.target.value as typeof adjustState.action,
-                })
-              }
-              className="w-full h-9 px-2 border border-slate-300 rounded bg-white"
-            >
-              <option value="restock">Restock into Store (+Store)</option>
-              <option value="issue_to_rooms">Issue to Rooms (Store → In Use)</option>
-              <option value="return_to_store">Return to Store (In Use → Store)</option>
-              <option value="mark_damaged_from_use">Mark Damaged from Rooms</option>
-              <option value="mark_damaged_from_store">Mark Damaged from Store</option>
-            </select>
-            <div>
-              <label className="text-[10px] text-slate-500 block">Quantity</label>
-              <input
-                type="number"
-                min={1}
-                required
-                value={adjustState.quantity}
-                onChange={(e) =>
-                  setAdjustState({ ...adjustState, quantity: Math.max(1, Number(e.target.value)) })
-                }
-                className="w-full h-9 px-2.5 border border-slate-300 rounded font-mono"
-              />
-            </div>
-            <p className="text-[11px] text-slate-500 pt-1">
-              Move linens, pillows, beds, tables, or guest amenities cleanly between store, rooms, and the damaged pool before submitting write-offs.
-            </p>
-            <button
-              type="submit"
-              disabled={busy || items.length === 0}
-              className="w-full h-9 bg-[#0B192C] hover:bg-[#132844] text-white font-semibold rounded cursor-pointer"
-            >
-              Record Movement
+              Add Housekeeping Item
             </button>
           </form>
 
@@ -819,7 +729,7 @@ export const HousekeepingInventoryView: React.FC<HousekeepingInventoryViewProps>
                 <th className="py-2.5 px-3 font-semibold text-right">Written Off</th>
                 <th className="py-2.5 px-3 font-semibold text-right">Unit Value</th>
                 <th className="py-2.5 px-3 font-semibold">Condition</th>
-                {canRecordInventory && <th className="py-2.5 px-4 text-right font-semibold">Edit</th>}
+                <th className="py-2.5 px-4 text-right font-semibold">Audit Void</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -832,65 +742,121 @@ export const HousekeepingInventoryView: React.FC<HousekeepingInventoryViewProps>
               ) : (
                 filteredItems.map((it) => {
                   const lowStock = it.storeStock <= it.reorderLevel;
+                  const isFlagging = flagItemId === it.id;
+                  const isVoided = it.voidStatus === 'Voided';
+                  const isFlagged = it.voidStatus === 'Flagged for Void';
                   return (
-                    <tr key={it.id} className="hover:bg-slate-50">
-                      <td className="py-2.5 px-4">
-                        <p className="font-semibold text-[#0B192C]">{it.name}</p>
-                        <p className="text-[11px] font-mono text-slate-500">
-                          {it.code} · {it.location}
-                        </p>
-                      </td>
-                      <td className="py-2.5 px-3 text-slate-600">{it.category}</td>
-                      <td
-                        className={`py-2.5 px-3 text-right font-mono tabular-nums font-semibold ${
-                          lowStock ? 'text-rose-700' : 'text-emerald-700'
-                        }`}
-                      >
-                        {it.storeStock} {it.unit}
-                        {lowStock && (
-                          <AlertTriangle className="inline w-3 h-3 ml-1 text-rose-600" />
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums">
-                        {it.inUseStock}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-amber-700">
-                        {it.damagedStock}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-[#0B192C]">
-                        {it.totalStock}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-500">
-                        {it.writtenOffTotal}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums">
-                        {formatNgn(it.unitValueNgn)}
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <span
-                          className={`font-semibold ${
-                            it.condition === 'Good'
-                              ? 'text-emerald-700'
-                              : it.condition === 'Fair'
-                                ? 'text-amber-700'
-                                : 'text-rose-700'
+                    <React.Fragment key={it.id}>
+                      <tr className={`hover:bg-slate-50 ${isVoided ? 'bg-rose-50/30 opacity-75' : ''}`}>
+                        <td className="py-2.5 px-4">
+                          <p className={`font-semibold text-[#0B192C] ${isVoided ? 'line-through text-slate-400' : ''}`}>
+                            {it.name}
+                          </p>
+                          <p className="text-[11px] font-mono text-slate-500">
+                            {it.code} · {it.location}
+                          </p>
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-600">{it.category}</td>
+                        <td
+                          className={`py-2.5 px-3 text-right font-mono tabular-nums font-semibold ${
+                            lowStock ? 'text-rose-700' : 'text-emerald-700'
                           }`}
                         >
-                          {it.condition}
-                        </span>
-                      </td>
-                      {canRecordInventory && (
-                        <td className="py-2.5 px-4 text-right">
-                          <button
-                            type="button"
-                            onClick={() => loadForEdit(it)}
-                            className="px-2.5 py-1 border border-slate-300 rounded text-[11px] hover:bg-slate-100 cursor-pointer"
-                          >
-                            Edit
-                          </button>
+                          {it.storeStock} {it.unit}
+                          {lowStock && (
+                            <AlertTriangle className="inline w-3 h-3 ml-1 text-rose-600" />
+                          )}
                         </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                          {it.inUseStock}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-amber-700">
+                          {it.damagedStock}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-[#0B192C]">
+                          {it.totalStock}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-500">
+                          {it.writtenOffTotal}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                          {formatNgn(it.unitValueNgn)}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <span
+                            className={`font-semibold ${
+                              it.condition === 'Good'
+                                ? 'text-emerald-700'
+                                : it.condition === 'Fair'
+                                  ? 'text-amber-700'
+                                  : 'text-rose-700'
+                            }`}
+                          >
+                            {it.condition}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                          {isVoided ? (
+                            <span className="text-[11px] font-semibold text-rose-700">
+                              Audit Voided
+                            </span>
+                          ) : isFlagged ? (
+                            <span className="text-[11px] font-semibold text-amber-700">
+                              Flagged (Audit Void)
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => {
+                                setFlagItemId(isFlagging ? null : it.id);
+                                setFlagReason('');
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 border border-rose-300 text-rose-700 rounded text-[11px] font-semibold hover:bg-rose-50 cursor-pointer whitespace-nowrap"
+                            >
+                              <Flag className="w-3 h-3" />
+                              Flag for Audit Void
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                      {isFlagging && (
+                        <tr className="bg-rose-50/70">
+                          <td colSpan={10} className="px-4 py-3">
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              <span className="font-semibold text-rose-900">
+                                Audit Void Reason for {it.name}:
+                              </span>
+                              <input
+                                type="text"
+                                value={flagReason}
+                                onChange={(e) => setFlagReason(e.target.value)}
+                                placeholder="Explain why this stock item should be voided by Auditor..."
+                                className="flex-1 min-w-[220px] h-8 px-2.5 border border-rose-300 rounded bg-white"
+                              />
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => handleFlagVoid(it)}
+                                className="h-8 px-3 bg-rose-700 hover:bg-rose-800 text-white font-semibold rounded cursor-pointer whitespace-nowrap"
+                              >
+                                Submit to Auditor
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setFlagItemId(null);
+                                  setFlagReason('');
+                                }}
+                                className="h-8 px-2.5 text-slate-600 cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
                       )}
-                    </tr>
+                    </React.Fragment>
                   );
                 })
               )}

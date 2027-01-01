@@ -24,6 +24,8 @@ interface MaintenanceGeneratorsAndStoreProps {
   state: ManagementStateSnapshot;
   user: StaffUser;
   onRefresh: () => Promise<void>;
+  /** When true (inside Audit Dashboard), enables Add/Edit Generator and Edit Store Item controls exclusively for Auditor. */
+  auditMode?: boolean;
 }
 
 const STORE_CATEGORIES: MaintenanceStoreCategory[] = [
@@ -44,14 +46,17 @@ export const MaintenanceGeneratorsAndStore: React.FC<MaintenanceGeneratorsAndSto
   state,
   user,
   onRefresh,
+  auditMode = false,
 }) => {
   const today = getLagosToday();
+  const isAuditor = user.role === 'Auditor';
+  const canManageRegistry = auditMode && isAuditor;
   const canEdit =
-    user.role === 'Super Administrator' ||
-    user.role === 'Administrator' ||
-    user.role === 'General Manager' ||
-    (user.role === 'Supervisor' && user.supervisorUnit === 'Maintenance & Utilities');
-  const isAuditor = user.role === 'Auditor' || user.role === 'Super Administrator';
+    !auditMode &&
+    (user.role === 'Super Administrator' ||
+      user.role === 'Administrator' ||
+      user.role === 'General Manager' ||
+      (user.role === 'Supervisor' && user.supervisorUnit === 'Maintenance & Utilities'));
 
   const generators = state.generators || [];
   const fuelLedger = state.fuelLedger || [];
@@ -103,7 +108,7 @@ export const MaintenanceGeneratorsAndStore: React.FC<MaintenanceGeneratorsAndSto
   });
   const [moveForm, setMoveForm] = useState({
     itemId: storeItems[0]?.id || '',
-    movementType: 'Receipt' as 'Receipt' | 'Issue' | 'Purchase Receipt' | 'Adjustment',
+    movementType: 'Receipt' as 'Receipt' | 'Issue' | 'Purchase Receipt',
     quantity: 1,
     unitCostNgn: '',
     issuedTo: '',
@@ -111,6 +116,10 @@ export const MaintenanceGeneratorsAndStore: React.FC<MaintenanceGeneratorsAndSto
     purchaseRequestRef: '',
     notes: '',
   });
+  const [editingGenId, setEditingGenId] = useState<string | null>(null);
+  const [flaggingStoreId, setFlaggingStoreId] = useState<string | null>(null);
+  const [flaggingFuelId, setFlaggingFuelId] = useState<string | null>(null);
+  const [flagReason, setFlagReason] = useState('');
 
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -136,20 +145,33 @@ export const MaintenanceGeneratorsAndStore: React.FC<MaintenanceGeneratorsAndSto
   const lowStockCount = storeItems.filter((i) => i.currentStock <= i.reorderLevel).length;
   const totalStoreValue = storeItems.reduce((s, i) => s + i.currentStock * i.unitCostNgn, 0);
 
-  const handleCreateGenerator = async (e: React.FormEvent) => {
+  const handleSaveGenerator = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canManageRegistry) return;
     setBusy(true);
     setFeedback(null);
     try {
-      await api.createGenerator({
-        name: genForm.name.trim(),
-        ratedCapacityKva: Number(genForm.ratedCapacityKva),
-        fuelConsumptionLph: Number(genForm.fuelConsumptionLph),
-        tankCapacityLiters: Number(genForm.tankCapacityLiters),
-        currentTankLiters: Number(genForm.currentTankLiters || 0),
-        status: genForm.status,
-        notes: genForm.notes.trim(),
-      });
+      if (editingGenId) {
+        await api.updateGenerator(editingGenId, {
+          name: genForm.name.trim(),
+          ratedCapacityKva: Number(genForm.ratedCapacityKva),
+          fuelConsumptionLph: Number(genForm.fuelConsumptionLph),
+          tankCapacityLiters: Number(genForm.tankCapacityLiters),
+          status: genForm.status,
+          notes: genForm.notes.trim(),
+        });
+      } else {
+        await api.createGenerator({
+          name: genForm.name.trim(),
+          ratedCapacityKva: Number(genForm.ratedCapacityKva),
+          fuelConsumptionLph: Number(genForm.fuelConsumptionLph),
+          tankCapacityLiters: Number(genForm.tankCapacityLiters),
+          currentTankLiters: Number(genForm.currentTankLiters || 0),
+          status: genForm.status,
+          notes: genForm.notes.trim(),
+        });
+      }
+      setEditingGenId(null);
       setGenForm({
         name: '',
         ratedCapacityKva: 100,
@@ -161,11 +183,55 @@ export const MaintenanceGeneratorsAndStore: React.FC<MaintenanceGeneratorsAndSto
       });
       setShowAddGen(false);
       await onRefresh();
-      setFeedback({ type: 'ok', text: 'New generator registered with automated fuel rate.' });
+      setFeedback({
+        type: 'ok',
+        text: editingGenId
+          ? 'Generator specifications updated by Audit.'
+          : 'New generator registered in fleet registry by Audit.',
+      });
     } catch (err) {
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Unable to register generator.',
+        text: err instanceof Error ? err.message : 'Unable to save generator.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleFlagForAuditVoid = async (
+    sourceType: 'Maintenance Store' | 'Fuel Ledger',
+    sourceId: string,
+    label: string
+  ) => {
+    const clean = flagReason.trim();
+    if (clean.length < 4) {
+      setFeedback({
+        type: 'err',
+        text: 'Enter a mandatory reason (at least 4 characters) to flag for Audit Void.',
+      });
+      return;
+    }
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await api.createVoidRequest({
+        sourceType,
+        sourceId,
+        flagReason: clean,
+      });
+      setFlaggingStoreId(null);
+      setFlaggingFuelId(null);
+      setFlagReason('');
+      await onRefresh();
+      setFeedback({
+        type: 'ok',
+        text: `Flagged ${label} for Audit Void (${res.voidRequest.voidRef}). Sent to Auditor for review.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to flag record for Audit Void.',
       });
     } finally {
       setBusy(false);
@@ -440,23 +506,46 @@ export const MaintenanceGeneratorsAndStore: React.FC<MaintenanceGeneratorsAndSto
                   </div>
                 </div>
 
-                {canEdit && (
-                  <div className="flex gap-1.5 pt-2 border-t border-slate-100">
-                    {(['Standby', 'Running', 'Maintenance'] as const).map((st) => (
+                {(canEdit || canManageRegistry) && (
+                  <div className="space-y-1.5 pt-2 border-t border-slate-100">
+                    <div className="flex gap-1.5">
+                      {(['Standby', 'Running', 'Maintenance'] as const).map((st) => (
+                        <button
+                          key={st}
+                          type="button"
+                          disabled={busy || g.status === st}
+                          onClick={() => handleToggleGenStatus(g, st)}
+                          className={`flex-1 py-1 text-[10px] font-semibold rounded border cursor-pointer disabled:opacity-50 ${
+                            g.status === st
+                              ? 'bg-[#0B192C] text-white border-[#0B192C]'
+                              : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
+                          }`}
+                        >
+                          {st}
+                        </button>
+                      ))}
+                    </div>
+                    {canManageRegistry && (
                       <button
-                        key={st}
                         type="button"
-                        disabled={busy || g.status === st}
-                        onClick={() => handleToggleGenStatus(g, st)}
-                        className={`flex-1 py-1 text-[10px] font-semibold rounded border cursor-pointer disabled:opacity-50 ${
-                          g.status === st
-                            ? 'bg-[#0B192C] text-white border-[#0B192C]'
-                            : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
-                        }`}
+                        onClick={() => {
+                          setEditingGenId(g.id);
+                          setGenForm({
+                            name: g.name,
+                            ratedCapacityKva: g.ratedCapacityKva,
+                            fuelConsumptionLph: g.fuelConsumptionLph,
+                            tankCapacityLiters: g.tankCapacityLiters,
+                            currentTankLiters: g.currentTankLiters,
+                            status: g.status,
+                            notes: g.notes || '',
+                          });
+                          setShowAddGen(true);
+                        }}
+                        className="w-full py-1 text-[10px] font-semibold border border-slate-300 rounded text-[#0B192C] hover:bg-slate-50 cursor-pointer"
                       >
-                        {st}
+                        Edit Generator Specs (Audit)
                       </button>
-                    ))}
+                    )}
                   </div>
                 )}
               </div>
@@ -464,17 +553,20 @@ export const MaintenanceGeneratorsAndStore: React.FC<MaintenanceGeneratorsAndSto
           })}
         </div>
 
-        {/* Add Generator Drawer */}
-        {canEdit && (
+        {/* Add / Edit Generator Drawer — Strictly Audit Dashboard (Auditor) */}
+        {canManageRegistry ? (
           <div className="bg-white border border-slate-200 rounded-lg p-4 text-xs">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 font-semibold text-[#0B192C]">
                 <Zap className="w-4 h-4 text-[#A8802B]" />
-                Generator Fleet Registry ({generators.length} Units)
+                Generator Fleet Registry — Audit Controlled ({generators.length} Units)
               </div>
               <button
                 type="button"
-                onClick={() => setShowAddGen((v) => !v)}
+                onClick={() => {
+                  if (showAddGen && editingGenId) setEditingGenId(null);
+                  setShowAddGen((v) => !v);
+                }}
                 className="inline-flex items-center gap-1 px-3 py-1.5 border border-slate-300 rounded font-semibold text-[#0B192C] hover:bg-slate-50 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
@@ -483,7 +575,7 @@ export const MaintenanceGeneratorsAndStore: React.FC<MaintenanceGeneratorsAndSto
             </div>
             {showAddGen && (
               <form
-                onSubmit={handleCreateGenerator}
+                onSubmit={handleSaveGenerator}
                 className="mt-4 pt-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 items-end"
               >
                 <div className="lg:col-span-2">
@@ -542,10 +634,16 @@ export const MaintenanceGeneratorsAndStore: React.FC<MaintenanceGeneratorsAndSto
                   disabled={busy}
                   className="h-9 bg-[#0B192C] text-white font-semibold rounded cursor-pointer"
                 >
-                  Save Generator
+                  {editingGenId ? 'Update Generator' : 'Save Generator'}
                 </button>
               </form>
             )}
+          </div>
+        ) : (
+          <div className="bg-slate-50 border border-slate-200 rounded-lg px-4 py-3 text-xs text-slate-600 flex items-center justify-between gap-2">
+            <span>
+              Adding new generators and editing generator specifications are restricted to the <strong className="text-[#0B192C]">Audit Dashboard</strong>.
+            </span>
           </div>
         )}
 
@@ -747,7 +845,8 @@ export const MaintenanceGeneratorsAndStore: React.FC<MaintenanceGeneratorsAndSto
                     </tr>
                   ) : (
                     fuelLedger.map((entry) => (
-                      <tr key={entry.id} className="hover:bg-slate-50">
+                    <React.Fragment key={entry.id}>
+                      <tr className="hover:bg-slate-50">
                         <td className="py-2.5 px-4 font-mono">
                           <span className="font-bold text-[#0B192C] block">{entry.entryRef}</span>
                           <span className="text-[11px] text-slate-500">{entry.logDate}</span>
@@ -782,8 +881,12 @@ export const MaintenanceGeneratorsAndStore: React.FC<MaintenanceGeneratorsAndSto
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold">
                           {formatNgn(entry.totalCostNgn)}
                         </td>
-                        <td className="py-2.5 px-4 text-right whitespace-nowrap">
-                          {entry.auditorVerified ? (
+                        <td className="py-2.5 px-4 text-right whitespace-nowrap space-x-1.5">
+                          {entry.voidStatus === 'Voided' ? (
+                            <span className="text-rose-700 text-[11px] font-semibold">Voided</span>
+                          ) : entry.voidStatus === 'Flagged for Void' ? (
+                            <span className="text-amber-700 text-[11px] font-semibold">Flagged (Audit Void)</span>
+                          ) : entry.auditorVerified ? (
                             <span className="inline-flex items-center gap-1 text-emerald-700 text-[11px] font-semibold">
                               <CheckCircle2 className="w-3.5 h-3.5" />
                               Verified
@@ -800,8 +903,54 @@ export const MaintenanceGeneratorsAndStore: React.FC<MaintenanceGeneratorsAndSto
                           ) : (
                             <span className="text-amber-700 text-[11px]">Pending</span>
                           )}
+                          {!auditMode && entry.voidStatus !== 'Voided' && entry.voidStatus !== 'Flagged for Void' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFlaggingFuelId(flaggingFuelId === entry.id ? null : entry.id);
+                                setFlagReason('');
+                              }}
+                              className="px-2 py-1 border border-amber-300 bg-amber-50/60 text-amber-800 rounded text-[11px] font-semibold hover:bg-amber-100 cursor-pointer"
+                            >
+                              Flag Void
+                            </button>
+                          )}
                         </td>
                       </tr>
+                      {flaggingFuelId === entry.id && (
+                        <tr className="bg-amber-50/60">
+                          <td colSpan={6} className="px-4 py-2.5">
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              <span className="font-semibold text-amber-900">
+                                Flag {entry.entryRef} for Audit Void:
+                              </span>
+                              <input
+                                type="text"
+                                value={flagReason}
+                                onChange={(e) => setFlagReason(e.target.value)}
+                                placeholder="Mandatory reason (e.g. Wrong liters recorded)..."
+                                className="flex-1 min-w-[200px] h-8 px-2.5 border border-amber-300 bg-white rounded"
+                              />
+                              <button
+                                type="button"
+                                disabled={busy || flagReason.trim().length < 4}
+                                onClick={() => handleFlagForAuditVoid('Fuel Ledger', entry.id, entry.entryRef)}
+                                className="h-8 px-3 bg-[#0B192C] text-white font-semibold rounded cursor-pointer disabled:opacity-50"
+                              >
+                                Submit to Auditor
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setFlaggingFuelId(null)}
+                                className="h-8 px-2.5 border border-slate-300 bg-white text-slate-600 rounded cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
                     ))
                   )}
                 </tbody>
@@ -860,8 +1009,9 @@ export const MaintenanceGeneratorsAndStore: React.FC<MaintenanceGeneratorsAndSto
       </div>
 
       {/* Forms */}
-      {canEdit && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 text-xs">
+      {(canEdit || canManageRegistry) && (
+        <div className={`grid grid-cols-1 ${canEdit && !canManageRegistry ? 'lg:grid-cols-2' : 'lg:grid-cols-1'} gap-5 text-xs`}>
+          {(!auditMode || editingStoreId) && (
           <form
             onSubmit={handleSaveStoreItem}
             className="bg-white border border-slate-200 rounded-lg p-4 space-y-2.5"
@@ -869,7 +1019,9 @@ export const MaintenanceGeneratorsAndStore: React.FC<MaintenanceGeneratorsAndSto
             <div className="flex items-center justify-between border-b border-slate-100 pb-2">
               <span className="inline-flex items-center gap-1.5 font-semibold text-[#0B192C]">
                 <Package className="w-4 h-4 text-[#A8802B]" />
-                {editingStoreId ? 'Edit Maintenance Store Item' : 'Add Item to Maintenance Store'}
+                {editingStoreId && canManageRegistry
+                  ? 'Edit Maintenance Store Item (Audit Dashboard)'
+                  : 'Add New Item to Maintenance Store'}
               </span>
               {editingStoreId && (
                 <button
@@ -916,15 +1068,18 @@ export const MaintenanceGeneratorsAndStore: React.FC<MaintenanceGeneratorsAndSto
             </div>
             <div className="grid grid-cols-3 gap-2">
               <div>
-                <label className="text-[10px] text-slate-500 block">Opening / Stock</label>
+                <label className="text-[10px] text-slate-500 block">
+                  {editingStoreId ? 'Stock (Locked)' : 'Opening Stock'}
+                </label>
                 <input
                   type="number"
                   min={0}
+                  disabled={Boolean(editingStoreId)}
                   value={storeItemForm.currentStock}
                   onChange={(e) =>
                     setStoreItemForm({ ...storeItemForm, currentStock: Number(e.target.value) })
                   }
-                  className="w-full h-8 px-2 border border-slate-300 rounded font-mono"
+                  className="w-full h-8 px-2 border border-slate-300 rounded font-mono disabled:bg-slate-100 disabled:text-slate-500"
                 />
               </div>
               <div>
@@ -978,7 +1133,9 @@ export const MaintenanceGeneratorsAndStore: React.FC<MaintenanceGeneratorsAndSto
               {editingStoreId ? 'Update Store Item' : 'Save Item to Maintenance Store'}
             </button>
           </form>
+          )}
 
+          {canEdit && (
           <form
             onSubmit={handleStoreMovement}
             className="bg-white border border-slate-200 rounded-lg p-4 space-y-2.5"
@@ -1016,7 +1173,6 @@ export const MaintenanceGeneratorsAndStore: React.FC<MaintenanceGeneratorsAndSto
                 <option value="Purchase Receipt">Purchase Receipt (+)</option>
                 <option value="Receipt">Direct Receipt (+)</option>
                 <option value="Issue">Issue to Job (-)</option>
-                <option value="Adjustment">Adjustment</option>
               </select>
               <input
                 type="number"
@@ -1080,6 +1236,7 @@ export const MaintenanceGeneratorsAndStore: React.FC<MaintenanceGeneratorsAndSto
               Record Store Movement
             </button>
           </form>
+          )}
         </div>
       )}
 
@@ -1138,7 +1295,9 @@ export const MaintenanceGeneratorsAndStore: React.FC<MaintenanceGeneratorsAndSto
                 <th className="py-2.5 px-3 font-semibold text-right">Unit Cost</th>
                 <th className="py-2.5 px-3 font-semibold text-right">Value</th>
                 <th className="py-2.5 px-3 font-semibold">Location / Supplier</th>
-                {canEdit && <th className="py-2.5 px-4 text-right font-semibold">Edit</th>}
+                <th className="py-2.5 px-4 text-right font-semibold">
+                  {canManageRegistry ? 'Audit Edit' : 'Audit Void'}
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -1151,11 +1310,23 @@ export const MaintenanceGeneratorsAndStore: React.FC<MaintenanceGeneratorsAndSto
               ) : (
                 filteredStoreItems.map((it) => {
                   const low = it.currentStock <= it.reorderLevel;
+                  const isFlagging = flaggingStoreId === it.id;
                   return (
-                    <tr key={it.id} className={low ? 'bg-rose-50/40' : 'hover:bg-slate-50'}>
+                    <React.Fragment key={it.id}>
+                    <tr className={it.voidStatus === 'Voided' ? 'bg-rose-50/40' : low ? 'bg-rose-50/20' : 'hover:bg-slate-50'}>
                       <td className="py-2.5 px-4">
-                        <p className="font-semibold text-[#0B192C]">{it.name}</p>
-                        <p className="text-[11px] font-mono text-slate-500">{it.sku}</p>
+                        <p className={`font-semibold text-[#0B192C] ${it.voidStatus === 'Voided' ? 'line-through text-slate-400' : ''}`}>
+                          {it.name}
+                        </p>
+                        <p className="text-[11px] font-mono text-slate-500">
+                          {it.sku}
+                          {it.voidStatus === 'Flagged for Void' && (
+                            <span className="ml-2 text-amber-700 font-sans font-semibold">Flagged for Audit Void</span>
+                          )}
+                          {it.voidStatus === 'Voided' && (
+                            <span className="ml-2 text-rose-700 font-sans font-semibold">Audit Voided</span>
+                          )}
+                        </p>
                       </td>
                       <td className="py-2.5 px-3 text-slate-700">{it.category}</td>
                       <td
@@ -1179,8 +1350,8 @@ export const MaintenanceGeneratorsAndStore: React.FC<MaintenanceGeneratorsAndSto
                         {it.location || '—'}
                         {it.supplierName ? ` · ${it.supplierName}` : ''}
                       </td>
-                      {canEdit && (
-                        <td className="py-2.5 px-4 text-right">
+                      <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                        {canManageRegistry ? (
                           <button
                             type="button"
                             onClick={() => {
@@ -1197,13 +1368,62 @@ export const MaintenanceGeneratorsAndStore: React.FC<MaintenanceGeneratorsAndSto
                                 notes: it.notes,
                               });
                             }}
-                            className="px-2.5 py-1 border border-slate-300 rounded text-[11px] hover:bg-slate-100 cursor-pointer"
+                            className="px-2.5 py-1 border border-slate-300 rounded text-[11px] font-semibold text-[#0B192C] hover:bg-slate-100 cursor-pointer"
                           >
-                            Edit
+                            Edit Item
                           </button>
-                        </td>
-                      )}
+                        ) : it.voidStatus === 'Voided' ? (
+                          <span className="text-[11px] font-semibold text-rose-700">Voided</span>
+                        ) : it.voidStatus === 'Flagged for Void' ? (
+                          <span className="text-[11px] font-semibold text-amber-700">Pending Audit</span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFlaggingStoreId(isFlagging ? null : it.id);
+                              setFlagReason('');
+                            }}
+                            className="px-2.5 py-1 border border-amber-300 bg-amber-50/70 text-amber-900 rounded text-[11px] font-semibold hover:bg-amber-100 cursor-pointer whitespace-nowrap"
+                          >
+                            Flag for Audit Void
+                          </button>
+                        )}
+                      </td>
                     </tr>
+                    {isFlagging && (
+                      <tr className="bg-amber-50/60">
+                        <td colSpan={8} className="px-4 py-2.5">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="font-semibold text-amber-900">
+                              Flag {it.sku} ({it.name}) for Audit Void:
+                            </span>
+                            <input
+                              type="text"
+                              value={flagReason}
+                              onChange={(e) => setFlagReason(e.target.value)}
+                              placeholder="Mandatory reason (e.g. Wrong unit cost / duplicate entry / discrepancy)..."
+                              className="flex-1 min-w-[240px] h-8 px-2.5 border border-amber-300 bg-white rounded"
+                            />
+                            <button
+                              type="button"
+                              disabled={busy || flagReason.trim().length < 4}
+                              onClick={() => handleFlagForAuditVoid('Maintenance Store', it.id, `${it.sku} · ${it.name}`)}
+                              className="h-8 px-3 bg-[#0B192C] text-white font-semibold rounded cursor-pointer disabled:opacity-50"
+                            >
+                              Submit to Auditor
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setFlaggingStoreId(null)}
+                              className="h-8 px-2.5 border border-slate-300 bg-white text-slate-600 rounded cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                    </React.Fragment>
                   );
                 })
               )}

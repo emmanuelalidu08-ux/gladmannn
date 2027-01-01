@@ -161,6 +161,7 @@ export function buildSupabaseStorageProvisionSql(params: {
   const policyBucketSlug = safeBucket.replace(/[^a-zA-Z0-9_]/g, '_');
 
   return `
+-- 1. Create or update Storage bucket (images + text files)
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values (
   '${safeBucket}',
@@ -170,9 +171,13 @@ values (
   array[${mimeArrayLiteral}]::text[]
 )
 on conflict (id) do update set
+  name = excluded.name,
   public = excluded.public,
   file_size_limit = excluded.file_size_limit,
   allowed_mime_types = excluded.allowed_mime_types;
+
+-- 2. Create metadata table (idempotent)
+create extension if not exists pgcrypto;
 
 create table if not exists public.${safeTable} (
   id uuid primary key default gen_random_uuid(),
@@ -189,8 +194,34 @@ create table if not exists public.${safeTable} (
   created_at timestamptz not null default now()
 );
 
+-- Upgrade existing tables safely (ensure missing columns & remove legacy image-only check constraint)
+alter table public.${safeTable}
+  add column if not exists department text,
+  add column if not exists uploaded_by_staff_id text,
+  add column if not exists uploaded_by_name text;
+
+alter table public.${safeTable}
+  drop constraint if exists ${safeTable}_mime_type_check,
+  drop constraint if exists ${safeTable}_file_size_bytes_check;
+
+alter table public.${safeTable}
+  add constraint ${safeTable}_mime_type_check
+    check (mime_type in (${mimeArrayLiteral})),
+  add constraint ${safeTable}_file_size_bytes_check
+    check (file_size_bytes > 0 and file_size_bytes <= ${maxBytes});
+
+create index if not exists idx_${safeTable}_branch_created
+  on public.${safeTable} (branch_id, created_at desc);
+
+-- 3. Schema & table grants for Supabase URL + Anon Key runtime
+grant usage on schema public to anon, authenticated;
+grant select, insert, delete on table public.${safeTable} to anon, authenticated;
+
+-- 4. Table RLS policies (anon + authenticated)
 alter table public.${safeTable} enable row level security;
 
+drop policy if exists "Authenticated users can read ${safeTable}" on public.${safeTable};
+drop policy if exists "Authenticated users can insert ${safeTable}" on public.${safeTable};
 drop policy if exists "hms_${safeTable}_select" on public.${safeTable};
 create policy "hms_${safeTable}_select"
   on public.${safeTable} for select
@@ -201,8 +232,21 @@ drop policy if exists "hms_${safeTable}_insert" on public.${safeTable};
 create policy "hms_${safeTable}_insert"
   on public.${safeTable} for insert
   to anon, authenticated
-  with check (true);
+  with check (
+    mime_type in (${mimeArrayLiteral})
+    and file_size_bytes > 0
+    and file_size_bytes <= ${maxBytes}
+  );
 
+drop policy if exists "hms_${safeTable}_delete" on public.${safeTable};
+create policy "hms_${safeTable}_delete"
+  on public.${safeTable} for delete
+  to anon, authenticated
+  using (true);
+
+-- 5. Storage bucket RLS policies (anon + authenticated)
+drop policy if exists "Authenticated users can upload department photos" on storage.objects;
+drop policy if exists "Public read access for department photos" on storage.objects;
 drop policy if exists "hms_${policyBucketSlug}_read" on storage.objects;
 create policy "hms_${policyBucketSlug}_read"
   on storage.objects for select
@@ -215,12 +259,20 @@ create policy "hms_${policyBucketSlug}_insert"
   to anon, authenticated
   with check (bucket_id = '${safeBucket}');
 
+drop policy if exists "hms_${policyBucketSlug}_update" on storage.objects;
+create policy "hms_${policyBucketSlug}_update"
+  on storage.objects for update
+  to anon, authenticated
+  using (bucket_id = '${safeBucket}')
+  with check (bucket_id = '${safeBucket}');
+
 drop policy if exists "hms_${policyBucketSlug}_delete" on storage.objects;
 create policy "hms_${policyBucketSlug}_delete"
   on storage.objects for delete
   to anon, authenticated
   using (bucket_id = '${safeBucket}');
 
+-- 6. Reload PostgREST schema cache so API probes succeed immediately
 notify pgrst, 'reload schema';
 `.trim();
 }

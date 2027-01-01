@@ -70,7 +70,7 @@ import {
   touchActiveSession,
   withTransaction,
 } from './db.ts';
-import { registerExtendedRoutes } from './routesExtensions.ts';
+import { pushStaffNotification, registerExtendedRoutes } from './routesExtensions.ts';
 import {
   enqueueStaffWelcomeEmail,
   resolveSafeAppOrigin,
@@ -5903,23 +5903,52 @@ export function createApiRouter() {
   );
 
   // ---------------------------------------------------------------------------
-  // ALL-POS TRANSACTION VOIDING (Mandatory Dept Flag Reason + Admin Note)
+  // DUAL VOID WORKFLOW:
+  //   - Sales (POS, Laundry, Front Desk) -> Finance Void by Accountant (Administrator)
+  //   - Non-Sale (Inventory, Maintenance Store, Housekeeping Inventory, Fuel Ledger) -> Audit Void by Auditor
+  //   Both Accountant & Auditor see ALL voided transactions.
   // ---------------------------------------------------------------------------
+  const SALE_VOID_SOURCES = new Set(['POS', 'Laundry', 'Front Desk']);
+  const NON_SALE_VOID_SOURCES = new Set([
+    'Inventory',
+    'Maintenance Store',
+    'Housekeeping Inventory',
+    'Fuel Ledger',
+  ]);
+
   router.post(
     '/staff/void-requests',
-    requireStaff(['Super Administrator', 'Administrator', 'Supervisor', 'Receptionist', 'Waiter']),
+    requireStaff([
+      'Super Administrator',
+      'Administrator',
+      'Managing Director',
+      'General Manager',
+      'Operations Manager',
+      'Supervisor',
+      'Receptionist',
+      'Waiter',
+      'Inventory',
+      'Cost Control',
+      'Auditor',
+      'ICT',
+    ]),
     async (req: AuthedRequest, res) => {
       const { sourceType, sourceId, flagReason } = req.body ?? {};
       const cleanReason = String(flagReason || '').trim();
       if (cleanReason.length < 4) {
-        res.status(400).json({ error: 'Department must provide a clear reason before flagging a transaction for voiding.' });
+        res.status(400).json({ error: 'Provide a clear reason (at least 4 characters) before flagging for void.' });
         return;
       }
-      if (!['POS', 'Laundry', 'Front Desk'].includes(sourceType) || !sourceId) {
-        res.status(400).json({ error: 'Valid sourceType (POS, Laundry, Front Desk) and sourceId are required.' });
+      const isSaleSource = SALE_VOID_SOURCES.has(sourceType);
+      const isNonSaleSource = NON_SALE_VOID_SOURCES.has(sourceType);
+      if ((!isSaleSource && !isNonSaleSource) || !sourceId) {
+        res.status(400).json({
+          error:
+            'Valid sourceType (POS, Laundry, Front Desk, Inventory, Maintenance Store, Housekeeping Inventory, Fuel Ledger) and sourceId are required.',
+        });
         return;
       }
-      if (req.staffUser!.role === 'Receptionist') {
+      if (isSaleSource && req.staffUser!.role === 'Receptionist') {
         if (isLaundryReceptionist(req.staffUser!) && sourceType !== 'Laundry') {
           res.status(403).json({ error: 'Laundry Receptionist may only flag Laundry Desk dockets for voiding.' });
           return;
@@ -5929,7 +5958,7 @@ export function createApiRouter() {
           return;
         }
       }
-      if (req.staffUser!.role === 'Waiter' && sourceType !== 'POS') {
+      if (isSaleSource && req.staffUser!.role === 'Waiter' && sourceType !== 'POS') {
         res.status(403).json({ error: 'Waiters may only flag POS orders from their assigned outlet for voiding.' });
         return;
       }
@@ -5943,12 +5972,12 @@ export function createApiRouter() {
             (v) => v.sourceType === sourceType && v.sourceId === sourceId && v.status === 'Pending Void'
           );
           if (existing) {
-            throw new Error(`Transaction ${existing.sourceRef} is already flagged for void (${existing.voidRef}).`);
+            throw new Error(`Record ${existing.sourceRef} is already flagged for void (${existing.voidRef}).`);
           }
 
           let sourceRef = '';
           let department: DepartmentName = 'Restaurant';
-          let salesPoint: SalesPointName = 'Main Restaurant';
+          let salesPoint: SalesPointName | 'Central Store' = 'Main Restaurant';
           let amountNgn = 0;
           let paymentMethod: PaymentMethod = 'Cash';
 
@@ -5982,7 +6011,7 @@ export function createApiRouter() {
             salesPoint = 'Laundry Desk';
             amountNgn = lnd.totalNgn;
             paymentMethod = lnd.paymentMethod;
-          } else {
+          } else if (sourceType === 'Front Desk') {
             const fe = db.folioEntries.find((e) => e.id === sourceId);
             if (!fe) throw new Error('Front Desk folio entry not found.');
             if (fe.voidStatus === 'Voided') throw new Error(`${fe.transactionRef} has already been voided.`);
@@ -5993,16 +6022,67 @@ export function createApiRouter() {
             salesPoint = fe.salesPoint;
             amountNgn = fe.amountNgn;
             paymentMethod = fe.paymentMethod;
+          } else if (sourceType === 'Inventory') {
+            const inv = db.inventoryItems.find((i) => i.id === sourceId);
+            if (!inv) throw new Error('Inventory item not found.');
+            if (inv.voidStatus === 'Voided') throw new Error(`${inv.sku} (${inv.name}) has already been voided by Audit.`);
+            inv.voidStatus = 'Flagged for Void';
+            inv.voidReason = cleanReason;
+            sourceRef = `${inv.sku} · ${inv.name}`;
+            department = inv.department;
+            salesPoint = 'Central Store';
+            amountNgn = Math.round(((inv.storeStock ?? inv.currentStock ?? 0) + (inv.departmentStock ?? 0)) * (inv.unitCostNgn || 0));
+            paymentMethod = 'Cash';
+          } else if (sourceType === 'Maintenance Store') {
+            const mItem = (db.maintenanceStoreItems || []).find((i) => i.id === sourceId);
+            if (!mItem) throw new Error('Maintenance store item not found.');
+            if (mItem.voidStatus === 'Voided') throw new Error(`${mItem.sku} (${mItem.name}) has already been voided by Audit.`);
+            mItem.voidStatus = 'Flagged for Void';
+            mItem.voidReason = cleanReason;
+            sourceRef = `${mItem.sku} · ${mItem.name}`;
+            department = 'Maintenance' as DepartmentName;
+            salesPoint = 'Central Store';
+            amountNgn = Math.round((mItem.currentStock || 0) * (mItem.unitCostNgn || 0));
+            paymentMethod = 'Cash';
+          } else if (sourceType === 'Housekeeping Inventory') {
+            const hkItem = (db.housekeepingInventoryItems || []).find((i) => i.id === sourceId);
+            if (!hkItem) throw new Error('Housekeeping inventory item not found.');
+            if (hkItem.voidStatus === 'Voided') throw new Error(`${hkItem.code} (${hkItem.name}) has already been voided by Audit.`);
+            hkItem.voidStatus = 'Flagged for Void';
+            hkItem.voidReason = cleanReason;
+            sourceRef = `${hkItem.code} · ${hkItem.name}`;
+            department = 'Housekeeping';
+            salesPoint = 'Central Store';
+            amountNgn = Math.round((hkItem.totalStock || 0) * (hkItem.unitValueNgn || 0));
+            paymentMethod = 'Cash';
+          } else {
+            const fuel = (db.fuelLedger || []).find((f) => f.id === sourceId);
+            if (!fuel) throw new Error('Fuel ledger entry not found.');
+            if (fuel.voidStatus === 'Voided') throw new Error(`${fuel.entryRef} has already been voided by Audit.`);
+            fuel.voidStatus = 'Flagged for Void';
+            fuel.voidReason = cleanReason;
+            sourceRef = fuel.entryRef;
+            department = 'Maintenance' as DepartmentName;
+            salesPoint = 'Central Store';
+            amountNgn = Math.round(fuel.totalCostNgn || 0);
+            paymentMethod = 'Cash';
           }
 
           const seq = db.counters.voidReq++;
           const voidRef = `VOID-2611-${String(seq).padStart(2, '0')}`;
           const nowIso = new Date().toISOString();
+          const voidScope = isSaleSource ? 'Sale' : 'Non-Sale';
+          const approvalAuthority = isSaleSource
+            ? 'Accountant (Finance Void)'
+            : 'Auditor (Audit Void)';
 
           const created = {
             id: `vrd_${Date.now()}_${seq}`,
+            branchId: req.staffUser!.branchId || 'br_vi',
             voidRef,
-            sourceType: sourceType as 'POS' | 'Laundry' | 'Front Desk',
+            sourceType: sourceType as any,
+            voidScope: voidScope as 'Sale' | 'Non-Sale',
+            approvalAuthority: approvalAuthority as 'Accountant (Finance Void)' | 'Auditor (Audit Void)',
             sourceId: String(sourceId),
             sourceRef,
             department,
@@ -6023,13 +6103,26 @@ export function createApiRouter() {
           };
 
           db.voidRequests.unshift(created);
+          pushStaffNotification(db, {
+            branchId: created.branchId || 'br_vi',
+            category: isSaleSource ? 'Finance' : 'Inventory',
+            title: isSaleSource
+              ? `Finance Void Requested (${voidRef})`
+              : `Audit Void Requested (${voidRef})`,
+            message: `${req.staffUser!.name} flagged ${sourceType} ${sourceRef} for ${approvalAuthority}: "${cleanReason}".`,
+            targetRoles: ['Administrator', 'Auditor'],
+            targetTab: isSaleSource ? 'pos_governance' : 'audit',
+            resourceType: 'VoidRequest',
+            resourceId: voidRef,
+          });
           db.activityLogs.unshift({
             id: `act_${Date.now()}`,
-            action: 'Transaction Flagged for Void',
+            branchId: created.branchId || 'br_vi',
+            action: isSaleSource ? 'Sale Flagged for Finance Void' : 'Non-Sale Flagged for Audit Void',
             department,
             actorName: req.staffUser!.name,
             actorRole: req.staffUser!.role,
-            details: `${voidRef} flagged ${sourceRef} (${salesPoint} · ₦${amountNgn.toLocaleString('en-NG')}) — Reason: ${cleanReason}`,
+            details: `${voidRef} flagged ${sourceType} ${sourceRef} (${salesPoint} · ₦${amountNgn.toLocaleString('en-NG')}) [${approvalAuthority}] — Reason: ${cleanReason}`,
             createdAt: nowIso,
           });
 
@@ -6038,14 +6131,14 @@ export function createApiRouter() {
 
         res.status(201).json({ voidRequest });
       } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to flag transaction for void.' });
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to flag record for void.' });
       }
     }
   );
 
   router.post(
     '/staff/void-requests/:id/resolve',
-    requireStaff(['Super Administrator', 'Administrator']),
+    requireStaff(['Administrator', 'Super Administrator', 'Auditor']),
     async (req: AuthedRequest, res) => {
       const { decision, adminNote } = req.body ?? {};
       if (decision !== 'Voided' && decision !== 'Rejected') {
@@ -6054,6 +6147,7 @@ export function createApiRouter() {
       }
 
       try {
+        const actor = req.staffUser!;
         const resolved = await withTransaction((db) => {
           if (!Array.isArray(db.voidRequests)) db.voidRequests = [];
           const vr = db.voidRequests.find((v) => v.id === req.params.id);
@@ -6062,54 +6156,200 @@ export function createApiRouter() {
             throw new Error(`Void request ${vr.voidRef} has already been ${vr.status.toLowerCase()}.`);
           }
           if (!vr.flagReason || vr.flagReason.trim().length < 3) {
-            throw new Error('Cannot void a transaction without a department flag reason.');
+            throw new Error('Cannot void a record without a mandatory flag reason.');
+          }
+
+          const isSaleSource = SALE_VOID_SOURCES.has(vr.sourceType);
+          if (isSaleSource && actor.role !== 'Administrator' && actor.role !== 'Super Administrator') {
+            const err = new Error('Sales voiding (Finance Void) is restricted to the Accountant (Administrator).');
+            (err as any).statusCode = 403;
+            throw err;
+          }
+          if (!isSaleSource && actor.role !== 'Auditor') {
+            const err = new Error('Non-sale voiding (Audit Void) is restricted exclusively to the Auditor.');
+            (err as any).statusCode = 403;
+            throw err;
           }
 
           const nowIso = new Date().toISOString();
           const todayLagos = getLagosDateString();
           const cleanNote = String(adminNote || '').trim();
+          if (decision === 'Rejected' && cleanNote.length < 3) {
+            throw new Error('Provide a brief note/reason when rejecting a void request.');
+          }
 
           vr.status = decision;
           vr.adminNote = cleanNote;
-          vr.reviewedByStaffId = req.staffUser!.id;
-          vr.reviewedByName = req.staffUser!.name;
-          vr.reviewedByRole = req.staffUser!.role;
+          vr.reviewedByStaffId = actor.id;
+          vr.reviewedByName = actor.name;
+          vr.reviewedByRole = actor.role;
           vr.resolvedAt = nowIso;
 
           if (decision === 'Rejected') {
             if (vr.sourceType === 'POS') {
               const ord = db.posOrders.find((o) => o.id === vr.sourceId);
-              if (ord) {
-                ord.voidStatus = 'None';
-                ord.voidReason = undefined;
-              }
+              if (ord) { ord.voidStatus = 'None'; ord.voidReason = undefined; }
             } else if (vr.sourceType === 'Laundry') {
               const lnd = db.laundryOrders.find((o) => o.id === vr.sourceId);
-              if (lnd) {
-                lnd.voidStatus = 'None';
-                lnd.voidReason = undefined;
-              }
-            } else {
+              if (lnd) { lnd.voidStatus = 'None'; lnd.voidReason = undefined; }
+            } else if (vr.sourceType === 'Front Desk') {
               const fe = db.folioEntries.find((e) => e.id === vr.sourceId);
-              if (fe) {
-                fe.voidStatus = 'None';
-                fe.voidReason = undefined;
-              }
+              if (fe) { fe.voidStatus = 'None'; fe.voidReason = undefined; }
+            } else if (vr.sourceType === 'Inventory') {
+              const inv = db.inventoryItems.find((i) => i.id === vr.sourceId);
+              if (inv) { inv.voidStatus = 'None'; inv.voidReason = undefined; }
+            } else if (vr.sourceType === 'Maintenance Store') {
+              const mItem = (db.maintenanceStoreItems || []).find((i) => i.id === vr.sourceId);
+              if (mItem) { mItem.voidStatus = 'None'; mItem.voidReason = undefined; }
+            } else if (vr.sourceType === 'Housekeeping Inventory') {
+              const hkItem = (db.housekeepingInventoryItems || []).find((i) => i.id === vr.sourceId);
+              if (hkItem) { hkItem.voidStatus = 'None'; hkItem.voidReason = undefined; }
+            } else if (vr.sourceType === 'Fuel Ledger') {
+              const fuel = (db.fuelLedger || []).find((f) => f.id === vr.sourceId);
+              if (fuel) { fuel.voidStatus = 'None'; fuel.voidReason = undefined; }
             }
 
             db.activityLogs.unshift({
               id: `act_${Date.now()}`,
-              action: 'Void Request Rejected',
+              branchId: vr.branchId || 'br_vi',
+              action: isSaleSource ? 'Finance Void Request Rejected' : 'Audit Void Request Rejected',
               department: vr.department,
-              actorName: req.staffUser!.name,
-              actorRole: req.staffUser!.role,
-              details: `Rejected void ${vr.voidRef} on ${vr.sourceRef}${cleanNote ? ` · Admin Note: ${cleanNote}` : ''}`,
+              actorName: actor.name,
+              actorRole: actor.role,
+              details: `Rejected void ${vr.voidRef} on ${vr.sourceType} ${vr.sourceRef}${cleanNote ? ` · Note: ${cleanNote}` : ''}`,
               createdAt: nowIso,
             });
             return vr;
           }
 
-          // Execute atomic Void reversal across order, folio, ledger, shift & inventory
+          // Execute Non-Sale Audit Void
+          if (!isSaleSource) {
+            if (vr.sourceType === 'Inventory') {
+              const inv = db.inventoryItems.find((i) => i.id === vr.sourceId);
+              if (inv) {
+                inv.voidStatus = 'Voided';
+                inv.voidReason = vr.flagReason;
+                inv.voidedByName = actor.name;
+                inv.voidedAt = nowIso;
+                db.inventoryMovements.unshift({
+                  id: `imv_${Date.now()}_avoid_${inv.id}`,
+                  branchId: inv.branchId || actor.branchId || 'br_vi',
+                  itemId: inv.id,
+                  itemName: inv.name,
+                  department: inv.department,
+                  location: 'Central Store',
+                  movementType: 'Adjustment',
+                  quantityDelta: 0,
+                  previousStock: inv.storeStock ?? inv.currentStock ?? 0,
+                  newStock: inv.storeStock ?? inv.currentStock ?? 0,
+                  reference: `${vr.voidRef} (Audit Void)`,
+                  notes: `${vr.flagReason}${cleanNote ? ` | Auditor Note: ${cleanNote}` : ''}`,
+                  staffName: actor.name,
+                  createdAt: nowIso,
+                });
+              }
+            } else if (vr.sourceType === 'Maintenance Store') {
+              const mItem = (db.maintenanceStoreItems || []).find((i) => i.id === vr.sourceId);
+              if (mItem) {
+                mItem.voidStatus = 'Voided';
+                mItem.voidReason = vr.flagReason;
+                mItem.voidedByName = actor.name;
+                mItem.voidedAt = nowIso;
+                mItem.updatedAt = nowIso;
+                if (!Array.isArray(db.maintenanceStoreMovements)) db.maintenanceStoreMovements = [];
+                db.maintenanceStoreMovements.unshift({
+                  id: `msmv_${Date.now()}_avoid`,
+                  moveRef: vr.voidRef,
+                  branchId: mItem.branchId || actor.branchId || 'br_vi',
+                  itemId: mItem.id,
+                  itemName: mItem.name,
+                  category: mItem.category,
+                  movementType: 'Adjustment',
+                  quantityDelta: 0,
+                  previousStock: mItem.currentStock,
+                  newStock: mItem.currentStock,
+                  unitCostNgn: mItem.unitCostNgn,
+                  totalCostNgn: 0,
+                  issuedTo: 'Audit Void',
+                  notes: `Audit Voided (${vr.voidRef}): ${vr.flagReason}${cleanNote ? ` | ${cleanNote}` : ''}`,
+                  staffId: actor.id,
+                  staffName: actor.name,
+                  createdAt: nowIso,
+                });
+              }
+            } else if (vr.sourceType === 'Housekeeping Inventory') {
+              const hkItem = (db.housekeepingInventoryItems || []).find((i) => i.id === vr.sourceId);
+              if (hkItem) {
+                hkItem.voidStatus = 'Voided';
+                hkItem.voidReason = vr.flagReason;
+                hkItem.voidedByName = actor.name;
+                hkItem.voidedAt = nowIso;
+                hkItem.updatedAt = nowIso;
+              }
+            } else if (vr.sourceType === 'Fuel Ledger') {
+              const fuel = (db.fuelLedger || []).find((f) => f.id === vr.sourceId);
+              if (fuel) {
+                fuel.voidStatus = 'Voided';
+                fuel.voidReason = vr.flagReason;
+                fuel.voidedByName = actor.name;
+                fuel.voidedAt = nowIso;
+                if (fuel.entryType === 'Received') {
+                  db.centralFuelTankLiters = Math.max(0, Number(((db.centralFuelTankLiters || 0) - fuel.quantityLiters).toFixed(2)));
+                } else if (fuel.entryType === 'Discharged' && fuel.generatorId) {
+                  const gen = (db.generators || []).find((g) => g.id === fuel.generatorId);
+                  if (gen) {
+                    const back = Math.min(gen.currentTankLiters, fuel.quantityLiters);
+                    gen.currentTankLiters = Number((gen.currentTankLiters - back).toFixed(2));
+                    gen.totalFuelDischargedLiters = Math.max(0, Number((gen.totalFuelDischargedLiters - fuel.quantityLiters).toFixed(2)));
+                    db.centralFuelTankLiters = Number(((db.centralFuelTankLiters || 0) + back).toFixed(2));
+                  }
+                } else if (fuel.entryType === 'Run Log' && fuel.generatorId) {
+                  const gen = (db.generators || []).find((g) => g.id === fuel.generatorId);
+                  if (gen) {
+                    gen.currentTankLiters = Number((gen.currentTankLiters + fuel.quantityLiters).toFixed(2));
+                    gen.totalRuntimeHours = Math.max(0, Number((gen.totalRuntimeHours - (fuel.runtimeHours || 0)).toFixed(2)));
+                    gen.totalFuelConsumedCalculatedLiters = Math.max(
+                      0,
+                      Number((gen.totalFuelConsumedCalculatedLiters - fuel.quantityLiters).toFixed(2))
+                    );
+                  }
+                }
+              }
+            }
+
+            const voidTxNum = db.counters.tx++;
+            db.ledgerTransactions.unshift({
+              id: `ltx_${Date.now()}_${voidTxNum}`,
+              branchId: vr.branchId || 'br_vi',
+              txRef: `TX-2611-${voidTxNum}`,
+              dateLagos: todayLagos,
+              department: vr.department,
+              salesPoint: vr.salesPoint,
+              txType: 'Void',
+              paymentMethod: vr.paymentMethod,
+              amountNgn: vr.amountNgn,
+              description: `AUDIT VOID ${vr.voidRef} [${vr.sourceType}] (${vr.sourceRef}) — Reason: ${vr.flagReason}${cleanNote ? ` | Auditor Note: ${cleanNote}` : ''}`,
+              folioId: null,
+              reservationId: null,
+              staffId: actor.id,
+              staffName: actor.name,
+              voidRef: vr.voidRef,
+              createdAt: nowIso,
+            });
+            db.activityLogs.unshift({
+              id: `act_${Date.now()}`,
+              branchId: vr.branchId || 'br_vi',
+              action: 'Non-Sale Audit Void Executed',
+              department: vr.department,
+              actorName: actor.name,
+              actorRole: actor.role,
+              details: `${vr.voidRef} audit-voided ${vr.sourceType} ${vr.sourceRef} (₦${vr.amountNgn.toLocaleString('en-NG')}) · Reason: ${vr.flagReason}${cleanNote ? ` · Note: ${cleanNote}` : ''}`,
+              createdAt: nowIso,
+            });
+            return vr;
+          }
+
+          // Execute atomic Sales Finance Void reversal across order, folio, ledger, shift & inventory
           let origStaffId = '';
           let origCreatedAt = nowIso;
           let origTerminalId: string | undefined;
@@ -6120,13 +6360,12 @@ export function createApiRouter() {
               ord.voidStatus = 'Voided';
               ord.voidReason = vr.flagReason;
               ord.voidAdminNote = cleanNote;
-              ord.voidedByName = req.staffUser!.name;
+              ord.voidedByName = actor.name;
               ord.voidedAt = nowIso;
               origStaffId = ord.staffId;
               origCreatedAt = ord.createdAt;
               origTerminalId = ord.terminalPayment?.terminalId;
 
-              // Restore linked departmental inventory
               for (const line of ord.items) {
                 const menu = db.menuItems.find((m) => m.id === line.itemId);
                 if (menu?.linkedInventoryId && menu.linkedInventoryQty > 0) {
@@ -6137,7 +6376,7 @@ export function createApiRouter() {
                     inv.departmentStock = prevDept + restoreQty;
                     db.inventoryMovements.unshift({
                       id: `imv_${Date.now()}_void_${inv.id}`,
-                      branchId: inv.branchId || req.staffUser!.branchId || 'br_vi',
+                      branchId: inv.branchId || actor.branchId || 'br_vi',
                       itemId: inv.id,
                       itemName: inv.name,
                       department: inv.department,
@@ -6147,8 +6386,8 @@ export function createApiRouter() {
                       previousStock: prevDept,
                       newStock: inv.departmentStock,
                       reference: `${vr.voidRef} (${ord.orderRef})`,
-                      staffName: req.staffUser!.name,
-                      ...resolveMovementShiftMeta(db, req.staffUser!, nowIso, ord.salesPoint),
+                      staffName: actor.name,
+                      ...resolveMovementShiftMeta(db, actor, nowIso, ord.salesPoint),
                       createdAt: nowIso,
                     });
                   }
@@ -6161,7 +6400,7 @@ export function createApiRouter() {
               lnd.voidStatus = 'Voided';
               lnd.voidReason = vr.flagReason;
               lnd.voidAdminNote = cleanNote;
-              lnd.voidedByName = req.staffUser!.name;
+              lnd.voidedByName = actor.name;
               lnd.voidedAt = nowIso;
               origStaffId = lnd.staffId;
               origCreatedAt = lnd.createdAt;
@@ -6180,15 +6419,14 @@ export function createApiRouter() {
             }
           }
 
-          // Cancel any pending folio charge or reverse posted folio charge for POS / Laundry
           if (vr.sourceType === 'POS' || vr.sourceType === 'Laundry') {
             const pendingCharge = (db.pendingFolioCharges || []).find((c) => c.sourceOrderId === vr.sourceId);
             if (pendingCharge) {
               if (pendingCharge.status === 'Pending Front Desk Receipt') {
                 pendingCharge.status = 'Rejected';
                 pendingCharge.rejectionReason = `Voided (${vr.voidRef}): ${vr.flagReason}`;
-                pendingCharge.reviewedByStaffId = req.staffUser!.id;
-                pendingCharge.reviewedByName = req.staffUser!.name;
+                pendingCharge.reviewedByStaffId = actor.id;
+                pendingCharge.reviewedByName = actor.name;
                 pendingCharge.resolvedAt = nowIso;
               } else if (pendingCharge.status === 'Received & Posted') {
                 for (const fe of db.folioEntries) {
@@ -6203,7 +6441,6 @@ export function createApiRouter() {
             }
           }
 
-          // Void matching LedgerTransaction(s) & record immutable Void ledger entry
           for (const tx of db.ledgerTransactions) {
             const matchesFrontDesk = vr.sourceType === 'Front Desk' && tx.txRef === vr.sourceRef;
             const matchesOrder =
@@ -6220,6 +6457,7 @@ export function createApiRouter() {
           const voidTxNum = db.counters.tx++;
           db.ledgerTransactions.unshift({
             id: `ltx_${Date.now()}_${voidTxNum}`,
+            branchId: vr.branchId || 'br_vi',
             txRef: `TX-2611-${voidTxNum}`,
             dateLagos: todayLagos,
             department: vr.department,
@@ -6227,16 +6465,15 @@ export function createApiRouter() {
             txType: 'Void',
             paymentMethod: vr.paymentMethod,
             amountNgn: vr.amountNgn,
-            description: `VOID ${vr.voidRef} (${vr.sourceRef}) — Dept: ${vr.flagReason}${cleanNote ? ` | Admin Note: ${cleanNote}` : ''}`,
+            description: `FINANCE VOID ${vr.voidRef} (${vr.sourceRef}) — Dept: ${vr.flagReason}${cleanNote ? ` | Accountant Note: ${cleanNote}` : ''}`,
             folioId: null,
             reservationId: null,
-            staffId: req.staffUser!.id,
-            staffName: req.staffUser!.name,
+            staffId: actor.id,
+            staffName: actor.name,
             voidRef: vr.voidRef,
             createdAt: nowIso,
           });
 
-          // Adjust open shift expected balance if transaction occurred in current open shift
           if (origStaffId) {
             const origShiftDate = getLagosShiftDateFromIso(origCreatedAt, todayLagos);
             const openShift = db.shiftReports.find(
@@ -6250,7 +6487,6 @@ export function createApiRouter() {
             }
           }
 
-          // Adjust POS terminal settled volume if settled today
           if (origTerminalId && getLagosShiftDateFromIso(origCreatedAt, todayLagos) === getLagosShiftDate()) {
             const term = (db.posTerminals || []).find((t) => t.terminalId === origTerminalId);
             if (term) {
@@ -6261,11 +6497,12 @@ export function createApiRouter() {
 
           db.activityLogs.unshift({
             id: `act_${Date.now()}`,
-            action: 'Transaction Voided',
+            branchId: vr.branchId || 'br_vi',
+            action: 'Finance Void Executed',
             department: vr.department,
-            actorName: req.staffUser!.name,
-            actorRole: req.staffUser!.role,
-            details: `${vr.voidRef} voided ${vr.sourceRef} (₦${vr.amountNgn.toLocaleString('en-NG')}) · Dept Reason: ${vr.flagReason}${cleanNote ? ` · Admin Note: ${cleanNote}` : ''}`,
+            actorName: actor.name,
+            actorRole: actor.role,
+            details: `${vr.voidRef} finance-voided ${vr.sourceRef} (₦${vr.amountNgn.toLocaleString('en-NG')}) · Dept Reason: ${vr.flagReason}${cleanNote ? ` · Note: ${cleanNote}` : ''}`,
             createdAt: nowIso,
           });
 
@@ -6274,7 +6511,8 @@ export function createApiRouter() {
 
         res.json({ voidRequest: resolved });
       } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to resolve void request.' });
+        const statusCode = (err as any)?.statusCode || 400;
+        res.status(statusCode).json({ error: err instanceof Error ? err.message : 'Unable to resolve void request.' });
       }
     }
   );

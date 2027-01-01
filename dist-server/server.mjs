@@ -7286,7 +7286,7 @@ function getManagementSnapshot(viewer) {
       posTerminals: branchFiltered.posTerminals.filter((t) => allowedPoints.includes(t.salesPoint)),
       posCatalogLogs: [],
       voidRequests: branchFiltered.voidRequests.filter(
-        (vr) => vr.department === waiterDept && allowedPoints.includes(vr.salesPoint)
+        (vr) => vr.department === waiterDept && vr.salesPoint !== "Central Store" && allowedPoints.includes(vr.salesPoint)
       ),
       activityLogs: branchFiltered.activityLogs.filter((a) => a.department === waiterDept)
     };
@@ -8284,7 +8284,7 @@ function readSupabaseEnv() {
   const bucketInfo = getRuntimeEnvInfo("SUPABASE_STORAGE_BUCKET", "VITE_SUPABASE_STORAGE_BUCKET");
   const tableInfo = getRuntimeEnvInfo("SUPABASE_PHOTOS_TABLE", "VITE_SUPABASE_PHOTOS_TABLE");
   return {
-    url: urlInfo.value.trim(),
+    url: urlInfo.value.trim().replace(/\/+$/, ""),
     anonKey: keyInfo.value.trim(),
     bucket: bucketInfo.status !== "placeholder" && bucketInfo.value.trim() ? bucketInfo.value.trim() : DEFAULT_STORAGE_BUCKET,
     tableName: tableInfo.status !== "placeholder" && tableInfo.value.trim() ? tableInfo.value.trim() : DEFAULT_PHOTOS_TABLE,
@@ -8454,6 +8454,7 @@ function buildSupabaseStorageProvisionSql(params) {
   const mimeArrayLiteral = safeMimes.map((m) => `'${m}'`).join(", ");
   const policyBucketSlug = safeBucket.replace(/[^a-zA-Z0-9_]/g, "_");
   return `
+-- 1. Create or update Storage bucket (images + text files)
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values (
   '${safeBucket}',
@@ -8463,9 +8464,13 @@ values (
   array[${mimeArrayLiteral}]::text[]
 )
 on conflict (id) do update set
+  name = excluded.name,
   public = excluded.public,
   file_size_limit = excluded.file_size_limit,
   allowed_mime_types = excluded.allowed_mime_types;
+
+-- 2. Create metadata table (idempotent)
+create extension if not exists pgcrypto;
 
 create table if not exists public.${safeTable} (
   id uuid primary key default gen_random_uuid(),
@@ -8482,8 +8487,34 @@ create table if not exists public.${safeTable} (
   created_at timestamptz not null default now()
 );
 
+-- Upgrade existing tables safely (ensure missing columns & remove legacy image-only check constraint)
+alter table public.${safeTable}
+  add column if not exists department text,
+  add column if not exists uploaded_by_staff_id text,
+  add column if not exists uploaded_by_name text;
+
+alter table public.${safeTable}
+  drop constraint if exists ${safeTable}_mime_type_check,
+  drop constraint if exists ${safeTable}_file_size_bytes_check;
+
+alter table public.${safeTable}
+  add constraint ${safeTable}_mime_type_check
+    check (mime_type in (${mimeArrayLiteral})),
+  add constraint ${safeTable}_file_size_bytes_check
+    check (file_size_bytes > 0 and file_size_bytes <= ${maxBytes});
+
+create index if not exists idx_${safeTable}_branch_created
+  on public.${safeTable} (branch_id, created_at desc);
+
+-- 3. Schema & table grants for Supabase URL + Anon Key runtime
+grant usage on schema public to anon, authenticated;
+grant select, insert, delete on table public.${safeTable} to anon, authenticated;
+
+-- 4. Table RLS policies (anon + authenticated)
 alter table public.${safeTable} enable row level security;
 
+drop policy if exists "Authenticated users can read ${safeTable}" on public.${safeTable};
+drop policy if exists "Authenticated users can insert ${safeTable}" on public.${safeTable};
 drop policy if exists "hms_${safeTable}_select" on public.${safeTable};
 create policy "hms_${safeTable}_select"
   on public.${safeTable} for select
@@ -8494,8 +8525,21 @@ drop policy if exists "hms_${safeTable}_insert" on public.${safeTable};
 create policy "hms_${safeTable}_insert"
   on public.${safeTable} for insert
   to anon, authenticated
-  with check (true);
+  with check (
+    mime_type in (${mimeArrayLiteral})
+    and file_size_bytes > 0
+    and file_size_bytes <= ${maxBytes}
+  );
 
+drop policy if exists "hms_${safeTable}_delete" on public.${safeTable};
+create policy "hms_${safeTable}_delete"
+  on public.${safeTable} for delete
+  to anon, authenticated
+  using (true);
+
+-- 5. Storage bucket RLS policies (anon + authenticated)
+drop policy if exists "Authenticated users can upload department photos" on storage.objects;
+drop policy if exists "Public read access for department photos" on storage.objects;
 drop policy if exists "hms_${policyBucketSlug}_read" on storage.objects;
 create policy "hms_${policyBucketSlug}_read"
   on storage.objects for select
@@ -8508,12 +8552,20 @@ create policy "hms_${policyBucketSlug}_insert"
   to anon, authenticated
   with check (bucket_id = '${safeBucket}');
 
+drop policy if exists "hms_${policyBucketSlug}_update" on storage.objects;
+create policy "hms_${policyBucketSlug}_update"
+  on storage.objects for update
+  to anon, authenticated
+  using (bucket_id = '${safeBucket}')
+  with check (bucket_id = '${safeBucket}');
+
 drop policy if exists "hms_${policyBucketSlug}_delete" on storage.objects;
 create policy "hms_${policyBucketSlug}_delete"
   on storage.objects for delete
   to anon, authenticated
   using (bucket_id = '${safeBucket}');
 
+-- 6. Reload PostgREST schema cache so API probes succeed immediately
 notify pgrst, 'reload schema';
 `.trim();
 }
@@ -9844,13 +9896,9 @@ function registerModuleRoutes(router, requireStaff) {
   );
   router.post(
     "/staff/maintenance/generators",
-    requireStaff(["Super Administrator", "Administrator", "Supervisor"]),
+    requireStaff(["Auditor"]),
     async (req, res) => {
       const actor = req.staffUser;
-      if (actor.role === "Supervisor" && actor.supervisorUnit !== "Maintenance & Utilities") {
-        res.status(403).json({ error: "Only Maintenance & Utilities Supervisor or Admin can register generators." });
-        return;
-      }
       const { name, ratedCapacityKva, fuelConsumptionLph, tankCapacityLiters, currentTankLiters, status, notes } = req.body ?? {};
       const cleanName = sanitizePlainText(name, 100);
       const lph = Number(fuelConsumptionLph);
@@ -9897,14 +9945,19 @@ function registerModuleRoutes(router, requireStaff) {
   );
   router.patch(
     "/staff/maintenance/generators/:id",
-    requireStaff(["Super Administrator", "Administrator", "Supervisor"]),
+    requireStaff(["Auditor", "Super Administrator", "Administrator", "Supervisor"]),
     async (req, res) => {
       const actor = req.staffUser;
-      if (actor.role === "Supervisor" && actor.supervisorUnit !== "Maintenance & Utilities") {
-        res.status(403).json({ error: "Only Maintenance & Utilities Supervisor or Admin can update generators." });
+      const { name, ratedCapacityKva, fuelConsumptionLph, tankCapacityLiters, status, notes } = req.body ?? {};
+      const editsSpecs = name !== void 0 || ratedCapacityKva !== void 0 || fuelConsumptionLph !== void 0 || tankCapacityLiters !== void 0 || notes !== void 0;
+      if (editsSpecs && actor.role !== "Auditor") {
+        res.status(403).json({ error: "Editing generator specifications is restricted to the Audit Dashboard (Auditor)." });
         return;
       }
-      const { name, ratedCapacityKva, fuelConsumptionLph, tankCapacityLiters, status, notes } = req.body ?? {};
+      if (actor.role === "Supervisor" && actor.supervisorUnit !== "Maintenance & Utilities") {
+        res.status(403).json({ error: "Only Maintenance & Utilities Supervisor or Auditor can update generator status." });
+        return;
+      }
       try {
         const generator = await withTransaction((db) => {
           const target = (db.generators || []).find((g) => g.id === req.params.id);
@@ -10086,14 +10139,20 @@ function registerModuleRoutes(router, requireStaff) {
   );
   router.post(
     "/staff/maintenance/store/items",
-    requireStaff(["Super Administrator", "Administrator", "Supervisor"]),
+    requireStaff(["Auditor", "Super Administrator", "Administrator", "Supervisor"]),
     async (req, res) => {
       const actor = req.staffUser;
-      if (actor.role === "Supervisor" && actor.supervisorUnit !== "Maintenance & Utilities") {
-        res.status(403).json({ error: "Only Maintenance & Utilities Supervisor or Admin can manage Maintenance Store items." });
+      const { id, name, category, unit, currentStock, reorderLevel, unitCostNgn, location, supplierName, notes } = req.body ?? {};
+      if (id && actor.role !== "Auditor") {
+        res.status(403).json({
+          error: "Editing Maintenance Store items has been moved to the Audit Dashboard (Auditor only). Flag the item with a reason for Audit Void instead."
+        });
         return;
       }
-      const { id, name, category, unit, currentStock, reorderLevel, unitCostNgn, location, supplierName, notes } = req.body ?? {};
+      if (!id && actor.role === "Supervisor" && actor.supervisorUnit !== "Maintenance & Utilities") {
+        res.status(403).json({ error: "Only Maintenance & Utilities Supervisor, Auditor, or Admin can add Maintenance Store items." });
+        return;
+      }
       const cleanName = sanitizePlainText(name, 120);
       if (!cleanName || !MAINTENANCE_STORE_CATEGORIES.includes(category)) {
         res.status(400).json({ error: "Item name and a valid Maintenance Store category are required." });
@@ -10115,6 +10174,17 @@ function registerModuleRoutes(router, requireStaff) {
             existing.supplierName = sanitizePlainText(supplierName ?? existing.supplierName, 120);
             existing.notes = sanitizePlainText(notes ?? existing.notes, 240);
             existing.updatedAt = nowIso;
+            recordSecurityAudit(db, {
+              actorStaffId: actor.id,
+              actorName: actor.name,
+              actorRole: actor.role,
+              branchId: existing.branchId || actor.branchId || "br_vi",
+              action: "Maintenance Store Item Metadata Updated (Audit)",
+              resourceType: "MaintenanceStoreItem",
+              resourceId: existing.sku,
+              summary: `Auditor ${actor.name} updated Maintenance Store item ${existing.sku} (${existing.name}).`,
+              ipAddress: req.ip
+            });
             return existing;
           }
           const seq = db.maintenanceStoreItems.length + 1;
@@ -10155,8 +10225,14 @@ function registerModuleRoutes(router, requireStaff) {
         return;
       }
       const { itemId, movementType, quantity, unitCostNgn, issuedTo, supplierName, purchaseRequestRef, notes } = req.body ?? {};
-      if (!["Receipt", "Issue", "Purchase Receipt", "Adjustment"].includes(movementType)) {
-        res.status(400).json({ error: "Valid movementType is required (Receipt, Purchase Receipt, Issue, or Adjustment)." });
+      if (movementType === "Adjustment") {
+        res.status(403).json({
+          error: "Direct stock adjustments are disabled across all branches. Flag the item with a reason for Audit Void review instead."
+        });
+        return;
+      }
+      if (!["Receipt", "Issue", "Purchase Receipt"].includes(movementType)) {
+        res.status(400).json({ error: "Valid movementType is required (Receipt, Purchase Receipt, or Issue)." });
         return;
       }
       const qty = Number(quantity);
@@ -10260,30 +10336,16 @@ function registerModuleRoutes(router, requireStaff) {
         res.status(400).json({ error: "Item name and a valid housekeeping category are required." });
         return;
       }
+      if (id) {
+        res.status(403).json({
+          error: "Direct editing of inventory or stock is disabled for all staff in every branch. Flag the item with a reason for Audit Void review instead."
+        });
+        return;
+      }
       try {
         const item = await withTransaction((db) => {
           if (!Array.isArray(db.housekeepingInventoryItems)) db.housekeepingInventoryItems = [];
           const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-          if (id) {
-            const existing = db.housekeepingInventoryItems.find((i) => i.id === id);
-            if (!existing) throw new Error("Housekeeping inventory item not found.");
-            existing.name = cleanName;
-            existing.category = category;
-            existing.unit = sanitizePlainText(unit || existing.unit, 30);
-            existing.storeStock = Math.max(0, Math.round(Number(storeStock ?? existing.storeStock)));
-            existing.inUseStock = Math.max(0, Math.round(Number(inUseStock ?? existing.inUseStock)));
-            existing.damagedStock = Math.max(0, Math.round(Number(damagedStock ?? existing.damagedStock)));
-            existing.totalStock = existing.storeStock + existing.inUseStock + existing.damagedStock;
-            existing.reorderLevel = Math.max(0, Math.round(Number(reorderLevel ?? existing.reorderLevel)));
-            existing.unitValueNgn = Math.max(0, Math.round(Number(unitValueNgn ?? existing.unitValueNgn)));
-            if (["Good", "Fair", "Needs Replacement"].includes(condition)) {
-              existing.condition = condition;
-            }
-            existing.location = sanitizePlainText(location ?? existing.location, 120);
-            existing.notes = sanitizePlainText(notes ?? existing.notes, 240);
-            existing.updatedAt = nowIso;
-            return existing;
-          }
           const sStock = Math.max(0, Math.round(Number(storeStock || 0)));
           const uStock = Math.max(0, Math.round(Number(inUseStock || 0)));
           const dStock = Math.max(0, Math.round(Number(damagedStock || 0)));
@@ -10328,55 +10390,10 @@ function registerModuleRoutes(router, requireStaff) {
       "General Manager",
       "Supervisor"
     ]),
-    async (req, res) => {
-      const actor = req.staffUser;
-      const { itemId, action, quantity } = req.body ?? {};
-      const qty = Math.round(Number(quantity));
-      if (!Number.isFinite(qty) || qty <= 0) {
-        res.status(400).json({ error: "Quantity must be a positive whole number." });
-        return;
-      }
-      try {
-        const item = await withTransaction((db) => {
-          const target = (db.housekeepingInventoryItems || []).find((i) => i.id === itemId);
-          if (!target) throw new Error("Housekeeping item not found.");
-          switch (action) {
-            case "restock":
-              target.storeStock += qty;
-              break;
-            case "issue_to_rooms":
-              if (qty > target.storeStock) throw new Error(`Only ${target.storeStock} ${target.unit} in store.`);
-              target.storeStock -= qty;
-              target.inUseStock += qty;
-              break;
-            case "return_to_store":
-              if (qty > target.inUseStock) throw new Error(`Only ${target.inUseStock} ${target.unit} in rooms/use.`);
-              target.inUseStock -= qty;
-              target.storeStock += qty;
-              break;
-            case "mark_damaged_from_use":
-              if (qty > target.inUseStock) throw new Error(`Only ${target.inUseStock} ${target.unit} in rooms/use.`);
-              target.inUseStock -= qty;
-              target.damagedStock += qty;
-              break;
-            case "mark_damaged_from_store":
-              if (qty > target.storeStock) throw new Error(`Only ${target.storeStock} ${target.unit} in store.`);
-              target.storeStock -= qty;
-              target.damagedStock += qty;
-              break;
-            default:
-              throw new Error("Invalid housekeeping adjustment action.");
-          }
-          target.totalStock = target.storeStock + target.inUseStock + target.damagedStock;
-          target.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-          return target;
-        });
-        res.json({ item });
-      } catch (err) {
-        res.status(400).json({
-          error: err instanceof Error ? err.message : "Unable to adjust housekeeping stock."
-        });
-      }
+    async (_req, res) => {
+      res.status(403).json({
+        error: "Direct inventory/stock adjustments are disabled for all staff in every branch. Flag the item with a reason for Audit Void review, or submit a Write-Off Request."
+      });
     }
   );
   router.post(
@@ -20872,21 +20889,45 @@ data: ${JSON.stringify(data)}
       }
     }
   );
+  const SALE_VOID_SOURCES = /* @__PURE__ */ new Set(["POS", "Laundry", "Front Desk"]);
+  const NON_SALE_VOID_SOURCES = /* @__PURE__ */ new Set([
+    "Inventory",
+    "Maintenance Store",
+    "Housekeeping Inventory",
+    "Fuel Ledger"
+  ]);
   router.post(
     "/staff/void-requests",
-    requireStaff(["Super Administrator", "Administrator", "Supervisor", "Receptionist", "Waiter"]),
+    requireStaff([
+      "Super Administrator",
+      "Administrator",
+      "Managing Director",
+      "General Manager",
+      "Operations Manager",
+      "Supervisor",
+      "Receptionist",
+      "Waiter",
+      "Inventory",
+      "Cost Control",
+      "Auditor",
+      "ICT"
+    ]),
     async (req, res) => {
       const { sourceType, sourceId, flagReason } = req.body ?? {};
       const cleanReason = String(flagReason || "").trim();
       if (cleanReason.length < 4) {
-        res.status(400).json({ error: "Department must provide a clear reason before flagging a transaction for voiding." });
+        res.status(400).json({ error: "Provide a clear reason (at least 4 characters) before flagging for void." });
         return;
       }
-      if (!["POS", "Laundry", "Front Desk"].includes(sourceType) || !sourceId) {
-        res.status(400).json({ error: "Valid sourceType (POS, Laundry, Front Desk) and sourceId are required." });
+      const isSaleSource = SALE_VOID_SOURCES.has(sourceType);
+      const isNonSaleSource = NON_SALE_VOID_SOURCES.has(sourceType);
+      if (!isSaleSource && !isNonSaleSource || !sourceId) {
+        res.status(400).json({
+          error: "Valid sourceType (POS, Laundry, Front Desk, Inventory, Maintenance Store, Housekeeping Inventory, Fuel Ledger) and sourceId are required."
+        });
         return;
       }
-      if (req.staffUser.role === "Receptionist") {
+      if (isSaleSource && req.staffUser.role === "Receptionist") {
         if (isLaundryReceptionist(req.staffUser) && sourceType !== "Laundry") {
           res.status(403).json({ error: "Laundry Receptionist may only flag Laundry Desk dockets for voiding." });
           return;
@@ -20896,7 +20937,7 @@ data: ${JSON.stringify(data)}
           return;
         }
       }
-      if (req.staffUser.role === "Waiter" && sourceType !== "POS") {
+      if (isSaleSource && req.staffUser.role === "Waiter" && sourceType !== "POS") {
         res.status(403).json({ error: "Waiters may only flag POS orders from their assigned outlet for voiding." });
         return;
       }
@@ -20908,7 +20949,7 @@ data: ${JSON.stringify(data)}
             (v) => v.sourceType === sourceType && v.sourceId === sourceId && v.status === "Pending Void"
           );
           if (existing) {
-            throw new Error(`Transaction ${existing.sourceRef} is already flagged for void (${existing.voidRef}).`);
+            throw new Error(`Record ${existing.sourceRef} is already flagged for void (${existing.voidRef}).`);
           }
           let sourceRef = "";
           let department = "Restaurant";
@@ -20945,7 +20986,7 @@ data: ${JSON.stringify(data)}
             salesPoint = "Laundry Desk";
             amountNgn = lnd.totalNgn;
             paymentMethod = lnd.paymentMethod;
-          } else {
+          } else if (sourceType === "Front Desk") {
             const fe = db.folioEntries.find((e) => e.id === sourceId);
             if (!fe) throw new Error("Front Desk folio entry not found.");
             if (fe.voidStatus === "Voided") throw new Error(`${fe.transactionRef} has already been voided.`);
@@ -20956,14 +20997,63 @@ data: ${JSON.stringify(data)}
             salesPoint = fe.salesPoint;
             amountNgn = fe.amountNgn;
             paymentMethod = fe.paymentMethod;
+          } else if (sourceType === "Inventory") {
+            const inv = db.inventoryItems.find((i) => i.id === sourceId);
+            if (!inv) throw new Error("Inventory item not found.");
+            if (inv.voidStatus === "Voided") throw new Error(`${inv.sku} (${inv.name}) has already been voided by Audit.`);
+            inv.voidStatus = "Flagged for Void";
+            inv.voidReason = cleanReason;
+            sourceRef = `${inv.sku} \xB7 ${inv.name}`;
+            department = inv.department;
+            salesPoint = "Central Store";
+            amountNgn = Math.round(((inv.storeStock ?? inv.currentStock ?? 0) + (inv.departmentStock ?? 0)) * (inv.unitCostNgn || 0));
+            paymentMethod = "Cash";
+          } else if (sourceType === "Maintenance Store") {
+            const mItem = (db.maintenanceStoreItems || []).find((i) => i.id === sourceId);
+            if (!mItem) throw new Error("Maintenance store item not found.");
+            if (mItem.voidStatus === "Voided") throw new Error(`${mItem.sku} (${mItem.name}) has already been voided by Audit.`);
+            mItem.voidStatus = "Flagged for Void";
+            mItem.voidReason = cleanReason;
+            sourceRef = `${mItem.sku} \xB7 ${mItem.name}`;
+            department = "Maintenance";
+            salesPoint = "Central Store";
+            amountNgn = Math.round((mItem.currentStock || 0) * (mItem.unitCostNgn || 0));
+            paymentMethod = "Cash";
+          } else if (sourceType === "Housekeeping Inventory") {
+            const hkItem = (db.housekeepingInventoryItems || []).find((i) => i.id === sourceId);
+            if (!hkItem) throw new Error("Housekeeping inventory item not found.");
+            if (hkItem.voidStatus === "Voided") throw new Error(`${hkItem.code} (${hkItem.name}) has already been voided by Audit.`);
+            hkItem.voidStatus = "Flagged for Void";
+            hkItem.voidReason = cleanReason;
+            sourceRef = `${hkItem.code} \xB7 ${hkItem.name}`;
+            department = "Housekeeping";
+            salesPoint = "Central Store";
+            amountNgn = Math.round((hkItem.totalStock || 0) * (hkItem.unitValueNgn || 0));
+            paymentMethod = "Cash";
+          } else {
+            const fuel = (db.fuelLedger || []).find((f) => f.id === sourceId);
+            if (!fuel) throw new Error("Fuel ledger entry not found.");
+            if (fuel.voidStatus === "Voided") throw new Error(`${fuel.entryRef} has already been voided by Audit.`);
+            fuel.voidStatus = "Flagged for Void";
+            fuel.voidReason = cleanReason;
+            sourceRef = fuel.entryRef;
+            department = "Maintenance";
+            salesPoint = "Central Store";
+            amountNgn = Math.round(fuel.totalCostNgn || 0);
+            paymentMethod = "Cash";
           }
           const seq = db.counters.voidReq++;
           const voidRef = `VOID-2611-${String(seq).padStart(2, "0")}`;
           const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+          const voidScope = isSaleSource ? "Sale" : "Non-Sale";
+          const approvalAuthority = isSaleSource ? "Accountant (Finance Void)" : "Auditor (Audit Void)";
           const created = {
             id: `vrd_${Date.now()}_${seq}`,
+            branchId: req.staffUser.branchId || "br_vi",
             voidRef,
             sourceType,
+            voidScope,
+            approvalAuthority,
             sourceId: String(sourceId),
             sourceRef,
             department,
@@ -20983,26 +21073,37 @@ data: ${JSON.stringify(data)}
             resolvedAt: null
           };
           db.voidRequests.unshift(created);
+          pushStaffNotification(db, {
+            branchId: created.branchId || "br_vi",
+            category: isSaleSource ? "Finance" : "Inventory",
+            title: isSaleSource ? `Finance Void Requested (${voidRef})` : `Audit Void Requested (${voidRef})`,
+            message: `${req.staffUser.name} flagged ${sourceType} ${sourceRef} for ${approvalAuthority}: "${cleanReason}".`,
+            targetRoles: ["Administrator", "Auditor"],
+            targetTab: isSaleSource ? "pos_governance" : "audit",
+            resourceType: "VoidRequest",
+            resourceId: voidRef
+          });
           db.activityLogs.unshift({
             id: `act_${Date.now()}`,
-            action: "Transaction Flagged for Void",
+            branchId: created.branchId || "br_vi",
+            action: isSaleSource ? "Sale Flagged for Finance Void" : "Non-Sale Flagged for Audit Void",
             department,
             actorName: req.staffUser.name,
             actorRole: req.staffUser.role,
-            details: `${voidRef} flagged ${sourceRef} (${salesPoint} \xB7 \u20A6${amountNgn.toLocaleString("en-NG")}) \u2014 Reason: ${cleanReason}`,
+            details: `${voidRef} flagged ${sourceType} ${sourceRef} (${salesPoint} \xB7 \u20A6${amountNgn.toLocaleString("en-NG")}) [${approvalAuthority}] \u2014 Reason: ${cleanReason}`,
             createdAt: nowIso
           });
           return created;
         });
         res.status(201).json({ voidRequest });
       } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : "Unable to flag transaction for void." });
+        res.status(400).json({ error: err instanceof Error ? err.message : "Unable to flag record for void." });
       }
     }
   );
   router.post(
     "/staff/void-requests/:id/resolve",
-    requireStaff(["Super Administrator", "Administrator"]),
+    requireStaff(["Administrator", "Super Administrator", "Auditor"]),
     async (req, res) => {
       const { decision, adminNote } = req.body ?? {};
       if (decision !== "Voided" && decision !== "Rejected") {
@@ -21010,6 +21111,7 @@ data: ${JSON.stringify(data)}
         return;
       }
       try {
+        const actor = req.staffUser;
         const resolved = await withTransaction((db) => {
           if (!Array.isArray(db.voidRequests)) db.voidRequests = [];
           const vr = db.voidRequests.find((v) => v.id === req.params.id);
@@ -21018,16 +21120,30 @@ data: ${JSON.stringify(data)}
             throw new Error(`Void request ${vr.voidRef} has already been ${vr.status.toLowerCase()}.`);
           }
           if (!vr.flagReason || vr.flagReason.trim().length < 3) {
-            throw new Error("Cannot void a transaction without a department flag reason.");
+            throw new Error("Cannot void a record without a mandatory flag reason.");
+          }
+          const isSaleSource = SALE_VOID_SOURCES.has(vr.sourceType);
+          if (isSaleSource && actor.role !== "Administrator" && actor.role !== "Super Administrator") {
+            const err = new Error("Sales voiding (Finance Void) is restricted to the Accountant (Administrator).");
+            err.statusCode = 403;
+            throw err;
+          }
+          if (!isSaleSource && actor.role !== "Auditor") {
+            const err = new Error("Non-sale voiding (Audit Void) is restricted exclusively to the Auditor.");
+            err.statusCode = 403;
+            throw err;
           }
           const nowIso = (/* @__PURE__ */ new Date()).toISOString();
           const todayLagos = getLagosDateString();
           const cleanNote = String(adminNote || "").trim();
+          if (decision === "Rejected" && cleanNote.length < 3) {
+            throw new Error("Provide a brief note/reason when rejecting a void request.");
+          }
           vr.status = decision;
           vr.adminNote = cleanNote;
-          vr.reviewedByStaffId = req.staffUser.id;
-          vr.reviewedByName = req.staffUser.name;
-          vr.reviewedByRole = req.staffUser.role;
+          vr.reviewedByStaffId = actor.id;
+          vr.reviewedByName = actor.name;
+          vr.reviewedByRole = actor.role;
           vr.resolvedAt = nowIso;
           if (decision === "Rejected") {
             if (vr.sourceType === "POS") {
@@ -21042,20 +21158,169 @@ data: ${JSON.stringify(data)}
                 lnd.voidStatus = "None";
                 lnd.voidReason = void 0;
               }
-            } else {
+            } else if (vr.sourceType === "Front Desk") {
               const fe = db.folioEntries.find((e) => e.id === vr.sourceId);
               if (fe) {
                 fe.voidStatus = "None";
                 fe.voidReason = void 0;
               }
+            } else if (vr.sourceType === "Inventory") {
+              const inv = db.inventoryItems.find((i) => i.id === vr.sourceId);
+              if (inv) {
+                inv.voidStatus = "None";
+                inv.voidReason = void 0;
+              }
+            } else if (vr.sourceType === "Maintenance Store") {
+              const mItem = (db.maintenanceStoreItems || []).find((i) => i.id === vr.sourceId);
+              if (mItem) {
+                mItem.voidStatus = "None";
+                mItem.voidReason = void 0;
+              }
+            } else if (vr.sourceType === "Housekeeping Inventory") {
+              const hkItem = (db.housekeepingInventoryItems || []).find((i) => i.id === vr.sourceId);
+              if (hkItem) {
+                hkItem.voidStatus = "None";
+                hkItem.voidReason = void 0;
+              }
+            } else if (vr.sourceType === "Fuel Ledger") {
+              const fuel = (db.fuelLedger || []).find((f) => f.id === vr.sourceId);
+              if (fuel) {
+                fuel.voidStatus = "None";
+                fuel.voidReason = void 0;
+              }
             }
             db.activityLogs.unshift({
               id: `act_${Date.now()}`,
-              action: "Void Request Rejected",
+              branchId: vr.branchId || "br_vi",
+              action: isSaleSource ? "Finance Void Request Rejected" : "Audit Void Request Rejected",
               department: vr.department,
-              actorName: req.staffUser.name,
-              actorRole: req.staffUser.role,
-              details: `Rejected void ${vr.voidRef} on ${vr.sourceRef}${cleanNote ? ` \xB7 Admin Note: ${cleanNote}` : ""}`,
+              actorName: actor.name,
+              actorRole: actor.role,
+              details: `Rejected void ${vr.voidRef} on ${vr.sourceType} ${vr.sourceRef}${cleanNote ? ` \xB7 Note: ${cleanNote}` : ""}`,
+              createdAt: nowIso
+            });
+            return vr;
+          }
+          if (!isSaleSource) {
+            if (vr.sourceType === "Inventory") {
+              const inv = db.inventoryItems.find((i) => i.id === vr.sourceId);
+              if (inv) {
+                inv.voidStatus = "Voided";
+                inv.voidReason = vr.flagReason;
+                inv.voidedByName = actor.name;
+                inv.voidedAt = nowIso;
+                db.inventoryMovements.unshift({
+                  id: `imv_${Date.now()}_avoid_${inv.id}`,
+                  branchId: inv.branchId || actor.branchId || "br_vi",
+                  itemId: inv.id,
+                  itemName: inv.name,
+                  department: inv.department,
+                  location: "Central Store",
+                  movementType: "Adjustment",
+                  quantityDelta: 0,
+                  previousStock: inv.storeStock ?? inv.currentStock ?? 0,
+                  newStock: inv.storeStock ?? inv.currentStock ?? 0,
+                  reference: `${vr.voidRef} (Audit Void)`,
+                  notes: `${vr.flagReason}${cleanNote ? ` | Auditor Note: ${cleanNote}` : ""}`,
+                  staffName: actor.name,
+                  createdAt: nowIso
+                });
+              }
+            } else if (vr.sourceType === "Maintenance Store") {
+              const mItem = (db.maintenanceStoreItems || []).find((i) => i.id === vr.sourceId);
+              if (mItem) {
+                mItem.voidStatus = "Voided";
+                mItem.voidReason = vr.flagReason;
+                mItem.voidedByName = actor.name;
+                mItem.voidedAt = nowIso;
+                mItem.updatedAt = nowIso;
+                if (!Array.isArray(db.maintenanceStoreMovements)) db.maintenanceStoreMovements = [];
+                db.maintenanceStoreMovements.unshift({
+                  id: `msmv_${Date.now()}_avoid`,
+                  moveRef: vr.voidRef,
+                  branchId: mItem.branchId || actor.branchId || "br_vi",
+                  itemId: mItem.id,
+                  itemName: mItem.name,
+                  category: mItem.category,
+                  movementType: "Adjustment",
+                  quantityDelta: 0,
+                  previousStock: mItem.currentStock,
+                  newStock: mItem.currentStock,
+                  unitCostNgn: mItem.unitCostNgn,
+                  totalCostNgn: 0,
+                  issuedTo: "Audit Void",
+                  notes: `Audit Voided (${vr.voidRef}): ${vr.flagReason}${cleanNote ? ` | ${cleanNote}` : ""}`,
+                  staffId: actor.id,
+                  staffName: actor.name,
+                  createdAt: nowIso
+                });
+              }
+            } else if (vr.sourceType === "Housekeeping Inventory") {
+              const hkItem = (db.housekeepingInventoryItems || []).find((i) => i.id === vr.sourceId);
+              if (hkItem) {
+                hkItem.voidStatus = "Voided";
+                hkItem.voidReason = vr.flagReason;
+                hkItem.voidedByName = actor.name;
+                hkItem.voidedAt = nowIso;
+                hkItem.updatedAt = nowIso;
+              }
+            } else if (vr.sourceType === "Fuel Ledger") {
+              const fuel = (db.fuelLedger || []).find((f) => f.id === vr.sourceId);
+              if (fuel) {
+                fuel.voidStatus = "Voided";
+                fuel.voidReason = vr.flagReason;
+                fuel.voidedByName = actor.name;
+                fuel.voidedAt = nowIso;
+                if (fuel.entryType === "Received") {
+                  db.centralFuelTankLiters = Math.max(0, Number(((db.centralFuelTankLiters || 0) - fuel.quantityLiters).toFixed(2)));
+                } else if (fuel.entryType === "Discharged" && fuel.generatorId) {
+                  const gen = (db.generators || []).find((g) => g.id === fuel.generatorId);
+                  if (gen) {
+                    const back = Math.min(gen.currentTankLiters, fuel.quantityLiters);
+                    gen.currentTankLiters = Number((gen.currentTankLiters - back).toFixed(2));
+                    gen.totalFuelDischargedLiters = Math.max(0, Number((gen.totalFuelDischargedLiters - fuel.quantityLiters).toFixed(2)));
+                    db.centralFuelTankLiters = Number(((db.centralFuelTankLiters || 0) + back).toFixed(2));
+                  }
+                } else if (fuel.entryType === "Run Log" && fuel.generatorId) {
+                  const gen = (db.generators || []).find((g) => g.id === fuel.generatorId);
+                  if (gen) {
+                    gen.currentTankLiters = Number((gen.currentTankLiters + fuel.quantityLiters).toFixed(2));
+                    gen.totalRuntimeHours = Math.max(0, Number((gen.totalRuntimeHours - (fuel.runtimeHours || 0)).toFixed(2)));
+                    gen.totalFuelConsumedCalculatedLiters = Math.max(
+                      0,
+                      Number((gen.totalFuelConsumedCalculatedLiters - fuel.quantityLiters).toFixed(2))
+                    );
+                  }
+                }
+              }
+            }
+            const voidTxNum2 = db.counters.tx++;
+            db.ledgerTransactions.unshift({
+              id: `ltx_${Date.now()}_${voidTxNum2}`,
+              branchId: vr.branchId || "br_vi",
+              txRef: `TX-2611-${voidTxNum2}`,
+              dateLagos: todayLagos,
+              department: vr.department,
+              salesPoint: vr.salesPoint,
+              txType: "Void",
+              paymentMethod: vr.paymentMethod,
+              amountNgn: vr.amountNgn,
+              description: `AUDIT VOID ${vr.voidRef} [${vr.sourceType}] (${vr.sourceRef}) \u2014 Reason: ${vr.flagReason}${cleanNote ? ` | Auditor Note: ${cleanNote}` : ""}`,
+              folioId: null,
+              reservationId: null,
+              staffId: actor.id,
+              staffName: actor.name,
+              voidRef: vr.voidRef,
+              createdAt: nowIso
+            });
+            db.activityLogs.unshift({
+              id: `act_${Date.now()}`,
+              branchId: vr.branchId || "br_vi",
+              action: "Non-Sale Audit Void Executed",
+              department: vr.department,
+              actorName: actor.name,
+              actorRole: actor.role,
+              details: `${vr.voidRef} audit-voided ${vr.sourceType} ${vr.sourceRef} (\u20A6${vr.amountNgn.toLocaleString("en-NG")}) \xB7 Reason: ${vr.flagReason}${cleanNote ? ` \xB7 Note: ${cleanNote}` : ""}`,
               createdAt: nowIso
             });
             return vr;
@@ -21069,7 +21334,7 @@ data: ${JSON.stringify(data)}
               ord.voidStatus = "Voided";
               ord.voidReason = vr.flagReason;
               ord.voidAdminNote = cleanNote;
-              ord.voidedByName = req.staffUser.name;
+              ord.voidedByName = actor.name;
               ord.voidedAt = nowIso;
               origStaffId = ord.staffId;
               origCreatedAt = ord.createdAt;
@@ -21084,7 +21349,7 @@ data: ${JSON.stringify(data)}
                     inv.departmentStock = prevDept + restoreQty;
                     db.inventoryMovements.unshift({
                       id: `imv_${Date.now()}_void_${inv.id}`,
-                      branchId: inv.branchId || req.staffUser.branchId || "br_vi",
+                      branchId: inv.branchId || actor.branchId || "br_vi",
                       itemId: inv.id,
                       itemName: inv.name,
                       department: inv.department,
@@ -21094,8 +21359,8 @@ data: ${JSON.stringify(data)}
                       previousStock: prevDept,
                       newStock: inv.departmentStock,
                       reference: `${vr.voidRef} (${ord.orderRef})`,
-                      staffName: req.staffUser.name,
-                      ...resolveMovementShiftMeta(db, req.staffUser, nowIso, ord.salesPoint),
+                      staffName: actor.name,
+                      ...resolveMovementShiftMeta(db, actor, nowIso, ord.salesPoint),
                       createdAt: nowIso
                     });
                   }
@@ -21108,7 +21373,7 @@ data: ${JSON.stringify(data)}
               lnd.voidStatus = "Voided";
               lnd.voidReason = vr.flagReason;
               lnd.voidAdminNote = cleanNote;
-              lnd.voidedByName = req.staffUser.name;
+              lnd.voidedByName = actor.name;
               lnd.voidedAt = nowIso;
               origStaffId = lnd.staffId;
               origCreatedAt = lnd.createdAt;
@@ -21132,8 +21397,8 @@ data: ${JSON.stringify(data)}
               if (pendingCharge.status === "Pending Front Desk Receipt") {
                 pendingCharge.status = "Rejected";
                 pendingCharge.rejectionReason = `Voided (${vr.voidRef}): ${vr.flagReason}`;
-                pendingCharge.reviewedByStaffId = req.staffUser.id;
-                pendingCharge.reviewedByName = req.staffUser.name;
+                pendingCharge.reviewedByStaffId = actor.id;
+                pendingCharge.reviewedByName = actor.name;
                 pendingCharge.resolvedAt = nowIso;
               } else if (pendingCharge.status === "Received & Posted") {
                 for (const fe of db.folioEntries) {
@@ -21158,6 +21423,7 @@ data: ${JSON.stringify(data)}
           const voidTxNum = db.counters.tx++;
           db.ledgerTransactions.unshift({
             id: `ltx_${Date.now()}_${voidTxNum}`,
+            branchId: vr.branchId || "br_vi",
             txRef: `TX-2611-${voidTxNum}`,
             dateLagos: todayLagos,
             department: vr.department,
@@ -21165,11 +21431,11 @@ data: ${JSON.stringify(data)}
             txType: "Void",
             paymentMethod: vr.paymentMethod,
             amountNgn: vr.amountNgn,
-            description: `VOID ${vr.voidRef} (${vr.sourceRef}) \u2014 Dept: ${vr.flagReason}${cleanNote ? ` | Admin Note: ${cleanNote}` : ""}`,
+            description: `FINANCE VOID ${vr.voidRef} (${vr.sourceRef}) \u2014 Dept: ${vr.flagReason}${cleanNote ? ` | Accountant Note: ${cleanNote}` : ""}`,
             folioId: null,
             reservationId: null,
-            staffId: req.staffUser.id,
-            staffName: req.staffUser.name,
+            staffId: actor.id,
+            staffName: actor.name,
             voidRef: vr.voidRef,
             createdAt: nowIso
           });
@@ -21194,18 +21460,20 @@ data: ${JSON.stringify(data)}
           }
           db.activityLogs.unshift({
             id: `act_${Date.now()}`,
-            action: "Transaction Voided",
+            branchId: vr.branchId || "br_vi",
+            action: "Finance Void Executed",
             department: vr.department,
-            actorName: req.staffUser.name,
-            actorRole: req.staffUser.role,
-            details: `${vr.voidRef} voided ${vr.sourceRef} (\u20A6${vr.amountNgn.toLocaleString("en-NG")}) \xB7 Dept Reason: ${vr.flagReason}${cleanNote ? ` \xB7 Admin Note: ${cleanNote}` : ""}`,
+            actorName: actor.name,
+            actorRole: actor.role,
+            details: `${vr.voidRef} finance-voided ${vr.sourceRef} (\u20A6${vr.amountNgn.toLocaleString("en-NG")}) \xB7 Dept Reason: ${vr.flagReason}${cleanNote ? ` \xB7 Note: ${cleanNote}` : ""}`,
             createdAt: nowIso
           });
           return vr;
         });
         res.json({ voidRequest: resolved });
       } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : "Unable to resolve void request." });
+        const statusCode = err?.statusCode || 400;
+        res.status(statusCode).json({ error: err instanceof Error ? err.message : "Unable to resolve void request." });
       }
     }
   );
