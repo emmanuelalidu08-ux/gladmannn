@@ -7,7 +7,6 @@ import {
   Plus,
   Printer,
   Scale,
-  ShoppingBasket,
   Trash2,
   XCircle,
 } from 'lucide-react';
@@ -25,6 +24,7 @@ import type {
   StaffUser,
 } from '../../types/hotel';
 import { DamagedStockView } from './DamagedStockView';
+import { MarketListGrnPanel } from './MarketListGrnPanel';
 
 interface CostControlViewProps {
   state: ManagementStateSnapshot;
@@ -91,33 +91,6 @@ export const CostControlView: React.FC<CostControlViewProps> = ({ state, user, o
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
   const [costSubTab, setCostSubTab] = useState<'costing' | 'market_lists' | 'damaged_stock'>('costing');
   const [expandedCostIds, setExpandedCostIds] = useState<Record<string, boolean>>({});
-  const [expandedMarketId, setExpandedMarketId] = useState<string | null>(null);
-  const [marketTitle, setMarketTitle] = useState('');
-  const [marketDept, setMarketDept] = useState('Restaurant');
-  const [marketDate, setMarketDate] = useState(today);
-  const [marketItems, setMarketItems] = useState<
-    Array<{
-      key: string;
-      itemName: string;
-      inventoryItemId: string;
-      unit: string;
-      qty: number;
-      marketPriceNgn: number;
-      actualPaidPriceNgn: number;
-      supplierName: string;
-    }>
-  >([
-    {
-      key: 'mkt_1',
-      itemName: '',
-      inventoryItemId: '',
-      unit: 'kg',
-      qty: 1,
-      marketPriceNgn: 0,
-      actualPaidPriceNgn: 0,
-      supplierName: '',
-    },
-  ]);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -297,55 +270,6 @@ export const CostControlView: React.FC<CostControlViewProps> = ({ state, user, o
         type: 'err',
         text: err instanceof Error ? err.message : 'Unable to record pricing review.',
       });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSaveMarketList = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const valid = marketItems.filter((i) => i.itemName.trim() && i.qty > 0);
-    if (!marketTitle.trim() || valid.length === 0) {
-      setFeedback({ type: 'err', text: 'Provide a market list title and at least one itemized purchase row.' });
-      return;
-    }
-    setBusy(true);
-    setFeedback(null);
-    try {
-      const res = await api.createMarketList({
-        title: marketTitle.trim(),
-        department: marketDept,
-        listDate: marketDate,
-        items: valid.map((i) => ({
-          itemName: i.itemName.trim(),
-          inventoryItemId: i.inventoryItemId || null,
-          unit: i.unit || 'kg',
-          qty: Number(i.qty),
-          marketPriceNgn: Number(i.marketPriceNgn),
-          actualPaidPriceNgn: Number(i.actualPaidPriceNgn),
-          supplierName: i.supplierName.trim() || 'Open Market Vendor',
-        })),
-      });
-      setMarketTitle('');
-      setMarketItems([
-        {
-          key: `mkt_${Date.now()}`,
-          itemName: '',
-          inventoryItemId: '',
-          unit: 'kg',
-          qty: 1,
-          marketPriceNgn: 0,
-          actualPaidPriceNgn: 0,
-          supplierName: '',
-        },
-      ]);
-      await onRefresh();
-      setFeedback({
-        type: 'ok',
-        text: `Market list ${res.marketList.listRef} recorded (${formatNgn(res.marketList.totalActualNgn)} actual vs ${formatNgn(res.marketList.totalEstimatedNgn)} market).`,
-      });
-    } catch (err) {
-      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Unable to save market list.' });
     } finally {
       setBusy(false);
     }
@@ -544,282 +468,12 @@ export const CostControlView: React.FC<CostControlViewProps> = ({ state, user, o
       )}
 
       {costSubTab === 'market_lists' && (
-        <div className="space-y-6">
-          {canAuthorCosting && (
-            <form
-              onSubmit={handleSaveMarketList}
-              className="bg-white border border-slate-200 rounded-lg p-5 space-y-4 text-xs"
-            >
-              <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
-                <div className="flex items-center gap-2">
-                  <ShoppingBasket className="w-4 h-4 text-[#C59B43]" />
-                  <h3 className="text-sm font-semibold text-[#0B192C]">
-                    Record Market Survey &amp; Procurement Cost Verification
-                  </h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setMarketItems((prev) => [
-                      ...prev,
-                      {
-                        key: `mkt_${Date.now()}_${prev.length}`,
-                        itemName: '',
-                        inventoryItemId: '',
-                        unit: 'kg',
-                        qty: 1,
-                        marketPriceNgn: 0,
-                        actualPaidPriceNgn: 0,
-                        supplierName: '',
-                      },
-                    ])
-                  }
-                  className="inline-flex items-center gap-1 px-2.5 py-1 border border-slate-300 rounded font-semibold text-[#0B192C] hover:bg-slate-50 cursor-pointer"
-                >
-                  <Plus className="w-3 h-3" />
-                  Add Row
-                </button>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-slate-600 mb-1">Market List Title</label>
-                  <input
-                    type="text"
-                    required
-                    value={marketTitle}
-                    onChange={(e) => setMarketTitle(e.target.value)}
-                    placeholder="e.g. Mile 12 Produce & Protein Run"
-                    className="w-full h-9 px-3 border border-slate-300 rounded"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-600 mb-1">Department</label>
-                  <select
-                    value={marketDept}
-                    onChange={(e) => setMarketDept(e.target.value)}
-                    className="w-full h-9 px-2 border border-slate-300 rounded bg-white"
-                  >
-                    <option value="Restaurant">Restaurant</option>
-                    <option value="Bar">Bar</option>
-                    <option value="Inventory">Inventory</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-slate-600 mb-1">Purchase Date</label>
-                  <input
-                    type="date"
-                    required
-                    value={marketDate}
-                    onChange={(e) => setMarketDate(e.target.value)}
-                    className="w-full h-9 px-2 border border-slate-300 rounded font-mono"
-                  />
-                </div>
-              </div>
-              <div className="space-y-2">
-                {marketItems.map((row) => (
-                  <div
-                    key={row.key}
-                    className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center bg-[#F8F9FA] p-2 rounded border border-slate-200"
-                  >
-                    <div className="sm:col-span-3">
-                      <input
-                        type="text"
-                        required
-                        placeholder="Item name"
-                        value={row.itemName}
-                        onChange={(e) =>
-                          setMarketItems((p) =>
-                            p.map((x) => (x.key === row.key ? { ...x, itemName: e.target.value } : x))
-                          )
-                        }
-                        className="w-full h-8 px-2 border border-slate-300 rounded bg-white"
-                      />
-                    </div>
-                    <div className="sm:col-span-2">
-                      <input
-                        type="text"
-                        placeholder="Supplier"
-                        value={row.supplierName}
-                        onChange={(e) =>
-                          setMarketItems((p) =>
-                            p.map((x) => (x.key === row.key ? { ...x, supplierName: e.target.value } : x))
-                          )
-                        }
-                        className="w-full h-8 px-2 border border-slate-300 rounded bg-white"
-                      />
-                    </div>
-                    <div className="sm:col-span-1">
-                      <input
-                        type="number"
-                        min={1}
-                        required
-                        value={row.qty}
-                        onChange={(e) =>
-                          setMarketItems((p) =>
-                            p.map((x) => (x.key === row.key ? { ...x, qty: Number(e.target.value) } : x))
-                          )
-                        }
-                        className="w-full h-8 px-2 border border-slate-300 rounded bg-white font-mono"
-                      />
-                    </div>
-                    <div className="sm:col-span-1">
-                      <input
-                        type="text"
-                        value={row.unit}
-                        onChange={(e) =>
-                          setMarketItems((p) =>
-                            p.map((x) => (x.key === row.key ? { ...x, unit: e.target.value } : x))
-                          )
-                        }
-                        className="w-full h-8 px-2 border border-slate-300 rounded bg-white"
-                      />
-                    </div>
-                    <div className="sm:col-span-2">
-                      <input
-                        type="number"
-                        min={0}
-                        placeholder="Market Est ₦"
-                        value={row.marketPriceNgn || ''}
-                        onChange={(e) =>
-                          setMarketItems((p) =>
-                            p.map((x) =>
-                              x.key === row.key ? { ...x, marketPriceNgn: Number(e.target.value) } : x
-                            )
-                          )
-                        }
-                        className="w-full h-8 px-2 border border-slate-300 rounded bg-white font-mono"
-                      />
-                    </div>
-                    <div className="sm:col-span-2">
-                      <input
-                        type="number"
-                        min={0}
-                        placeholder="Actual Paid ₦"
-                        value={row.actualPaidPriceNgn || ''}
-                        onChange={(e) =>
-                          setMarketItems((p) =>
-                            p.map((x) =>
-                              x.key === row.key ? { ...x, actualPaidPriceNgn: Number(e.target.value) } : x
-                            )
-                          )
-                        }
-                        className="w-full h-8 px-2 border border-slate-300 rounded bg-white font-mono"
-                      />
-                    </div>
-                    <div className="sm:col-span-1 text-right">
-                      {marketItems.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => setMarketItems((p) => p.filter((x) => x.key !== row.key))}
-                          className="text-rose-600 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-              <div className="flex justify-end">
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="px-5 py-2 bg-[#0B192C] text-white font-semibold rounded cursor-pointer"
-                >
-                  Save &amp; Verify Market List
-                </button>
-              </div>
-            </form>
-          )}
-
-          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-[#0B192C]">
-                Verified Market Lists &amp; Price Variance Register
-              </h3>
-              <span className="text-xs font-mono text-slate-500">
-                {(state.marketLists || []).length} lists
-              </span>
-            </div>
-            <div className="divide-y divide-slate-100">
-              {(state.marketLists || []).length === 0 ? (
-                <p className="p-6 text-xs text-slate-500">No market lists recorded yet.</p>
-              ) : (
-                (state.marketLists || []).map((ml) => {
-                  const open = expandedMarketId === ml.id;
-                  return (
-                    <div key={ml.id} className="p-4 text-xs">
-                      <div
-                        onClick={() => setExpandedMarketId(open ? null : ml.id)}
-                        className="flex flex-wrap items-center justify-between gap-2 cursor-pointer"
-                      >
-                        <div className="flex items-center gap-2">
-                          {open ? (
-                            <ChevronDown className="w-4 h-4 text-slate-400" />
-                          ) : (
-                            <ChevronRight className="w-4 h-4 text-slate-400" />
-                          )}
-                          <div>
-                            <p className="font-semibold text-[#0B192C]">
-                              <span className="font-mono">{ml.listRef}</span> · {ml.title}
-                            </p>
-                            <p className="text-slate-500">
-                              {ml.department} · {ml.listDate} · {ml.items.length} item(s) · By {ml.createdByName}
-                            </p>
-                          </div>
-                        </div>
-                        <div className="text-right font-mono tabular-nums">
-                          <span className="font-bold text-[#0B192C]">
-                            Actual: {formatNgn(ml.totalActualNgn)}
-                          </span>
-                          <span
-                            className={`block text-[11px] ${
-                              ml.varianceNgn <= 0 ? 'text-emerald-700' : 'text-rose-700'
-                            }`}
-                          >
-                            Variance: {ml.varianceNgn > 0 ? `+${formatNgn(ml.varianceNgn)}` : formatNgn(ml.varianceNgn)} ({ml.status})
-                          </span>
-                        </div>
-                      </div>
-                      {open && (
-                        <div className="mt-3 ml-6 bg-[#F8F9FA] border border-slate-200 rounded overflow-x-auto">
-                          <table className="w-full text-[11px]">
-                            <thead>
-                              <tr className="border-b border-slate-200 text-left text-slate-500">
-                                <th className="py-1.5 px-2.5">Item</th>
-                                <th className="py-1.5 px-2.5">Supplier</th>
-                                <th className="py-1.5 px-2.5 text-right">Qty</th>
-                                <th className="py-1.5 px-2.5 text-right">Market Price</th>
-                                <th className="py-1.5 px-2.5 text-right">Actual Paid</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-100">
-                              {ml.items.map((it, idx) => (
-                                <tr key={idx}>
-                                  <td className="py-1.5 px-2.5 font-medium text-[#0B192C]">{it.itemName}</td>
-                                  <td className="py-1.5 px-2.5 text-slate-600">{it.supplierName}</td>
-                                  <td className="py-1.5 px-2.5 text-right font-mono">
-                                    {it.qty} {it.unit}
-                                  </td>
-                                  <td className="py-1.5 px-2.5 text-right font-mono">
-                                    {formatNgn(it.marketPriceNgn)}
-                                  </td>
-                                  <td className="py-1.5 px-2.5 text-right font-mono font-semibold">
-                                    {formatNgn(it.actualPaidPriceNgn)}
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </div>
-        </div>
+        <MarketListGrnPanel
+          mode="cost_control"
+          state={state}
+          user={user}
+          onRefresh={onRefresh}
+        />
       )}
 
       {costSubTab === 'costing' && (

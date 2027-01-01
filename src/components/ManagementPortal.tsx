@@ -15,6 +15,7 @@ import {
   Landmark,
   LogOut,
   Menu,
+  MonitorCog,
   ReceiptText,
   Scale,
   Settings,
@@ -38,7 +39,13 @@ import {
   isLaundryReceptionist,
   isRestaurantWaiter,
 } from '../lib/supervisorScope';
-import type { ManagementStateSnapshot, StaffRole, StaffUser, SupervisorUnit } from '../types/hotel';
+import type {
+  DepartmentName,
+  ManagementStateSnapshot,
+  StaffRole,
+  StaffUser,
+  SupervisorUnit,
+} from '../types/hotel';
 import { DashboardView } from './management/DashboardView';
 import { PerformanceDashboardView } from './management/PerformanceDashboardView';
 import { AuditDashboardView } from './management/AuditDashboardView';
@@ -67,6 +74,7 @@ import { DepartmentAttachmentsView } from './management/DepartmentAttachmentsVie
 import { LaundryReceptionDashboardView } from './management/LaundryReceptionDashboardView';
 import { SystemSettingsView } from './management/SystemSettingsView';
 import { DepartmentShiftSummariesView } from './management/DepartmentShiftSummaryMatrix';
+import { IctDashboardView } from './management/IctDashboardView';
 
 interface ManagementPortalProps {
   user: StaffUser;
@@ -96,17 +104,23 @@ const NAV_ITEMS: NavItem[] = [
     roles: ['General Manager', 'Super Administrator'],
   },
   {
+    id: 'ict_dashboard',
+    label: 'ICT Dashboard & Switches',
+    icon: MonitorCog,
+    roles: ['Super Administrator', 'ICT'],
+  },
+  {
     id: 'dashboard',
     label: 'Management Dashboard',
     icon: BarChart3,
-    roles: ['Super Administrator', 'Administrator', 'Supervisor'],
+    roles: ['Super Administrator', 'Administrator', 'Operations Manager', 'Supervisor'],
     supervisorUnits: ['Finance & Accounts'],
   },
   {
     id: 'performance',
     label: 'Performance Dashboard',
     icon: TrendingUp,
-    roles: ['Super Administrator', 'Administrator', 'Supervisor', 'Auditor'],
+    roles: ['Super Administrator', 'Administrator', 'Operations Manager', 'Supervisor', 'Auditor'],
     supervisorUnits: [
       'Front Desk & Rooms',
       'Restaurant & Bar POS',
@@ -182,16 +196,23 @@ const NAV_ITEMS: NavItem[] = [
   },
   {
     id: 'housekeeping',
-    label: 'Housekeeping',
+    label: 'Housekeeping & Linen',
     icon: Sparkles,
-    roles: ['Super Administrator', 'Administrator', 'Supervisor'],
+    roles: [
+      'Super Administrator',
+      'Administrator',
+      'Operations Manager',
+      'General Manager',
+      'Auditor',
+      'Supervisor',
+    ],
     supervisorUnits: ['Housekeeping'],
   },
   {
     id: 'inventory',
     label: 'Inventory & Store',
     icon: Boxes,
-    roles: ['Super Administrator', 'Administrator', 'Supervisor', 'Inventory', 'Waiter', 'Auditor', 'Cost Control', 'General Manager'],
+    roles: ['Super Administrator', 'Administrator', 'Operations Manager', 'Supervisor', 'Inventory', 'Waiter', 'Auditor', 'Cost Control', 'General Manager'],
     supervisorUnits: [
       'Restaurant & Bar POS',
       'Laundry Desk',
@@ -204,14 +225,14 @@ const NAV_ITEMS: NavItem[] = [
     id: 'maintenance',
     label: 'Maintenance & Utilities',
     icon: Wrench,
-    roles: ['Super Administrator', 'Administrator', 'Supervisor', 'Auditor', 'General Manager'],
+    roles: ['Super Administrator', 'Administrator', 'Operations Manager', 'Supervisor', 'Auditor', 'General Manager'],
     supervisorUnits: ['Maintenance & Utilities', 'Finance & Accounts'],
   },
   {
     id: 'rfid',
     label: 'RFID Keycard Control',
     icon: KeyRound,
-    roles: ['Super Administrator', 'Administrator'],
+    roles: ['ICT'],
   },
   {
     id: 'attachments',
@@ -221,6 +242,7 @@ const NAV_ITEMS: NavItem[] = [
       'Super Administrator',
       'Managing Director',
       'General Manager',
+      'Operations Manager',
       'Auditor',
       'Administrator',
       'Supervisor',
@@ -246,6 +268,7 @@ const NAV_ITEMS: NavItem[] = [
     roles: [
       'Super Administrator',
       'Administrator',
+      'Operations Manager',
       'Supervisor',
       'Managing Director',
       'General Manager',
@@ -325,7 +348,7 @@ const NAV_ITEMS: NavItem[] = [
     id: 'users',
     label: 'Users & User Groups',
     icon: Users,
-    roles: ['Super Administrator', 'Administrator'],
+    roles: ['Super Administrator', 'ICT'],
   },
   {
     id: 'security',
@@ -336,6 +359,8 @@ const NAV_ITEMS: NavItem[] = [
       'Administrator',
       'Managing Director',
       'General Manager',
+      'Operations Manager',
+      'ICT',
       'Supervisor',
       'Auditor',
       'Cost Control',
@@ -356,6 +381,8 @@ function defaultTabForRole(
   user: Pick<StaffUser, 'role' | 'supervisorUnit' | 'department' | 'salesPoint' | 'assignedUnit'>
 ): string {
   const { role, supervisorUnit } = user;
+  if (role === 'ICT') return 'ict_dashboard';
+  if (role === 'Operations Manager') return 'housekeeping';
   if (role === 'Managing Director') return 'md_dashboard';
   if (role === 'General Manager') return 'gm_dashboard';
   if (role === 'Auditor') return 'audit';
@@ -779,6 +806,57 @@ export const ManagementPortal: React.FC<ManagementPortalProps> = ({
             </div>
           ) : (
             <>
+              {(() => {
+                const TAB_DEPT_MAP: Record<string, DepartmentName> = {
+                  front_desk: 'Front Desk',
+                  corporate: 'Front Desk',
+                  city_ledger: 'Front Desk',
+                  events: 'Events/Hall',
+                  pos: 'Restaurant',
+                  bar_pos: 'Bar',
+                  laundry_dashboard: 'Laundry',
+                  laundry: 'Laundry',
+                  housekeeping: 'Housekeeping',
+                  inventory: 'Inventory',
+                  maintenance: 'Maintenance',
+                };
+                const mappedDept = activeItem ? TAB_DEPT_MAP[activeItem.id] : undefined;
+                if (
+                  mappedDept &&
+                  activeBranch &&
+                  !activeBranch.enabledDepartments.includes(mappedDept)
+                ) {
+                  const meta = activeBranch.departmentStatusMeta?.[mappedDept];
+                  return (
+                    <div className="mb-4 bg-rose-50 border border-rose-300 rounded-lg px-4 py-3 text-xs text-rose-900 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <strong className="font-semibold">
+                          Unit Suspended — {mappedDept} is currently turned OFF on {activeBranch.code} ({activeBranch.name}).
+                        </strong>
+                        {meta?.reason && <span className="ml-1">Reason: {meta.reason}.</span>}
+                        {meta && (
+                          <span className="block text-[11px] font-mono text-rose-700 mt-0.5">
+                            Disabled by {meta.updatedByName} · {formatLagosDateTime(meta.updatedAt)}
+                          </span>
+                        )}
+                      </div>
+                      {(user.role === 'Super Administrator' || user.role === 'ICT') && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('ict_dashboard')}
+                          className="px-3 py-1.5 bg-[#0B192C] text-white font-semibold rounded cursor-pointer whitespace-nowrap"
+                        >
+                          Manage in ICT Switches
+                        </button>
+                      )}
+                    </div>
+                  );
+                }
+                return null;
+              })()}
+              {activeItem?.id === 'ict_dashboard' && (
+                <IctDashboardView state={state} user={user} onRefresh={fetchState} />
+              )}
               {activeItem?.id === 'md_dashboard' && (
                 <ExecutiveDashboardsView mode="md" state={state} user={user} onRefresh={fetchState} />
               )}

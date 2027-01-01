@@ -26,6 +26,7 @@ const ALL_DEPTS: DepartmentName[] = [
   'Laundry',
   'Housekeeping',
   'Inventory',
+  'Maintenance',
   'Finance',
   'Events/Hall',
   'Other Services',
@@ -143,6 +144,30 @@ export const BranchManagementView: React.FC<BranchManagementViewProps> = ({
       });
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Unable to update branch.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleBranchDepartment = async (branch: HotelBranch, dept: DepartmentName) => {
+    const currentlyOn = branch.enabledDepartments.includes(dept);
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await api.toggleBranchDepartment(branch.id, {
+        department: dept,
+        enabled: !currentlyOn,
+      });
+      await onRefresh();
+      setFeedback({
+        type: 'ok',
+        text: `${dept} on ${branch.code} turned ${!currentlyOn ? 'ON' : 'OFF'}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : `Unable to toggle ${dept}.`,
+      });
     } finally {
       setBusy(false);
     }
@@ -365,10 +390,29 @@ export const BranchManagementView: React.FC<BranchManagementViewProps> = ({
                                   </p>
                                 </div>
                                 <div>
-                                  <p className="text-slate-500">Configured Departments</p>
-                                  <p className="text-[#0B192C] mt-0.5">
-                                    {b.enabledDepartments.join(' · ')}
+                                  <p className="text-slate-500 mb-1.5">
+                                    Unit / Department Switches (Click to toggle ON/OFF)
                                   </p>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {ALL_DEPTS.map((dept) => {
+                                      const isOn = b.enabledDepartments.includes(dept);
+                                      return (
+                                        <button
+                                          key={dept}
+                                          type="button"
+                                          disabled={busy}
+                                          onClick={() => handleToggleBranchDepartment(b, dept)}
+                                          className={`px-2 py-1 rounded border text-[11px] font-semibold cursor-pointer transition-colors ${
+                                            isOn
+                                              ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                                              : 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100 line-through'
+                                          }`}
+                                        >
+                                          {dept}: {isOn ? 'ON' : 'OFF'}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
                                 </div>
                                 <div>
                                   <label className="block text-slate-500 mb-1">

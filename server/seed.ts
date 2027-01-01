@@ -14,9 +14,13 @@ import type {
   ExpenseRecord,
   Folio,
   FolioEntry,
+  FuelLedgerEntry,
+  GeneratorAsset,
   GoodsReceivedNote,
   HotelBranch,
   HotelHall,
+  HousekeepingInventoryItem,
+  HousekeepingWriteOffRequest,
   InventoryItem,
   InventoryMovement,
   LaundryOrder,
@@ -25,6 +29,8 @@ import type {
   LoginAttemptRecord,
   MaintenancePurchaseRequest,
   MaintenanceRepairRecord,
+  MaintenanceStoreItem,
+  MaintenanceStoreMovement,
   MarketListRecord,
   MenuItem,
   OperationalUnitName,
@@ -63,6 +69,7 @@ import {
   type StoredStaffRecord,
 } from './auth.ts';
 import { buildScheduledCheckOutIso, createExtendedSeedData } from './seedExtensions.ts';
+import { createSeedModulesData } from './seedModules.ts';
 import { addDaysToDateString, getLagosShiftDate, SHIFT_WINDOW_LABEL } from './time.ts';
 
 export interface SecurityPolicyConfig {
@@ -109,8 +116,15 @@ export interface HotelDatabase {
   goodsReceivedNotes: GoodsReceivedNote[];
   inventoryMovements: InventoryMovement[];
   utilityLogs: UtilityLogEntry[];
+  generators?: GeneratorAsset[];
+  fuelLedger?: FuelLedgerEntry[];
+  centralFuelTankLiters?: number;
   maintenanceRepairs: MaintenanceRepairRecord[];
   maintenancePurchaseRequests: MaintenancePurchaseRequest[];
+  maintenanceStoreItems?: MaintenanceStoreItem[];
+  maintenanceStoreMovements?: MaintenanceStoreMovement[];
+  housekeepingInventoryItems?: HousekeepingInventoryItem[];
+  housekeepingWriteOffs?: HousekeepingWriteOffRequest[];
   departmentAttachments?: DepartmentAttachmentRecord[];
   passwordResetTokens?: PasswordResetTokenRecord[];
   emailOutbox?: EmailOutboxJob[];
@@ -166,6 +180,10 @@ export interface HotelDatabase {
     repair?: number;
     maintenancePr?: number;
     attachment?: number;
+    generator?: number;
+    fuelEntry?: number;
+    maintStoreMove?: number;
+    hkWriteOff?: number;
   };
 }
 
@@ -392,6 +410,39 @@ export function createSeedDatabase(): HotelDatabase {
       shiftAssignment: SHIFT_WINDOW_LABEL,
       branchId: 'br_vi',
       active: true,
+      passwordHash: defaultPass,
+    },
+    {
+      id: 'stf_ict1',
+      staffCode: 'GLM-IT-01',
+      username: 'ict.vi',
+      name: 'Chukwudi Okafor',
+      email: 'ict@gladmannhotel.ng',
+      role: 'ICT',
+      department: 'Other Services',
+      assignedUnit: 'Front Desk' as OperationalUnitName,
+      shiftAssignment: SHIFT_WINDOW_LABEL,
+      branchId: 'br_vi',
+      assignedBranchIds: ['br_vi'],
+      active: true,
+      mfaEnabled: true,
+      passwordHash: defaultPass,
+    },
+    {
+      id: 'stf_ops1',
+      staffCode: 'GLM-OM-01',
+      username: 'ops.vi',
+      name: 'Bolanle Ogunleye',
+      email: 'ops@gladmannhotel.ng',
+      role: 'Operations Manager',
+      department: 'Accommodation',
+      assignedUnit: 'Housekeeping' as OperationalUnitName,
+      shiftAssignment: SHIFT_WINDOW_LABEL,
+      branchId: 'br_vi',
+      assignedBranchIds: ['br_vi', 'br_ik'],
+      canReviewReports: true,
+      active: true,
+      mfaEnabled: true,
       passwordHash: defaultPass,
     },
   ];
@@ -2196,7 +2247,12 @@ export function createSeedDatabase(): HotelDatabase {
     {
       id: 'rfid_1',
       cardUid: 'GLM-RF-8841A',
-      label: 'Keycard #01',
+      label: 'Room 201 Primary Keycard',
+      boundRoomId: 'rm_201',
+      boundRoomNumber: '201',
+      boundByName: 'ICT Officer',
+      boundAt: `${threeDaysAgo}T09:00:00+01:00`,
+      lockSyncStatus: 'Synced',
       roomId: 'rm_201',
       roomNumber: '201',
       reservationId: 'res_seed_1',
@@ -2204,12 +2260,17 @@ export function createSeedDatabase(): HotelDatabase {
       status: 'Active',
       issuedAt: `${yesterday}T14:15:00+01:00`,
       revokedAt: null,
-      issuedByName: 'Chinedu Eze',
+      issuedByName: 'Automated Check-In Rule',
     },
     {
       id: 'rfid_2',
       cardUid: 'GLM-RF-8842B',
-      label: 'Keycard #02',
+      label: 'Room 202 Primary Keycard',
+      boundRoomId: 'rm_202',
+      boundRoomNumber: '202',
+      boundByName: 'ICT Officer',
+      boundAt: `${threeDaysAgo}T09:05:00+01:00`,
+      lockSyncStatus: 'Synced',
       roomId: 'rm_202',
       roomNumber: '202',
       reservationId: 'res_seed_2',
@@ -2217,12 +2278,17 @@ export function createSeedDatabase(): HotelDatabase {
       status: 'Active',
       issuedAt: `${twoDaysAgo}T15:00:00+01:00`,
       revokedAt: null,
-      issuedByName: 'Chinedu Eze',
+      issuedByName: 'Automated Check-In Rule',
     },
     {
       id: 'rfid_3',
       cardUid: 'GLM-RF-8843C',
-      label: 'Keycard #03',
+      label: 'Room 301 Primary Keycard',
+      boundRoomId: 'rm_301',
+      boundRoomNumber: '301',
+      boundByName: 'ICT Officer',
+      boundAt: `${threeDaysAgo}T09:10:00+01:00`,
+      lockSyncStatus: 'Synced',
       roomId: 'rm_301',
       roomNumber: '301',
       reservationId: 'res_seed_3',
@@ -2230,12 +2296,17 @@ export function createSeedDatabase(): HotelDatabase {
       status: 'Active',
       issuedAt: `${yesterday}T13:25:00+01:00`,
       revokedAt: null,
-      issuedByName: 'Chinedu Eze',
+      issuedByName: 'Automated Check-In Rule',
     },
     {
       id: 'rfid_4',
       cardUid: 'GLM-RF-8844D',
-      label: 'Keycard #04',
+      label: 'Keycard #04 (Revoked — ICT Clearance Needed)',
+      boundRoomId: null,
+      boundRoomNumber: null,
+      boundByName: 'ICT Officer',
+      boundAt: null,
+      lockSyncStatus: 'Deactivated',
       roomId: null,
       roomNumber: null,
       reservationId: null,
@@ -2243,17 +2314,22 @@ export function createSeedDatabase(): HotelDatabase {
       status: 'Revoked',
       issuedAt: `${threeDaysAgo}T14:00:00+01:00`,
       revokedAt: `${today}T08:30:00+01:00`,
-      issuedByName: 'Chinedu Eze',
+      issuedByName: 'ICT Officer',
     },
     {
       id: 'rfid_5',
       cardUid: 'GLM-RF-8845E',
-      label: 'Keycard #05 (Spare)',
+      label: 'Room 101 Pre-Bound Keycard',
+      boundRoomId: 'rm_101',
+      boundRoomNumber: '101',
+      boundByName: 'ICT Officer',
+      boundAt: `${twoDaysAgo}T10:00:00+01:00`,
+      lockSyncStatus: 'Standby',
       roomId: null,
       roomNumber: null,
       reservationId: null,
       guestName: null,
-      status: 'Unassigned',
+      status: 'Standby',
       issuedAt: null,
       revokedAt: null,
       issuedByName: null,
@@ -2261,12 +2337,17 @@ export function createSeedDatabase(): HotelDatabase {
     {
       id: 'rfid_6',
       cardUid: 'GLM-RF-8846F',
-      label: 'Keycard #06 (Spare)',
+      label: 'Room 102 Pre-Bound Keycard',
+      boundRoomId: 'rm_102',
+      boundRoomNumber: '102',
+      boundByName: 'ICT Officer',
+      boundAt: `${twoDaysAgo}T10:05:00+01:00`,
+      lockSyncStatus: 'Standby',
       roomId: null,
       roomNumber: null,
       reservationId: null,
       guestName: null,
-      status: 'Unassigned',
+      status: 'Standby',
       issuedAt: null,
       revokedAt: null,
       issuedByName: null,
@@ -3062,6 +3143,7 @@ export function createSeedDatabase(): HotelDatabase {
     goodsReceivedNotes: [],
     inventoryMovements,
     utilityLogs: ext.utilityLogs,
+    ...createSeedModulesData(today, yesterday),
     maintenanceRepairs: ext.maintenanceRepairs,
     maintenancePurchaseRequests: ext.maintenancePurchaseRequests,
     ledgerTransactions: [...ledgerTransactions, ...ext.extraLedgerTransactions],
@@ -3113,6 +3195,10 @@ export function createSeedDatabase(): HotelDatabase {
       utilityLog: 6,
       repair: 4,
       maintenancePr: 4,
+      generator: 3,
+      fuelEntry: 4,
+      maintStoreMove: 2,
+      hkWriteOff: 2,
     },
   };
 }

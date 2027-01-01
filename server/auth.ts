@@ -26,6 +26,8 @@ export const PRIVILEGED_ROLES: StaffRole[] = [
   'Administrator',
   'Managing Director',
   'General Manager',
+  'Operations Manager',
+  'ICT',
   'Auditor',
   'Supervisor',
   'Cost Control',

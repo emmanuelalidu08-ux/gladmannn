@@ -1240,6 +1240,160 @@ export function createApiRouter() {
   );
 
   // ---------------------------------------------------------------------------
+  // OPTION A HELPER: Dedicated Pre-Bound Per-Room Keycard Auto-Activation
+  // ---------------------------------------------------------------------------
+  const activateBoundRoomKeycard = (
+    db: HotelDatabase,
+    room: HotelDatabase['rooms'][number],
+    reservation: HotelDatabase['reservations'][number],
+    actor: NonNullable<AuthedRequest['staffUser']>,
+    nowIso: string,
+    cleanTappedUid = ''
+  ): {
+    card: HotelDatabase['rfidCards'][number] | null;
+    keycardStatus: 'Activated' | 'Pending ICT Binding';
+    rfidLog: HotelDatabase['rfidAccessLogs'][number];
+  } => {
+    const roomBranchId = room.branchId || reservation.branchId || 'br_vi';
+
+    // Safeguard 3: Atomically revoke any previously active/expired card for this room
+    // belonging to a different reservation so unreturned cards can never stay live.
+    for (const existing of db.rfidCards) {
+      if (
+        (existing.roomId === room.id || existing.boundRoomId === room.id) &&
+        (existing.status === 'Active' || existing.status === 'Expired') &&
+        existing.reservationId !== reservation.id
+      ) {
+        if (existing.boundRoomId === room.id && existing.status === 'Expired') {
+          existing.status = 'Standby';
+          existing.lockSyncStatus = 'Deactivated';
+        } else {
+          existing.status = 'Revoked';
+          existing.lockSyncStatus = 'Deactivated';
+        }
+        existing.revokedAt = nowIso;
+        existing.roomId = null;
+        existing.roomNumber = null;
+        existing.reservationId = null;
+        existing.guestName = null;
+        existing.expiresAt = null;
+        db.rfidAccessLogs.unshift({
+          id: `rlog_${Date.now()}_prev_${Math.random().toString(36).slice(2, 6)}`,
+          branchId: roomBranchId,
+          cardUid: existing.cardUid,
+          roomNumber: room.roomNumber,
+          guestName: reservation.guestName,
+          eventType: 'Keycard Revoked',
+          staffId: 'system_checkin_rule',
+          staffName: 'Automated Check-In Rule',
+          staffRole: 'System',
+          result: 'Denied',
+          reason: `Prior keycard deactivated before activating Room ${room.roomNumber} for ${reservation.bookingRef}`,
+          scannedAt: nowIso,
+        });
+      }
+    }
+
+    let boundCard: HotelDatabase['rfidCards'][number] | undefined;
+
+    if (cleanTappedUid && actor.role === 'ICT') {
+      const matched = db.rfidCards.find((c) => c.cardUid.toUpperCase() === cleanTappedUid);
+      if (!matched) {
+        throw new Error(
+          `Card ${cleanTappedUid} is not registered in ICT inventory. Pre-encode & bind it to Room ${room.roomNumber} first.`
+        );
+      }
+      if ((matched.branchId || 'br_vi') !== roomBranchId) {
+        throw new Error(`Card ${matched.cardUid} belongs to another branch.`);
+      }
+      if (matched.status === 'Lost' || matched.status === 'Revoked') {
+        throw new Error(
+          `Card ${matched.cardUid} is ${matched.status} and cannot be activated until explicitly cleared by ICT.`
+        );
+      }
+      if (matched.status === 'Active' && matched.reservationId !== reservation.id) {
+        throw new Error(
+          `Card ${matched.cardUid} is currently Active on Room ${matched.roomNumber} (${matched.guestName}).`
+        );
+      }
+      if (matched.boundRoomId && matched.boundRoomId !== room.id) {
+        throw new Error(
+          `Card ${matched.cardUid} is permanently bound to Room ${matched.boundRoomNumber}. Unbind it in ICT first.`
+        );
+      }
+      boundCard = matched;
+      if (!boundCard.boundRoomId) {
+        boundCard.boundRoomId = room.id;
+        boundCard.boundRoomNumber = room.roomNumber;
+        boundCard.boundByName = actor.name;
+        boundCard.boundAt = nowIso;
+      }
+    } else {
+      // Safeguard 2: ONLY activate a card pre-encoded & permanently bound to THIS room in Standby state.
+      // Never grab from Unassigned pool, never reuse Revoked/Lost cards, never invent random UIDs.
+      boundCard = db.rfidCards.find(
+        (c) =>
+          (c.branchId || 'br_vi') === roomBranchId &&
+          c.boundRoomId === room.id &&
+          c.status === 'Standby'
+      );
+    }
+
+    if (!boundCard) {
+      room.activeRfidCardId = null;
+      const pendingLog: HotelDatabase['rfidAccessLogs'][number] = {
+        id: `rlog_${Date.now()}_pnd`,
+        branchId: roomBranchId,
+        cardUid: 'UNBOUND',
+        roomNumber: room.roomNumber,
+        guestName: reservation.guestName,
+        eventType: 'Keycard Issued',
+        staffId: 'system_checkin_rule',
+        staffName: 'Automated Check-In Rule',
+        staffRole: 'System',
+        result: 'Denied',
+        reason: `Pending ICT binding: No pre-encoded Standby card is bound to Room ${room.roomNumber} (${reservation.bookingRef})`,
+        scannedAt: nowIso,
+      };
+      db.rfidAccessLogs.unshift(pendingLog);
+      return { card: null, keycardStatus: 'Pending ICT Binding', rfidLog: pendingLog };
+    }
+
+    const expiresAt = reservation.scheduledCheckOutAt || buildScheduledCheckOutIso(reservation.checkOutDate);
+    boundCard.branchId = roomBranchId;
+    boundCard.roomId = room.id;
+    boundCard.roomNumber = room.roomNumber;
+    boundCard.reservationId = reservation.id;
+    boundCard.guestName = reservation.guestName;
+    boundCard.status = 'Active';
+    boundCard.autoExpired = false;
+    boundCard.lockSyncStatus = 'Synced';
+    boundCard.expiresAt = expiresAt;
+    boundCard.issuedAt = nowIso;
+    boundCard.revokedAt = null;
+    // Safeguard 4: Audit-safe attribution (distinguishes ICT binder from automated check-in activation)
+    boundCard.issuedByName = cleanTappedUid && actor.role === 'ICT' ? actor.name : 'Automated Check-In Rule';
+    room.activeRfidCardId = boundCard.id;
+
+    const rfidLog: HotelDatabase['rfidAccessLogs'][number] = {
+      id: `rlog_${Date.now()}_act`,
+      branchId: roomBranchId,
+      cardUid: boundCard.cardUid,
+      roomNumber: room.roomNumber,
+      guestName: reservation.guestName,
+      eventType: 'Keycard Issued',
+      staffId: cleanTappedUid && actor.role === 'ICT' ? actor.id : 'system_checkin_rule',
+      staffName: cleanTappedUid && actor.role === 'ICT' ? actor.name : 'Automated Check-In Rule',
+      staffRole: cleanTappedUid && actor.role === 'ICT' ? actor.role : 'System',
+      result: 'Granted',
+      reason: `Activated pre-bound ICT card ${boundCard.cardUid} (bound by ${boundCard.boundByName || 'ICT'}) for ${reservation.bookingRef}; expires ${expiresAt}`,
+      scannedAt: nowIso,
+    };
+    db.rfidAccessLogs.unshift(rfidLog);
+    return { card: boundCard, keycardStatus: 'Activated', rfidLog };
+  };
+
+  // ---------------------------------------------------------------------------
   // RESERVATIONS, CHECK-IN, CHECK-OUT & GUEST FOLIO
   // ---------------------------------------------------------------------------
   router.post('/staff/reservations', requireStaff(['Super Administrator', 'Administrator', 'Supervisor', 'Receptionist']), async (req: AuthedRequest, res) => {
@@ -1259,6 +1413,7 @@ export function createApiRouter() {
       discountReason,
       depositNgn,
       paymentMethod,
+      corporateAccountId,
       terminalPayment: terminalPayload,
       immediateCheckIn,
       tappedCardUid,
@@ -1345,6 +1500,29 @@ export function createApiRouter() {
           ? returningPrior!.idNumberEncrypted || ''
           : encryptSensitive(rawIdNum);
 
+        const requestedCorpId = corporateAccountId ? String(corporateAccountId).trim() : '';
+        if (paymentMethod === 'Corporate Account' && !requestedCorpId && !returningPrior?.corporateAccountId) {
+          throw new Error('Please select an existing Corporate Account when the deposit method is Corporate Account.');
+        }
+        const selectedCorp = requestedCorpId
+          ? db.corporateAccounts.find((c) => c.id === requestedCorpId)
+          : returningPrior?.corporateAccountId
+            ? db.corporateAccounts.find((c) => c.id === returningPrior.corporateAccountId)
+            : undefined;
+        if (requestedCorpId && !selectedCorp) {
+          throw new Error('Selected corporate account was not found.');
+        }
+        if (selectedCorp && selectedCorp.status === 'Suspended') {
+          throw new Error(`Corporate account ${selectedCorp.organizationName} is currently suspended.`);
+        }
+        if (
+          selectedCorp &&
+          (selectedCorp.branchId || 'br_vi') !== (room.branchId || req.staffUser!.branchId || 'br_vi') &&
+          req.staffUser!.role !== 'Super Administrator'
+        ) {
+          throw new Error('Selected corporate account belongs to a different branch.');
+        }
+
         const reservation = {
           id: `res_${Date.now()}_${bookingNum}`,
           branchId: room.branchId || req.staffUser!.branchId || 'br_vi',
@@ -1365,9 +1543,9 @@ export function createApiRouter() {
           scheduledCheckOutAt: buildScheduledCheckOutIso(String(checkOutDate)),
           extensionStatus: 'None' as const,
           extensions: [],
-          corporateAccountId: returningPrior?.corporateAccountId || null,
-          corporateAccountNumber: returningPrior?.corporateAccountNumber || null,
-          corporateOrganizationName: returningPrior?.corporateOrganizationName || null,
+          corporateAccountId: selectedCorp?.id || null,
+          corporateAccountNumber: selectedCorp?.accountNumber || null,
+          corporateOrganizationName: selectedCorp?.organizationName || null,
           nights,
           nightlyRateNgn,
           roomSubtotalNgn,
@@ -1429,6 +1607,7 @@ export function createApiRouter() {
             description: `Reservation deposit (${bookingRef}, Room ${room.roomNumber})`,
             folioId: null,
             reservationId: reservation.id,
+            ...(selectedCorp ? { corporateAccountId: selectedCorp.id } : {}),
             staffId: req.staffUser!.id,
             staffName: req.staffUser!.name,
             ...(depositTerminalPayment ? { terminalPayment: depositTerminalPayment } : {}),
@@ -1436,10 +1615,31 @@ export function createApiRouter() {
           });
         }
 
+        let walkInKeycardStatus: 'Activated' | 'Pending ICT Binding' | undefined;
+        let walkInIssuedCard: HotelDatabase['rfidCards'][number] | null = null;
+        let walkInRfidLog: HotelDatabase['rfidAccessLogs'][number] | null = null;
+
         if (immediateCheckIn) {
-          if (room.status === 'Occupied') {
-            throw new Error(`Room ${room.roomNumber} is currently Occupied.`);
+          // Safeguard 1: Verify room readiness, guest ID, and payment/corporate authorization
+          if (room.status !== 'Available' && room.status !== 'Inspected') {
+            throw new Error(
+              `Immediate check-in blocked: Room ${room.roomNumber} is currently "${room.status}". Room must be Available or Inspected.`
+            );
           }
+          if (!resolvedIdMasked) {
+            throw new Error('Government ID number is required before checking in and activating a room keycard.');
+          }
+          const isAuthorizedComp =
+            paymentMethod === 'Complimentary' &&
+            ['Super Administrator', 'Administrator', 'General Manager', 'Managing Director'].includes(
+              req.staffUser!.role
+            );
+          if (parsedDeposit <= 0 && !selectedCorp && !isAuthorizedComp) {
+            throw new Error(
+              'Payment verification required: record a deposit, select an active Corporate Account, or use an executive-authorized Complimentary stay before keycard activation.'
+            );
+          }
+
           const folioNum = db.counters.folio++;
           const folioId = `fol_${Date.now()}_${folioNum}`;
           reservation.status = 'Checked In' as unknown as typeof reservation.status;
@@ -1543,96 +1743,25 @@ export function createApiRouter() {
 
           recalculateFolio(db, folioId);
 
-          // Issue an RFID keycard (using tapped hardware RFID UID if provided)
-          const cleanTappedUid = sanitizePlainText(tappedCardUid || '', 64).toUpperCase();
-          let spareCard: HotelDatabase['rfidCards'][number] | undefined;
-          if (cleanTappedUid) {
-            const matched = db.rfidCards.find((c) => c.cardUid.toUpperCase() === cleanTappedUid);
-            if (matched) {
-              if (matched.status === 'Active' && matched.reservationId !== reservation.id) {
-                throw new Error(
-                  `RFID Card ${matched.cardUid} is currently Active on Room ${matched.roomNumber} (${matched.guestName}). Revoke it or tap another card.`
-                );
-              }
-              if (matched.status === 'Lost') {
-                throw new Error(`RFID Card ${matched.cardUid} is marked Lost and cannot be issued.`);
-              }
-              spareCard = matched;
-            } else {
-              spareCard = {
-                id: `rfid_${Date.now()}_tap`,
-                branchId: room.branchId || reservation.branchId || 'br_vi',
-                cardUid: cleanTappedUid,
-                label: `Tapped Keycard ${cleanTappedUid.slice(-6)}`,
-                roomId: null,
-                roomNumber: null,
-                reservationId: null,
-                guestName: null,
-                status: 'Unassigned',
-                expiresAt: null,
-                autoExpired: false,
-                issuedAt: null,
-                revokedAt: null,
-                issuedByName: null,
-              };
-              db.rfidCards.push(spareCard);
-            }
-          } else {
-            spareCard =
-              db.rfidCards.find((c) => c.status === 'Unassigned' || c.status === 'Revoked') ??
-              (() => {
-                const c: HotelDatabase['rfidCards'][number] = {
-                  id: `rfid_${Date.now()}`,
-                  branchId: room.branchId || reservation.branchId || 'br_vi',
-                  cardUid: `GLM-RF-${Math.floor(1000 + Math.random() * 9000)}X`,
-                  label: `Keycard #${db.rfidCards.length + 1}`,
-                  roomId: null,
-                  roomNumber: null,
-                  reservationId: null,
-                  guestName: null,
-                  status: 'Unassigned',
-                  expiresAt: null,
-                  autoExpired: false,
-                  issuedAt: null,
-                  revokedAt: null,
-                  issuedByName: null,
-                };
-                db.rfidCards.push(c);
-                return c;
-              })();
-          }
-
-          spareCard.branchId = room.branchId || reservation.branchId || 'br_vi';
-          spareCard.roomId = room.id;
-          spareCard.roomNumber = room.roomNumber;
-          spareCard.reservationId = reservation.id;
-          spareCard.guestName = reservation.guestName;
-          spareCard.status = 'Active';
-          spareCard.autoExpired = false;
-          spareCard.expiresAt = reservation.scheduledCheckOutAt || buildScheduledCheckOutIso(reservation.checkOutDate);
-          spareCard.issuedAt = nowIso;
-          spareCard.revokedAt = null;
-          spareCard.issuedByName = req.staffUser!.name;
-
           room.status = 'Occupied';
           room.activeReservationId = reservation.id;
           room.activeFolioId = folioId;
-          room.activeRfidCardId = spareCard.id;
 
-          db.rfidAccessLogs.unshift({
-            id: `rlog_${Date.now()}_in`,
-            branchId: room.branchId || 'br_vi',
-            cardUid: spareCard.cardUid,
-            roomNumber: room.roomNumber,
-            guestName: reservation.guestName,
-            eventType: 'Keycard Issued',
-            staffId: req.staffUser!.id,
-            staffName: req.staffUser!.name,
-            staffRole: req.staffUser!.role,
-            result: 'Granted',
-            reason: cleanTappedUid ? 'Walk-in check-in via RFID tap' : 'Walk-in check-in keycard encoded',
-            scannedAt: nowIso,
-          });
+          const cleanTappedUid =
+            req.staffUser!.role === 'ICT'
+              ? sanitizePlainText(tappedCardUid || '', 64).toUpperCase()
+              : '';
+          const activation = activateBoundRoomKeycard(
+            db,
+            room,
+            reservation,
+            req.staffUser!,
+            nowIso,
+            cleanTappedUid
+          );
+          walkInIssuedCard = activation.card;
+          walkInKeycardStatus = activation.keycardStatus;
+          walkInRfidLog = activation.rfidLog;
         } else if (String(checkInDate) === todayLagos && (room.status === 'Available' || room.status === 'Inspected')) {
           room.status = 'Reserved';
           room.activeReservationId = reservation.id;
@@ -1640,29 +1769,61 @@ export function createApiRouter() {
 
         db.activityLogs.unshift({
           id: `act_${Date.now()}`,
-          action: immediateCheckIn ? 'Walk-In Check-In & RFID Issued' : 'Reservation Created',
+          action: immediateCheckIn
+            ? walkInKeycardStatus === 'Activated'
+              ? 'Walk-In Check-In & Bound Keycard Activated'
+              : 'Walk-In Check-In (Keycard Pending ICT Binding)'
+            : 'Reservation Created',
           department: 'Front Desk',
           actorName: req.staffUser!.name,
           actorRole: req.staffUser!.role,
-          details: `${reservation.guestName} · Room ${room.roomNumber} (${bookingRef})`,
+          details: `${reservation.guestName} · Room ${room.roomNumber} (${bookingRef})${
+            walkInKeycardStatus ? ` · Keycard: ${walkInKeycardStatus}` : ''
+          }`,
           createdAt: nowIso,
         });
 
-        const issuedRfidLog = immediateCheckIn ? db.rfidAccessLogs[0] : null;
-        return { reservation, pendingApproval, issuedRfidLog };
+        return {
+          reservation,
+          pendingApproval,
+          issuedRfidLog: walkInRfidLog,
+          keycardStatus: walkInKeycardStatus,
+          rfidCard: walkInIssuedCard
+            ? {
+                id: walkInIssuedCard.id,
+                cardUid: walkInIssuedCard.cardUid,
+                status: walkInIssuedCard.status,
+                lockSyncStatus: walkInIssuedCard.lockSyncStatus,
+                roomNumber: walkInIssuedCard.roomNumber,
+              }
+            : null,
+        };
       });
 
       if (result.issuedRfidLog) {
         broadcastRfidEvent(result.issuedRfidLog);
       }
-      res.status(201).json({ reservation: result.reservation, pendingApproval: result.pendingApproval });
+      res.status(201).json({
+        reservation: result.reservation,
+        pendingApproval: result.pendingApproval,
+        keycardStatus: result.keycardStatus,
+        rfidCard: result.rfidCard,
+      });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create reservation.' });
     }
   });
 
   router.post('/staff/reservations/:id/check-in', requireStaff(['Super Administrator', 'Administrator', 'Supervisor', 'Receptionist']), async (req: AuthedRequest, res) => {
-    const { idType, idNumber, additionalDepositNgn, paymentMethod, terminalPayment: terminalPayload, tappedCardUid } = req.body ?? {};
+    const {
+      idType,
+      idNumber,
+      additionalDepositNgn,
+      paymentMethod,
+      corporateAccountId,
+      terminalPayment: terminalPayload,
+      tappedCardUid,
+    } = req.body ?? {};
     try {
       const result = await withTransaction((db) => {
         assertSupervisorUnit(req.staffUser!, ['Front Desk & Rooms']);
@@ -1677,8 +1838,13 @@ export function createApiRouter() {
         if (room.status === 'Occupied') {
           throw new Error(`Room ${room.roomNumber} is still Occupied. Complete prior checkout first.`);
         }
-        if (room.status === 'Under Maintenance' || room.status === 'Out of Service') {
-          throw new Error(`Room ${room.roomNumber} is ${room.status} and cannot accept check-in.`);
+        if (room.status !== 'Available' && room.status !== 'Inspected' && room.status !== 'Reserved') {
+          throw new Error(
+            `Check-in blocked: Room ${room.roomNumber} is "${room.status}". Room must be Available, Inspected, or Reserved.`
+          );
+        }
+        if (room.status === 'Reserved' && room.activeReservationId && room.activeReservationId !== reservation.id) {
+          throw new Error(`Room ${room.roomNumber} is currently held for another reservation.`);
         }
 
         const nowIso = new Date().toISOString();
@@ -1687,6 +1853,27 @@ export function createApiRouter() {
         if (idNumber && !String(idNumber).includes('***')) {
           reservation.idNumberEncrypted = encryptSensitive(String(idNumber).trim());
           reservation.idNumber = maskSensitive(String(idNumber).trim());
+        }
+
+        const reqCorpId = corporateAccountId ? String(corporateAccountId).trim() : '';
+        if (paymentMethod === 'Corporate Account' && !reqCorpId && !reservation.corporateAccountId) {
+          throw new Error('Please select an existing Corporate Account for Corporate Account payment.');
+        }
+        const linkedCorp = reqCorpId
+          ? db.corporateAccounts.find((c) => c.id === reqCorpId)
+          : reservation.corporateAccountId
+            ? db.corporateAccounts.find((c) => c.id === reservation.corporateAccountId)
+            : undefined;
+        if (reqCorpId && !linkedCorp) {
+          throw new Error('Selected corporate account was not found.');
+        }
+        if (linkedCorp && linkedCorp.status === 'Suspended' && reqCorpId) {
+          throw new Error(`Corporate account ${linkedCorp.organizationName} is currently suspended.`);
+        }
+        if (linkedCorp) {
+          reservation.corporateAccountId = linkedCorp.id;
+          reservation.corporateAccountNumber = linkedCorp.accountNumber;
+          reservation.corporateOrganizationName = linkedCorp.organizationName;
         }
 
         const folioNum = db.counters.folio++;
@@ -1826,76 +2013,30 @@ export function createApiRouter() {
 
         recalculateFolio(db, folioId);
 
-        // Issue RFID keycard (using tapped hardware RFID UID if provided)
-        const cleanTappedUid = sanitizePlainText(tappedCardUid || '', 64).toUpperCase();
-        let spareCard: HotelDatabase['rfidCards'][number] | undefined;
-        if (cleanTappedUid) {
-          const matched = db.rfidCards.find((c) => c.cardUid.toUpperCase() === cleanTappedUid);
-          if (matched) {
-            if (matched.status === 'Active' && matched.reservationId !== reservation.id) {
-              throw new Error(
-                `RFID Card ${matched.cardUid} is currently Active on Room ${matched.roomNumber} (${matched.guestName}). Revoke it or tap another card.`
-              );
-            }
-            if (matched.status === 'Lost') {
-              throw new Error(`RFID Card ${matched.cardUid} is marked Lost and cannot be issued.`);
-            }
-            spareCard = matched;
-          } else {
-            spareCard = {
-              id: `rfid_${Date.now()}_tap`,
-              branchId: room.branchId || reservation.branchId || 'br_vi',
-              cardUid: cleanTappedUid,
-              label: `Tapped Keycard ${cleanTappedUid.slice(-6)}`,
-              roomId: null,
-              roomNumber: null,
-              reservationId: null,
-              guestName: null,
-              status: 'Unassigned',
-              expiresAt: null,
-              autoExpired: false,
-              issuedAt: null,
-              revokedAt: null,
-              issuedByName: null,
-            };
-            db.rfidCards.push(spareCard);
-          }
-        } else {
-          spareCard =
-            db.rfidCards.find((c) => c.status === 'Unassigned' || c.status === 'Revoked') ??
-            (() => {
-              const c: HotelDatabase['rfidCards'][number] = {
-                id: `rfid_${Date.now()}`,
-                branchId: room.branchId || reservation.branchId || 'br_vi',
-                cardUid: `GLM-RF-${Math.floor(1000 + Math.random() * 9000)}X`,
-                label: `Keycard #${db.rfidCards.length + 1}`,
-                roomId: null,
-                roomNumber: null,
-                reservationId: null,
-                guestName: null,
-                status: 'Unassigned',
-                expiresAt: null,
-                autoExpired: false,
-                issuedAt: null,
-                revokedAt: null,
-                issuedByName: null,
-              };
-              db.rfidCards.push(c);
-              return c;
-            })();
+        // Safeguard 1: Check ID and payment/corporate authorization before activating keycard
+        const hasVerifiedId = Boolean(
+          (idNumber && String(idNumber).trim().length > 0 && !String(idNumber).includes('***')) ||
+            reservation.idNumberEncrypted ||
+            reservation.idNumber
+        );
+        if (!hasVerifiedId) {
+          throw new Error('Government ID number is required before checking in and activating a room keycard.');
         }
-
-        spareCard.branchId = room.branchId || reservation.branchId || 'br_vi';
-        spareCard.roomId = room.id;
-        spareCard.roomNumber = room.roomNumber;
-        spareCard.reservationId = reservation.id;
-        spareCard.guestName = reservation.guestName;
-        spareCard.status = 'Active';
-        spareCard.autoExpired = false;
-        spareCard.expiresAt = reservation.scheduledCheckOutAt || buildScheduledCheckOutIso(reservation.checkOutDate);
-        spareCard.issuedAt = nowIso;
-        spareCard.revokedAt = null;
-        spareCard.issuedByName = req.staffUser!.name;
+        const isAuthorizedComp =
+          paymentMethod === 'Complimentary' &&
+          ['Super Administrator', 'Administrator', 'General Manager', 'Managing Director'].includes(
+            req.staffUser!.role
+          );
+        if (
+          reservation.depositNgn <= 0 &&
+          extraDeposit <= 0 &&
+          !linkedCorp &&
+          !isAuthorizedComp
+        ) {
+          throw new Error(
+            'Payment verification required: collect a deposit, link an active Corporate Account, or use an executive-authorized Complimentary stay before keycard activation.'
+          );
+        }
 
         reservation.status = 'Checked In';
         reservation.checkedInAt = nowIso;
@@ -1905,38 +2046,58 @@ export function createApiRouter() {
         room.status = 'Occupied';
         room.activeReservationId = reservation.id;
         room.activeFolioId = folioId;
-        room.activeRfidCardId = spareCard.id;
 
-        const rfidLog = {
-          id: `rlog_${Date.now()}_ci`,
-          branchId: room.branchId || 'br_vi',
-          cardUid: spareCard.cardUid,
-          roomNumber: room.roomNumber,
-          guestName: reservation.guestName,
-          eventType: 'Keycard Issued' as const,
-          staffId: req.staffUser!.id,
-          staffName: req.staffUser!.name,
-          staffRole: req.staffUser!.role,
-          result: 'Granted' as const,
-          reason: cleanTappedUid ? 'Guest check-in via RFID tap' : 'Guest check-in keycard encoded',
-          scannedAt: nowIso,
-        };
-        db.rfidAccessLogs.unshift(rfidLog);
+        const cleanTappedUid =
+          req.staffUser!.role === 'ICT'
+            ? sanitizePlainText(tappedCardUid || '', 64).toUpperCase()
+            : '';
+        const activation = activateBoundRoomKeycard(
+          db,
+          room,
+          reservation,
+          req.staffUser!,
+          nowIso,
+          cleanTappedUid
+        );
 
         db.activityLogs.unshift({
           id: `act_${Date.now()}`,
-          action: 'Guest Check-In Completed',
+          action:
+            activation.keycardStatus === 'Activated'
+              ? 'Guest Check-In & Bound Keycard Activated'
+              : 'Guest Check-In Completed (Keycard Pending ICT Binding)',
           department: 'Front Desk',
           actorName: req.staffUser!.name,
           actorRole: req.staffUser!.role,
-          details: `Checked in ${reservation.guestName} to Room ${room.roomNumber}; Folio ${folio.folioNumber} opened; RFID ${spareCard.cardUid} issued`,
+          details: `Checked in ${reservation.guestName} to Room ${room.roomNumber}; Folio ${folio.folioNumber} opened; Keycard: ${
+            activation.card ? activation.card.cardUid : activation.keycardStatus
+          }`,
           createdAt: nowIso,
         });
 
-        return { reservation, folio, rfidCard: spareCard, rfidLog };
+        return {
+          reservation,
+          folio,
+          keycardStatus: activation.keycardStatus,
+          rfidCard: activation.card
+            ? {
+                id: activation.card.id,
+                cardUid: activation.card.cardUid,
+                status: activation.card.status,
+                lockSyncStatus: activation.card.lockSyncStatus,
+                roomNumber: activation.card.roomNumber,
+              }
+            : null,
+          rfidLog: activation.rfidLog,
+        };
       });
       broadcastRfidEvent(result.rfidLog);
-      res.json({ reservation: result.reservation, folio: result.folio, rfidCard: result.rfidCard });
+      res.json({
+        reservation: result.reservation,
+        folio: result.folio,
+        keycardStatus: result.keycardStatus,
+        rfidCard: result.rfidCard,
+      });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Check-in failed.' });
     }
@@ -2058,29 +2219,44 @@ export function createApiRouter() {
           newRoom.activeFolioId = resv.folioId || null;
           newRoom.notes = `Room change from Rm ${previousRoomNumber}: ${cleanReason}`;
 
-          // Re-link any active RFID keycard silently on backend for hardware door locks
+          // Deactivate old room's card & activate new room's dedicated pre-bound card (Option A)
           let transferredCardUid: string | null = null;
           for (const card of db.rfidCards) {
             if (card.reservationId === resv.id && card.status === 'Active') {
-              card.roomId = newRoom.id;
-              card.roomNumber = newRoom.roomNumber;
-              newRoom.activeRfidCardId = card.id;
-              transferredCardUid = card.cardUid;
+              const isBoundToOld = card.boundRoomId === oldRoom?.id;
+              card.status = isBoundToOld ? 'Standby' : 'Revoked';
+              card.lockSyncStatus = 'Deactivated';
+              card.revokedAt = nowIso;
+              card.roomId = null;
+              card.roomNumber = null;
+              card.reservationId = null;
+              card.guestName = null;
+              card.expiresAt = null;
               db.rfidAccessLogs.unshift({
-                id: `rlog_${Date.now()}_rc`,
+                id: `rlog_${Date.now()}_rc_out`,
                 branchId: resv.branchId || 'br_vi',
                 cardUid: card.cardUid,
-                roomNumber: newRoom.roomNumber,
+                roomNumber: previousRoomNumber,
                 guestName: resv.guestName,
-                eventType: 'Keycard Issued',
-                staffId: req.staffUser!.id,
-                staffName: req.staffUser!.name,
-                staffRole: req.staffUser!.role,
-                result: 'Granted',
-                reason: `Room change sync: Rm ${previousRoomNumber} → Rm ${newRoom.roomNumber}`,
+                eventType: 'Keycard Revoked',
+                staffId: 'system_checkin_rule',
+                staffName: 'Automated Check-In Rule',
+                staffRole: 'System',
+                result: 'Denied',
+                reason: `Deactivated old room keycard on transfer Rm ${previousRoomNumber} → Rm ${newRoom.roomNumber}`,
                 scannedAt: nowIso,
               });
             }
+          }
+          if (resv.status === 'Checked In') {
+            const nextActivation = activateBoundRoomKeycard(
+              db,
+              newRoom,
+              resv,
+              req.staffUser!,
+              nowIso
+            );
+            transferredCardUid = nextActivation.card?.cardUid || null;
           }
 
           if (!Array.isArray(db.roomChanges)) db.roomChanges = [];
@@ -2238,7 +2414,15 @@ export function createApiRouter() {
   );
 
   router.post('/staff/folios/:id/entries', requireStaff(['Super Administrator', 'Administrator', 'Supervisor', 'Receptionist']), async (req: AuthedRequest, res) => {
-    const { entryType, department, description, amountNgn, paymentMethod, terminalPayment: terminalPayload } = req.body ?? {};
+    const {
+      entryType,
+      department,
+      description,
+      amountNgn,
+      paymentMethod,
+      corporateAccountId,
+      terminalPayment: terminalPayload,
+    } = req.body ?? {};
     const amount = Math.round(Number(amountNgn || 0));
     if (!amount || amount <= 0 || !description) {
       res.status(400).json({ error: 'Positive amount and description are required.' });
@@ -2284,6 +2468,34 @@ export function createApiRouter() {
               ? 'Room Charge'
               : 'N/A';
 
+        let entryCorpId = folio.corporateAccountId || null;
+        if (validType === 'Payment' && payMethod === 'Corporate Account') {
+          const reqCorp = corporateAccountId ? String(corporateAccountId).trim() : '';
+          const corp = reqCorp
+            ? db.corporateAccounts.find((c) => c.id === reqCorp)
+            : entryCorpId
+              ? db.corporateAccounts.find((c) => c.id === entryCorpId)
+              : undefined;
+          if (!corp) {
+            throw new Error('Please select an existing Corporate Account for Corporate Account payments.');
+          }
+          if (corp.status === 'Suspended' && reqCorp) {
+            throw new Error(`Corporate account ${corp.organizationName} is currently suspended.`);
+          }
+          entryCorpId = corp.id;
+          if (!folio.corporateAccountId) {
+            folio.corporateAccountId = corp.id;
+            folio.corporateAccountNumber = corp.accountNumber;
+            folio.corporateOrganizationName = corp.organizationName;
+            const resRec = db.reservations.find((r) => r.id === folio.reservationId);
+            if (resRec) {
+              resRec.corporateAccountId = corp.id;
+              resRec.corporateAccountNumber = corp.accountNumber;
+              resRec.corporateOrganizationName = corp.organizationName;
+            }
+          }
+        }
+
         const terminalPayment =
           validType === 'Payment'
             ? attachTerminalPayment(db, 'Front Desk', payMethod, terminalPayload, amount, nowIso)
@@ -2320,6 +2532,7 @@ export function createApiRouter() {
             description: `${folio.folioNumber} · ${entry.description}`,
             folioId: folio.id,
             reservationId: folio.reservationId,
+            ...(entryCorpId ? { corporateAccountId: entryCorpId } : {}),
             staffId: req.staffUser!.id,
             staffName: req.staffUser!.name,
             ...(terminalPayment ? { terminalPayment } : {}),
@@ -2346,7 +2559,13 @@ export function createApiRouter() {
   });
 
   router.post('/staff/folios/:id/checkout', requireStaff(['Super Administrator', 'Administrator', 'Supervisor', 'Receptionist']), async (req: AuthedRequest, res) => {
-    const { paymentMethod, paymentAmountNgn, terminalPayment: terminalPayload, transferToCityLedger } = req.body ?? {};
+    const {
+      paymentMethod,
+      paymentAmountNgn,
+      corporateAccountId,
+      terminalPayment: terminalPayload,
+      transferToCityLedger,
+    } = req.body ?? {};
     try {
       const result = await withTransaction((db) => {
         assertSupervisorUnit(req.staffUser!, ['Front Desk & Rooms']);
@@ -2406,6 +2625,32 @@ export function createApiRouter() {
             createdAt: nowIso,
           });
 
+          let checkoutCorpId = folio.corporateAccountId || null;
+          if (validMethod === 'Corporate Account') {
+            const reqCorp = corporateAccountId ? String(corporateAccountId).trim() : '';
+            const corp = reqCorp
+              ? db.corporateAccounts.find((c) => c.id === reqCorp)
+              : checkoutCorpId
+                ? db.corporateAccounts.find((c) => c.id === checkoutCorpId)
+                : undefined;
+            if (!corp) {
+              throw new Error('Please select an existing Corporate Account for Corporate Account checkout.');
+            }
+            if (corp.status === 'Suspended' && reqCorp) {
+              throw new Error(`Corporate account ${corp.organizationName} is currently suspended.`);
+            }
+            checkoutCorpId = corp.id;
+            folio.corporateAccountId = corp.id;
+            folio.corporateAccountNumber = corp.accountNumber;
+            folio.corporateOrganizationName = corp.organizationName;
+            const resRec = db.reservations.find((r) => r.id === folio.reservationId);
+            if (resRec) {
+              resRec.corporateAccountId = corp.id;
+              resRec.corporateAccountNumber = corp.accountNumber;
+              resRec.corporateOrganizationName = corp.organizationName;
+            }
+          }
+
           db.ledgerTransactions.unshift({
             id: `ltx_${Date.now()}_${txNum}`,
             txRef,
@@ -2418,6 +2663,7 @@ export function createApiRouter() {
             description: `Checkout settlement ${folio.folioNumber} (Room ${folio.roomNumber}, ${folio.guestName})`,
             folioId: folio.id,
             reservationId: folio.reservationId,
+            ...(checkoutCorpId ? { corporateAccountId: checkoutCorpId } : {}),
             staffId: req.staffUser!.id,
             staffName: req.staffUser!.name,
             ...(terminalPayment ? { terminalPayment } : {}),
@@ -2449,17 +2695,20 @@ export function createApiRouter() {
           reservation.checkedOutAt = nowIso;
         }
 
-        // Revoke RFID access
+        // Deactivate RFID access on checkout (keep dedicated room binding in Standby)
         const revokedCards: string[] = [];
         const revokedLogs: any[] = [];
         for (const card of db.rfidCards) {
-          if (card.roomId === folio.roomId && card.status === 'Active') {
-            card.status = 'Revoked';
+          if (card.roomId === folio.roomId && (card.status === 'Active' || card.status === 'Expired')) {
+            const isBoundToRoom = card.boundRoomId === folio.roomId;
+            card.status = isBoundToRoom ? 'Standby' : 'Revoked';
+            card.lockSyncStatus = 'Deactivated';
             card.revokedAt = nowIso;
             card.roomId = null;
             card.roomNumber = null;
             card.reservationId = null;
             card.guestName = null;
+            card.expiresAt = null;
             revokedCards.push(card.cardUid);
             const rLog = {
               id: `rlog_${Date.now()}_co_${revokedCards.length}`,
@@ -2472,7 +2721,9 @@ export function createApiRouter() {
               staffName: req.staffUser!.name,
               staffRole: req.staffUser!.role,
               result: 'Denied' as const,
-              reason: 'Keycard revoked upon guest check-out',
+              reason: isBoundToRoom
+                ? 'Bound room keycard deactivated & returned to Standby on check-out'
+                : 'Unbound keycard revoked upon guest check-out',
               scannedAt: nowIso,
             };
             db.rfidAccessLogs.unshift(rLog);
@@ -4579,7 +4830,7 @@ export function createApiRouter() {
   // ---------------------------------------------------------------------------
   router.get(
     '/staff/rfid/logs',
-    requireStaff(['Super Administrator', 'Administrator', 'Auditor', 'Managing Director', 'General Manager']),
+    requireStaff(['Super Administrator', 'ICT', 'Auditor', 'Managing Director', 'General Manager']),
     (req: AuthedRequest, res) => {
       try {
         const snapshot = getManagementSnapshot(req.staffUser!);
@@ -4685,7 +4936,211 @@ export function createApiRouter() {
     }
   );
 
-  router.post('/staff/rfid/issue', requireStaff(['Super Administrator', 'Administrator']), async (req: AuthedRequest, res) => {
+  router.post('/staff/rfid/bind', requireStaff(['ICT']), async (req: AuthedRequest, res) => {
+    const { roomId, cardId, cardUid, label } = req.body ?? {};
+    if (!roomId) {
+      res.status(400).json({ error: 'Target room selection is required to bind a keycard.' });
+      return;
+    }
+
+    try {
+      const outcome = await withTransaction((db) => {
+        const room = db.rooms.find((r) => r.id === roomId);
+        if (!room) throw new Error('Selected room not found.');
+        const branchId = room.branchId || 'br_vi';
+        if (branchId !== (req.staffUser!.branchId || 'br_vi')) {
+          throw new Error('ICT can only bind RFID keycards to rooms in their assigned branch.');
+        }
+
+        const nowIso = new Date().toISOString();
+        let targetCard: HotelDatabase['rfidCards'][number] | undefined;
+
+        if (cardId) {
+          targetCard = db.rfidCards.find((c) => c.id === cardId);
+          if (!targetCard) throw new Error('Selected RFID card not found.');
+          if ((targetCard.branchId || 'br_vi') !== branchId) {
+            throw new Error('Selected card belongs to another branch.');
+          }
+          if (targetCard.status === 'Active') {
+            throw new Error('Cannot re-bind an Active guest card. Revoke or check out first.');
+          }
+          if (targetCard.status === 'Revoked' || targetCard.status === 'Lost') {
+            throw new Error(
+              `Card ${targetCard.cardUid} is ${targetCard.status}. Explicitly clear/restore it in ICT before binding.`
+            );
+          }
+        } else {
+          const cleanUid = sanitizePlainText(String(cardUid || ''), 64).toUpperCase();
+          if (!cleanUid || cleanUid.length < 4) {
+            throw new Error('Provide a physical Card UID (at least 4 characters) or select an Unassigned card.');
+          }
+          const dup = db.rfidCards.find((c) => c.cardUid.toUpperCase() === cleanUid);
+          if (dup) {
+            throw new Error(`Card UID ${cleanUid} is already registered (${dup.status}).`);
+          }
+          targetCard = {
+            id: `rfid_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            branchId,
+            cardUid: cleanUid,
+            label: sanitizePlainText(String(label || `Room ${room.roomNumber} Primary Keycard`), 80),
+            boundRoomId: null,
+            boundRoomNumber: null,
+            boundByName: null,
+            boundAt: null,
+            lockSyncStatus: 'Standby',
+            roomId: null,
+            roomNumber: null,
+            reservationId: null,
+            guestName: null,
+            status: 'Unassigned',
+            expiresAt: null,
+            autoExpired: false,
+            issuedAt: null,
+            revokedAt: null,
+            issuedByName: null,
+          };
+          db.rfidCards.push(targetCard);
+        }
+
+        // Unbind any previous non-active Standby card for this room so 1 room maps cleanly to its current primary card
+        for (const c of db.rfidCards) {
+          if (
+            c.id !== targetCard.id &&
+            c.boundRoomId === room.id &&
+            c.status === 'Standby'
+          ) {
+            c.boundRoomId = null;
+            c.boundRoomNumber = null;
+            c.status = 'Unassigned';
+            c.lockSyncStatus = 'Deactivated';
+          }
+        }
+
+        targetCard.boundRoomId = room.id;
+        targetCard.boundRoomNumber = room.roomNumber;
+        targetCard.boundByName = req.staffUser!.name;
+        targetCard.boundAt = nowIso;
+        targetCard.label = label
+          ? sanitizePlainText(String(label), 80)
+          : targetCard.label || `Room ${room.roomNumber} Primary Keycard`;
+        targetCard.status = 'Standby';
+        targetCard.lockSyncStatus = 'Standby';
+        targetCard.roomId = null;
+        targetCard.roomNumber = null;
+        targetCard.reservationId = null;
+        targetCard.guestName = null;
+        targetCard.expiresAt = null;
+        targetCard.autoExpired = false;
+
+        const rfidLog: HotelDatabase['rfidAccessLogs'][number] = {
+          id: `rlog_${Date.now()}_bind`,
+          branchId,
+          cardUid: targetCard.cardUid,
+          roomNumber: room.roomNumber,
+          guestName: null,
+          eventType: 'Card Bound to Room',
+          staffId: req.staffUser!.id,
+          staffName: req.staffUser!.name,
+          staffRole: req.staffUser!.role,
+          result: 'Granted',
+          reason: `ICT pre-encoded & permanently bound ${targetCard.cardUid} to Room ${room.roomNumber} (Standby — ready for verified check-in auto-activation)`,
+          scannedAt: nowIso,
+        };
+        db.rfidAccessLogs.unshift(rfidLog);
+
+        db.activityLogs.unshift({
+          id: `act_${Date.now()}`,
+          action: 'RFID Card Bound to Room',
+          department: 'Front Desk',
+          actorName: req.staffUser!.name,
+          actorRole: req.staffUser!.role,
+          details: `Bound ${targetCard.cardUid} to Room ${room.roomNumber} in Standby`,
+          createdAt: nowIso,
+        });
+
+        return { card: targetCard, rfidLog };
+      });
+      broadcastRfidEvent(outcome.rfidLog);
+      res.status(201).json({ card: outcome.card });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to bind RFID keycard.' });
+    }
+  });
+
+  router.post('/staff/rfid/restore', requireStaff(['ICT']), async (req: AuthedRequest, res) => {
+    const { cardId, unbind, reason } = req.body ?? {};
+    if (!cardId) {
+      res.status(400).json({ error: 'Card selection is required.' });
+      return;
+    }
+
+    try {
+      const outcome = await withTransaction((db) => {
+        const target = db.rfidCards.find((c) => c.id === cardId);
+        if (!target) throw new Error('RFID card not found.');
+        if ((target.branchId || 'br_vi') !== (req.staffUser!.branchId || 'br_vi')) {
+          throw new Error('ICT can only clear RFID cards belonging to their assigned branch.');
+        }
+        if (target.status === 'Active') {
+          throw new Error('Active cards must be revoked or checked out before clearing.');
+        }
+
+        const nowIso = new Date().toISOString();
+        const prevStatus = target.status;
+        if (unbind || !target.boundRoomId) {
+          target.boundRoomId = null;
+          target.boundRoomNumber = null;
+          target.status = 'Unassigned';
+          target.lockSyncStatus = 'Deactivated';
+        } else {
+          const room = db.rooms.find((r) => r.id === target.boundRoomId);
+          target.status = room ? 'Standby' : 'Unassigned';
+          target.lockSyncStatus = room ? 'Standby' : 'Deactivated';
+        }
+        target.roomId = null;
+        target.roomNumber = null;
+        target.reservationId = null;
+        target.guestName = null;
+        target.expiresAt = null;
+        target.autoExpired = false;
+
+        const cleanReason = sanitizePlainText(String(reason || 'Physical card recovered & sanitized by ICT'), 160);
+        const rfidLog: HotelDatabase['rfidAccessLogs'][number] = {
+          id: `rlog_${Date.now()}_clr`,
+          branchId: target.branchId || 'br_vi',
+          cardUid: target.cardUid,
+          roomNumber: target.boundRoomNumber || 'POOL',
+          guestName: null,
+          eventType: 'Card Cleared by ICT',
+          staffId: req.staffUser!.id,
+          staffName: req.staffUser!.name,
+          staffRole: req.staffUser!.role,
+          result: 'Granted',
+          reason: `Cleared from ${prevStatus} → ${target.status}: ${cleanReason}`,
+          scannedAt: nowIso,
+        };
+        db.rfidAccessLogs.unshift(rfidLog);
+
+        db.activityLogs.unshift({
+          id: `act_${Date.now()}`,
+          action: 'RFID Card Cleared by ICT',
+          department: 'Front Desk',
+          actorName: req.staffUser!.name,
+          actorRole: req.staffUser!.role,
+          details: `${target.cardUid} cleared (${prevStatus} → ${target.status}): ${cleanReason}`,
+          createdAt: nowIso,
+        });
+
+        return { card: target, rfidLog };
+      });
+      broadcastRfidEvent(outcome.rfidLog);
+      res.json({ card: outcome.card });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to clear RFID keycard.' });
+    }
+  });
+
+  router.post('/staff/rfid/issue', requireStaff(['ICT']), async (req: AuthedRequest, res) => {
     const { roomId, cardId } = req.body ?? {};
     if (!roomId) {
       res.status(400).json({ error: 'Room selection is required to encode an RFID keycard.' });
@@ -4698,62 +5153,91 @@ export function createApiRouter() {
         if (!room || room.status !== 'Occupied' || !room.activeReservationId) {
           throw new Error('RFID keycards can only be issued to an Occupied room with an active guest stay.');
         }
+        const roomBranch = room.branchId || 'br_vi';
+        if (roomBranch !== (req.staffUser!.branchId || 'br_vi')) {
+          throw new Error('ICT can only issue RFID keycards for rooms in their assigned branch.');
+        }
         const reservation = db.reservations.find((r) => r.id === room.activeReservationId);
         if (!reservation) throw new Error('Active reservation not found.');
 
         const nowIso = new Date().toISOString();
+
+        // Safeguard 2: Never silently reuse Revoked/Lost or invent random UIDs
+        let targetCard: HotelDatabase['rfidCards'][number] | undefined;
+        if (cardId) {
+          targetCard = db.rfidCards.find(
+            (c) => c.id === cardId && (c.branchId || 'br_vi') === roomBranch
+          );
+          if (!targetCard) throw new Error('Selected RFID card not found in this branch.');
+          if (targetCard.status === 'Revoked' || targetCard.status === 'Lost') {
+            throw new Error(
+              `Card ${targetCard.cardUid} is ${targetCard.status}. Clear/restore it first before issuing.`
+            );
+          }
+          if (targetCard.status === 'Active' && targetCard.reservationId !== reservation.id) {
+            throw new Error(`Card ${targetCard.cardUid} is Active on Room ${targetCard.roomNumber}.`);
+          }
+        } else {
+          targetCard = db.rfidCards.find(
+            (c) =>
+              (c.branchId || 'br_vi') === roomBranch &&
+              c.boundRoomId === room.id &&
+              (c.status === 'Standby' || c.status === 'Expired')
+          );
+        }
+
+        if (!targetCard) {
+          throw new Error(
+            `No Standby pre-bound keycard exists for Room ${room.roomNumber}. Use "Pre-Encode & Bind Card to Room" first.`
+          );
+        }
+
         // Revoke any previously active card for this room
         for (const existingCard of db.rfidCards) {
-          if (existingCard.roomId === room.id && existingCard.status === 'Active') {
+          if (
+            existingCard.id !== targetCard.id &&
+            existingCard.roomId === room.id &&
+            (existingCard.status === 'Active' || existingCard.status === 'Expired')
+          ) {
             existingCard.status = 'Revoked';
+            existingCard.lockSyncStatus = 'Deactivated';
             existingCard.revokedAt = nowIso;
+            existingCard.roomId = null;
+            existingCard.roomNumber = null;
+            existingCard.reservationId = null;
+            existingCard.guestName = null;
           }
         }
 
-        const targetCard =
-          (cardId ? db.rfidCards.find((c) => c.id === cardId) : null) ??
-          db.rfidCards.find((c) => c.status === 'Unassigned' || c.status === 'Revoked') ??
-          (() => {
-            const c = {
-              id: `rfid_${Date.now()}`,
-              branchId: room.branchId || 'br_vi',
-              cardUid: `GLM-RF-${Math.floor(1000 + Math.random() * 9000)}X`,
-              label: `Keycard #${db.rfidCards.length + 1}`,
-              roomId: null,
-              roomNumber: null,
-              reservationId: null,
-              guestName: null,
-              status: 'Unassigned' as const,
-              issuedAt: null,
-              revokedAt: null,
-              issuedByName: null,
-            };
-            db.rfidCards.push(c);
-            return c;
-          })();
-
+        targetCard.boundRoomId = room.id;
+        targetCard.boundRoomNumber = room.roomNumber;
+        targetCard.boundByName = targetCard.boundByName || req.staffUser!.name;
+        targetCard.boundAt = targetCard.boundAt || nowIso;
         targetCard.roomId = room.id;
         targetCard.roomNumber = room.roomNumber;
         targetCard.reservationId = reservation.id;
         targetCard.guestName = reservation.guestName;
         targetCard.status = 'Active';
+        targetCard.lockSyncStatus = 'Synced';
+        targetCard.autoExpired = false;
+        targetCard.expiresAt = reservation.scheduledCheckOutAt || buildScheduledCheckOutIso(reservation.checkOutDate);
         targetCard.issuedAt = nowIso;
         targetCard.revokedAt = null;
         targetCard.issuedByName = req.staffUser!.name;
         room.activeRfidCardId = targetCard.id;
 
-        const rfidLog = {
+        const rfidLog: HotelDatabase['rfidAccessLogs'][number] = {
           id: `rlog_${Date.now()}_iss`,
-          branchId: room.branchId || 'br_vi',
+          branchId: roomBranch,
           cardUid: targetCard.cardUid,
           roomNumber: room.roomNumber,
           guestName: reservation.guestName,
-          eventType: 'Keycard Issued' as const,
+          eventType: 'Keycard Issued',
           staffId: req.staffUser!.id,
           staffName: req.staffUser!.name,
           staffRole: req.staffUser!.role,
-          result: 'Granted' as const,
-          reason: `Keycard encoded for Room ${room.roomNumber} (${reservation.guestName})`,
+          result: 'Granted',
+          reason: `ICT encoded & activated ${targetCard.cardUid} for Room ${room.roomNumber} (${reservation.guestName})`,
           scannedAt: nowIso,
         };
         db.rfidAccessLogs.unshift(rfidLog);
@@ -4777,17 +5261,21 @@ export function createApiRouter() {
     }
   });
 
-  router.post('/staff/rfid/revoke', requireStaff(['Super Administrator', 'Administrator']), async (req: AuthedRequest, res) => {
+  router.post('/staff/rfid/revoke', requireStaff(['ICT']), async (req: AuthedRequest, res) => {
     const { cardId, markLost } = req.body ?? {};
     try {
       const outcome = await withTransaction((db) => {
         const target = db.rfidCards.find((c) => c.id === cardId);
         if (!target) throw new Error('RFID card not found.');
+        if ((target.branchId || 'br_vi') !== (req.staffUser!.branchId || 'br_vi')) {
+          throw new Error('ICT can only revoke RFID keycards belonging to their assigned branch.');
+        }
         const nowIso = new Date().toISOString();
         const prevRoom = target.roomNumber;
         const prevGuest = target.guestName;
         const prevBranch = target.branchId || 'br_vi';
         target.status = markLost ? 'Lost' : 'Revoked';
+        target.lockSyncStatus = 'Deactivated';
         target.revokedAt = nowIso;
 
         if (target.roomId) {
@@ -4837,7 +5325,7 @@ export function createApiRouter() {
     }
   });
 
-  router.post('/staff/rfid/scan', requireStaff(['Super Administrator', 'Administrator']), async (req: AuthedRequest, res) => {
+  router.post('/staff/rfid/scan', requireStaff(['ICT']), async (req: AuthedRequest, res) => {
     const { cardUid, roomNumber } = req.body ?? {};
     if (!cardUid || !roomNumber) {
       res.status(400).json({ error: 'Card UID and target room number are required.' });
@@ -4848,6 +5336,9 @@ export function createApiRouter() {
       const logEntry = await withTransaction((db) => {
         const card = db.rfidCards.find((c) => c.cardUid.toUpperCase() === String(cardUid).trim().toUpperCase());
         const room = db.rooms.find((r) => r.roomNumber === String(roomNumber).trim());
+        if (room && (room.branchId || 'br_vi') !== (req.staffUser!.branchId || 'br_vi')) {
+          throw new Error('ICT can only test door scans for rooms in their assigned branch.');
+        }
         const nowIso = new Date().toISOString();
 
         let granted = false;
@@ -4856,15 +5347,26 @@ export function createApiRouter() {
 
         if (card) {
           guestName = card.guestName;
-          if (card.status !== 'Active') {
+          const isExpiredNow =
+            Boolean(card.expiresAt) && new Date(card.expiresAt!).getTime() <= Date.now();
+
+          if (card.status === 'Active' && isExpiredNow) {
+            card.status = 'Expired';
+            card.autoExpired = true;
+            card.lockSyncStatus = 'Deactivated';
+            card.revokedAt = nowIso;
+            reason = `Keycard expired at 2:00 PM checkout cutoff (${card.expiresAt})`;
+          } else if (card.status !== 'Active') {
             reason = `Keycard status is ${card.status}`;
-          } else if (!room || card.roomNumber !== room.roomNumber) {
-            reason = `Keycard authorized for Room ${card.roomNumber || 'None'}, not Room ${roomNumber}`;
+          } else if (!room || card.roomNumber !== room.roomNumber || (card.boundRoomId && card.boundRoomId !== room.id)) {
+            reason = `Keycard authorized for Room ${card.roomNumber || card.boundRoomNumber || 'None'}, not Room ${roomNumber}`;
           } else if (room.status !== 'Occupied') {
             reason = `Room ${room.roomNumber} is currently ${room.status}`;
+          } else if (!card.reservationId || card.reservationId !== room.activeReservationId) {
+            reason = `Keycard reservation mismatch — card is not bound to the current stay in Room ${room.roomNumber}`;
           } else {
             granted = true;
-            reason = 'Active guest RFID access verified';
+            reason = 'Active bound keycard verified (room, reservation, and expiry valid)';
           }
         }
 
@@ -6074,7 +6576,7 @@ export function createApiRouter() {
   // ---------------------------------------------------------------------------
   router.post(
     '/staff/users',
-    requireStaff(['Super Administrator', 'Administrator']),
+    requireStaff(['Super Administrator', 'ICT']),
     async (req: AuthedRequest, res) => {
       const {
         name,
@@ -6096,6 +6598,8 @@ export function createApiRouter() {
         'Administrator',
         'Managing Director',
         'General Manager',
+        'Operations Manager',
+        'ICT',
         'Supervisor',
         'Auditor',
         'Cost Control',
@@ -6153,6 +6657,8 @@ export function createApiRouter() {
             Administrator: 'AD',
             'Managing Director': 'MD',
             'General Manager': 'GM',
+            'Operations Manager': 'OM',
+            ICT: 'IT',
             Supervisor: 'SV',
             Auditor: 'AU',
             'Cost Control': 'CC',
@@ -6162,10 +6668,16 @@ export function createApiRouter() {
           };
           const countInGroup = db.staff.filter((s) => s.role === role).length + 1;
           const staffCode = `GLM-${prefixMap[role as StaffRole]}-${String(countInGroup).padStart(2, '0')}`;
+          const actorBranch = req.staffUser!.branchId || 'br_vi';
           const targetBranchId =
-            branchId && db.branches.some((b) => b.id === branchId)
-              ? String(branchId)
-              : req.staffUser!.branchId || 'br_vi';
+            req.staffUser!.role === 'ICT'
+              ? actorBranch
+              : branchId && db.branches.some((b) => b.id === branchId)
+                ? String(branchId)
+                : actorBranch;
+          if (req.staffUser!.role === 'ICT' && branchId && String(branchId) !== actorBranch) {
+            throw new Error('ICT can only create login accounts for their assigned branch.');
+          }
           const enableMfa =
             typeof mfaEnabled === 'boolean' ? mfaEnabled : isPrivilegedRole(role as StaffRole);
 
@@ -6300,12 +6812,18 @@ export function createApiRouter() {
   // Admin endpoint to resend a fresh onboarding / password-reset email asynchronously
   router.post(
     '/staff/users/:id/resend-welcome-email',
-    requireStaff(['Super Administrator', 'Administrator']),
+    requireStaff(['Super Administrator', 'ICT']),
     async (req: AuthedRequest, res) => {
       try {
         const result = await withTransaction((db) => {
           const target = db.staff.find((s) => s.id === req.params.id);
           if (!target) throw new Error('Staff account not found.');
+          if (
+            req.staffUser!.role === 'ICT' &&
+            (target.branchId || 'br_vi') !== (req.staffUser!.branchId || 'br_vi')
+          ) {
+            throw new Error('ICT can only manage accounts in their assigned branch.');
+          }
           if (!target.active) throw new Error('Cannot send onboarding email to an inactive account.');
           if (!target.email) throw new Error('This staff account does not have a contact email configured.');
 
@@ -6348,7 +6866,7 @@ export function createApiRouter() {
 
   router.patch(
     '/staff/users/:id',
-    requireStaff(['Super Administrator', 'Administrator']),
+    requireStaff(['Super Administrator', 'ICT']),
     async (req: AuthedRequest, res) => {
       const {
         username,
@@ -6370,6 +6888,8 @@ export function createApiRouter() {
         'Administrator',
         'Managing Director',
         'General Manager',
+        'Operations Manager',
+        'ICT',
         'Supervisor',
         'Auditor',
         'Cost Control',
@@ -6389,6 +6909,12 @@ export function createApiRouter() {
             throw new Error(
               'Only the Super Administrator can modify Super Administrator, Managing Director, or General Manager accounts.'
             );
+          }
+          if (
+            req.staffUser!.role === 'ICT' &&
+            (target.branchId || 'br_vi') !== (req.staffUser!.branchId || 'br_vi')
+          ) {
+            throw new Error('ICT can only modify accounts belonging to their assigned branch.');
           }
           if (target.id === req.staffUser!.id && active === false) {
             throw new Error('You cannot deactivate your own active session account.');
@@ -6458,10 +6984,20 @@ export function createApiRouter() {
             target.supervisorUnit = undefined;
           }
           if (branchId && db.branches.some((b) => b.id === branchId)) {
+            if (
+              req.staffUser!.role === 'ICT' &&
+              String(branchId) !== (req.staffUser!.branchId || 'br_vi')
+            ) {
+              throw new Error('ICT cannot reassign staff accounts to another branch.');
+            }
             target.branchId = String(branchId);
           }
           if (Array.isArray(assignedBranchIds)) {
-            target.assignedBranchIds = assignedBranchIds.map(String);
+            if (req.staffUser!.role === 'ICT') {
+              target.assignedBranchIds = [req.staffUser!.branchId || 'br_vi'];
+            } else {
+              target.assignedBranchIds = assignedBranchIds.map(String);
+            }
           }
           if (typeof canReviewReports === 'boolean') {
             target.canReviewReports = canReviewReports;

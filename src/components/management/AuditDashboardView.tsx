@@ -35,6 +35,8 @@ import { ShiftRecordsPanel } from './ShiftRecordsPanel';
 import { ShiftSummaryReport } from './ShiftSummaryReport';
 import { ImageLightbox, type LightboxImageItem } from './ImageLightbox';
 import { DepartmentAttachmentsView } from './DepartmentAttachmentsView';
+import { MarketListGrnPanel } from './MarketListGrnPanel';
+import { HousekeepingInventoryView } from './HousekeepingInventoryView';
 
 interface AuditDashboardViewProps {
   state: ManagementStateSnapshot;
@@ -95,7 +97,7 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
 }) => {
   const shiftToday = getLagosShiftDate();
   const [auditSection, setAuditSection] = useState<
-    'overview' | 'shift_summaries' | 'damaged_stock' | 'grn_voids' | 'maintenance_audit' | 'attachments'
+    'overview' | 'shift_summaries' | 'damaged_stock' | 'grn_voids' | 'maintenance_audit' | 'market_grn_audit' | 'hk_writeoffs' | 'attachments'
   >('overview');
   const [auditLightbox, setAuditLightbox] = useState<{
     images: LightboxImageItem[];
@@ -151,6 +153,16 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
     [allGrns]
   );
   const pendingGrnVoidCount = pendingGrnVoids.length;
+
+  const pendingMarketGrnCount = useMemo(
+    () => allGrns.filter((g) => g.status === 'Pending Auditor Approval').length,
+    [allGrns]
+  );
+
+  const pendingHkWriteOffCount = useMemo(
+    () => (state.housekeepingWriteOffs || []).filter((w) => w.status === 'Pending').length,
+    [state.housekeepingWriteOffs]
+  );
 
   const unverifiedUtilities = useMemo(
     () => (state.utilityLogs || []).filter((u) => !u.auditorVerified),
@@ -993,6 +1005,32 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => setAuditSection('market_grn_audit')}
+            className={`pb-1.5 border-b-2 font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              auditSection === 'market_grn_audit'
+                ? 'border-[#0B192C] text-[#0B192C]'
+                : pendingMarketGrnCount > 0
+                  ? 'border-transparent text-amber-800 hover:text-amber-900'
+                  : 'border-transparent text-slate-500 hover:text-[#0B192C]'
+            }`}
+          >
+            Market List GRNs ({pendingMarketGrnCount})
+          </button>
+          <button
+            type="button"
+            onClick={() => setAuditSection('hk_writeoffs')}
+            className={`pb-1.5 border-b-2 font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              auditSection === 'hk_writeoffs'
+                ? 'border-[#0B192C] text-[#0B192C]'
+                : pendingHkWriteOffCount > 0
+                  ? 'border-transparent text-amber-800 hover:text-amber-900'
+                  : 'border-transparent text-slate-500 hover:text-[#0B192C]'
+            }`}
+          >
+            HK Write-Offs ({pendingHkWriteOffCount})
+          </button>
+          <button
+            type="button"
             onClick={() => setAuditSection('attachments')}
             className={`pb-1.5 border-b-2 font-semibold transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
               auditSection === 'attachments'
@@ -1044,7 +1082,11 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
         </div>
       )}
 
-      {auditSection === 'attachments' ? (
+      {auditSection === 'market_grn_audit' ? (
+        <MarketListGrnPanel mode="audit" state={state} user={user} onRefresh={onRefresh} />
+      ) : auditSection === 'hk_writeoffs' ? (
+        <HousekeepingInventoryView approvalsOnly state={state} user={user} onRefresh={onRefresh} />
+      ) : auditSection === 'attachments' ? (
         <DepartmentAttachmentsView state={state} user={user} onRefresh={onRefresh} />
       ) : auditSection === 'maintenance_audit' ? (
         <div className="space-y-6">

@@ -151,6 +151,8 @@ function loadDb(): HotelDatabase {
           'Administrator',
           'Managing Director',
           'General Manager',
+          'Operations Manager',
+          'ICT',
           'Supervisor',
           'Auditor',
           'Cost Control',
@@ -162,6 +164,8 @@ function loadDb(): HotelDatabase {
         const hasCostControl = parsed.staff.some((s) => s.role === 'Cost Control');
         const hasMd = parsed.staff.some((s) => s.role === 'Managing Director');
         const hasGm = parsed.staff.some((s) => s.role === 'General Manager');
+        const hasIct = parsed.staff.some((s) => s.role === 'ICT');
+        const hasOpsManager = parsed.staff.some((s) => s.role === 'Operations Manager');
         const hasMaintenanceSup = parsed.staff.some(
           (s) => s.role === 'Supervisor' && s.supervisorUnit === 'Maintenance & Utilities'
         );
@@ -173,6 +177,8 @@ function loadDb(): HotelDatabase {
           !hasCostControl ||
           !hasMd ||
           !hasGm ||
+          !hasIct ||
+          !hasOpsManager ||
           !hasMaintenanceSup ||
           !hasLaundryReceptionist;
         if (needsStaffMigration) {
@@ -314,6 +320,34 @@ function loadDb(): HotelDatabase {
           parsed.maintenancePurchaseRequests = fresh.maintenancePurchaseRequests;
           mutated = true;
         }
+        if (!Array.isArray(parsed.generators)) {
+          parsed.generators = fresh.generators;
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.fuelLedger)) {
+          parsed.fuelLedger = fresh.fuelLedger;
+          mutated = true;
+        }
+        if (typeof parsed.centralFuelTankLiters !== 'number') {
+          parsed.centralFuelTankLiters = fresh.centralFuelTankLiters ?? 1900;
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.maintenanceStoreItems)) {
+          parsed.maintenanceStoreItems = fresh.maintenanceStoreItems;
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.maintenanceStoreMovements)) {
+          parsed.maintenanceStoreMovements = fresh.maintenanceStoreMovements;
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.housekeepingInventoryItems)) {
+          parsed.housekeepingInventoryItems = fresh.housekeepingInventoryItems;
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.housekeepingWriteOffs)) {
+          parsed.housekeepingWriteOffs = fresh.housekeepingWriteOffs;
+          mutated = true;
+        }
         for (const br of parsed.branches || []) {
           if (Array.isArray(br.enabledDepartments) && !br.enabledDepartments.includes('Maintenance')) {
             br.enabledDepartments.push('Maintenance');
@@ -441,6 +475,23 @@ function loadDb(): HotelDatabase {
               rc.expiresAt = linked.scheduledCheckOutAt || buildScheduledCheckOutIso(linked.checkOutDate);
               mutated = true;
             }
+          }
+          if (rc.status === 'Active' && rc.roomId && rc.boundRoomId === undefined) {
+            rc.boundRoomId = rc.roomId;
+            rc.boundRoomNumber = rc.roomNumber;
+            rc.boundByName = rc.issuedByName || 'ICT Officer';
+            rc.boundAt = rc.issuedAt || new Date().toISOString();
+            rc.lockSyncStatus = 'Synced';
+            mutated = true;
+          }
+          if (rc.lockSyncStatus === undefined) {
+            rc.lockSyncStatus =
+              rc.status === 'Active'
+                ? 'Synced'
+                : rc.status === 'Standby'
+                  ? 'Standby'
+                  : 'Deactivated';
+            mutated = true;
           }
         }
         if (Array.isArray(parsed.rfidAccessLogs)) {
@@ -729,6 +780,7 @@ export function applyAutomatedCheckoutSweepOnDb(db: HotelDatabase, now = new Dat
       if (card.reservationId === res.id && card.status === 'Active') {
         card.status = 'Expired';
         card.autoExpired = true;
+        card.lockSyncStatus = 'Deactivated';
         card.revokedAt = nowIso;
         db.rfidAccessLogs.unshift({
           id: `rflog_${Date.now()}_${processed}`,
@@ -962,7 +1014,11 @@ export function getAllowedBranchIdsForUser(db: HotelDatabase, viewer?: StaffUser
   if (viewer.role === 'Super Administrator' || viewer.role === 'Auditor') {
     return null; // Group-wide access
   }
-  if (viewer.role === 'Managing Director' || viewer.role === 'General Manager') {
+  if (
+    viewer.role === 'Managing Director' ||
+    viewer.role === 'General Manager' ||
+    viewer.role === 'Operations Manager'
+  ) {
     const ids = viewer.assignedBranchIds && viewer.assignedBranchIds.length > 0
       ? viewer.assignedBranchIds
       : [viewer.branchId || 'br_vi'];
@@ -1042,13 +1098,21 @@ export function getManagementSnapshot(viewer?: StaffUser): ManagementStateSnapsh
     goodsReceivedNotes: inBranch(db.goodsReceivedNotes || []),
     inventoryMovements: inBranch(db.inventoryMovements),
     utilityLogs: inBranch(db.utilityLogs || []),
+    generators: inBranch(db.generators || []),
+    fuelLedger: inBranch(db.fuelLedger || []),
+    centralFuelTankLiters: db.centralFuelTankLiters ?? 0,
     maintenanceRepairs: inBranch(db.maintenanceRepairs || []),
     maintenancePurchaseRequests: inBranch(db.maintenancePurchaseRequests || []),
+    maintenanceStoreItems: inBranch(db.maintenanceStoreItems || []),
+    maintenanceStoreMovements: inBranch(db.maintenanceStoreMovements || []),
+    housekeepingInventoryItems: inBranch(db.housekeepingInventoryItems || []),
+    housekeepingWriteOffs: inBranch(db.housekeepingWriteOffs || []),
     departmentAttachments:
       !viewer ||
       viewer.role === 'Super Administrator' ||
       viewer.role === 'Managing Director' ||
       viewer.role === 'General Manager' ||
+      viewer.role === 'Operations Manager' ||
       viewer.role === 'Auditor' ||
       viewer.role === 'Administrator' ||
       (viewer.role === 'Supervisor' && viewer.supervisorUnit === 'Finance & Accounts')
@@ -1065,14 +1129,25 @@ export function getManagementSnapshot(viewer?: StaffUser): ManagementStateSnapsh
     posCatalogLogs: db.posCatalogLogs || [],
     voidRequests: inBranch(db.voidRequests || []),
     recipeCostings: db.recipeCostings || [],
-    rfidCards: inBranch(db.rfidCards),
-    rfidAccessLogs: inBranch(db.rfidAccessLogs),
+    // RFID Keycard Control strictly restricted to ICT alone
+    rfidCards:
+      !viewer || viewer.role === 'ICT'
+        ? inBranch(db.rfidCards)
+        : [],
+    rfidAccessLogs:
+      !viewer || viewer.role === 'ICT'
+        ? inBranch(db.rfidAccessLogs)
+        : [],
     activityLogs: inBranch(db.activityLogs),
     notifications: filterNotificationsForViewer(db.notifications || []),
     staffUsers:
       viewer?.role === 'Super Administrator' || viewer?.role === 'Supervisor'
         ? db.staff.map(sanitizeStaffUser)
-        : db.staff
+        : viewer?.role === 'ICT'
+          ? db.staff
+              .filter((s) => (s.branchId || 'br_vi') === (viewer.branchId || 'br_vi'))
+              .map(sanitizeStaffUser)
+          : db.staff
             .filter((s) => !allowedBranches || allowedBranches.has(s.branchId || 'br_vi'))
             .map(sanitizeStaffUser),
     sessions: canViewSecurityAdmin

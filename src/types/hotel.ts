@@ -3,6 +3,8 @@ export type StaffRole =
   | 'Administrator'
   | 'Managing Director'
   | 'General Manager'
+  | 'Operations Manager'
+  | 'ICT'
   | 'Supervisor'
   | 'Auditor'
   | 'Cost Control'
@@ -89,6 +91,17 @@ export interface HotelBranch {
   email: string;
   active: boolean;
   enabledDepartments: DepartmentName[];
+  departmentStatusMeta?: Partial<
+    Record<
+      DepartmentName,
+      {
+        enabled: boolean;
+        updatedByName: string;
+        updatedAt: string;
+        reason?: string;
+      }
+    >
+  >;
   hallCount: number;
   pendingExtensionRule: 'Enforce 2PM Cutoff Until Approved' | 'Hold Keycard Until Reviewed';
   createdAt: string;
@@ -847,6 +860,19 @@ export interface DamagedStockReport {
   resolvedAt: string | null;
 }
 
+export interface MarketListItemLine {
+  id?: string;
+  itemName: string;
+  inventoryItemId?: string | null;
+  unit: string;
+  qty: number;
+  receivedQty?: number;
+  pendingQty?: number;
+  marketPriceNgn: number;
+  actualPaidPriceNgn: number;
+  supplierName: string;
+}
+
 export interface MarketListRecord {
   id: string;
   listRef: string;
@@ -854,21 +880,16 @@ export interface MarketListRecord {
   title: string;
   department: DepartmentName;
   listDate: string;
-  items: Array<{
-    itemName: string;
-    inventoryItemId?: string | null;
-    unit: string;
-    qty: number;
-    marketPriceNgn: number;
-    actualPaidPriceNgn: number;
-    supplierName: string;
-  }>;
+  items: MarketListItemLine[];
   totalEstimatedNgn: number;
   totalActualNgn: number;
   varianceNgn: number;
-  status: 'Draft' | 'Verified by Cost Control' | 'Approved';
+  status: 'Draft' | 'Verified by Cost Control' | 'Approved' | 'Partially Received' | 'Received';
   createdByName: string;
   verifiedByName: string | null;
+  approvedByName?: string | null;
+  approvedAt?: string | null;
+  receivedGrnRefs?: string[];
   createdAt: string;
 }
 
@@ -1118,7 +1139,13 @@ export interface InventoryMovement {
   createdAt: string;
 }
 
-export type GrnStatus = 'Issued' | 'Void Requested' | 'Voided';
+export type GrnStatus =
+  | 'Pending Auditor Approval'
+  | 'Approved'
+  | 'Rejected'
+  | 'Issued'
+  | 'Void Requested'
+  | 'Voided';
 
 export interface GoodsReceivedNoteLine {
   itemId: string;
@@ -1131,11 +1158,12 @@ export interface GoodsReceivedNoteLine {
   lineTotalNgn: number;
   previousStoreStock: number;
   newStoreStock: number;
+  marketListLineIndex?: number;
 }
 
 export interface GrnAuditEntry {
   id: string;
-  action: 'Issued' | 'Void Requested' | 'Void Approved' | 'Void Rejected';
+  action: 'Issued' | 'Submitted for Audit' | 'Auditor Approved' | 'Auditor Rejected' | 'Void Requested' | 'Void Approved' | 'Void Rejected';
   actorStaffId: string;
   actorName: string;
   actorRole: string;
@@ -1147,9 +1175,11 @@ export interface GoodsReceivedNote {
   id: string;
   grnNumber: string;
   branchId: string;
-  source: 'Direct Receipt' | 'Purchase Request';
+  source: 'Direct Receipt' | 'Purchase Request' | 'Market List';
   purchaseRequestId?: string | null;
   purchaseRequestRef?: string | null;
+  marketListId?: string | null;
+  marketListRef?: string | null;
   supplierName: string;
   receivedDate: string;
   notes: string;
@@ -1160,6 +1190,14 @@ export interface GoodsReceivedNote {
   createdByStaffId: string;
   createdByName: string;
   createdAt: string;
+  auditorApproval?: {
+    decision: 'Approved' | 'Rejected';
+    actorStaffId: string;
+    actorName: string;
+    actorRole: string;
+    comment: string;
+    resolvedAt: string;
+  } | null;
   voidRequest?: {
     reason: string;
     requestedByStaffId: string;
@@ -1177,6 +1215,157 @@ export interface GoodsReceivedNote {
     reversalMovementRefs?: string[];
   } | null;
   auditTrail: GrnAuditEntry[];
+}
+
+// Multiple Generators & Automated Fuel Consumption Tracking
+export interface GeneratorAsset {
+  id: string;
+  branchId: string;
+  code: string;
+  name: string;
+  ratedCapacityKva: number;
+  fuelConsumptionLph: number;
+  tankCapacityLiters: number;
+  currentTankLiters: number;
+  status: 'Standby' | 'Running' | 'Maintenance';
+  totalRuntimeHours: number;
+  totalFuelDischargedLiters: number;
+  totalFuelConsumedCalculatedLiters: number;
+  notes: string;
+  createdAt: string;
+}
+
+export interface FuelLedgerEntry {
+  id: string;
+  entryRef: string;
+  branchId: string;
+  entryType: 'Received' | 'Discharged' | 'Run Log';
+  logDate: string;
+  generatorId?: string | null;
+  generatorName?: string | null;
+  quantityLiters: number;
+  runtimeHours?: number;
+  fuelConsumptionRateLph?: number;
+  calculatedConsumptionLiters?: number;
+  openingTankLiters: number;
+  closingTankLiters: number;
+  unitCostNgn: number;
+  totalCostNgn: number;
+  supplierOrReceiver: string;
+  invoiceRef: string;
+  notes: string;
+  recordedByStaffId: string;
+  recordedByName: string;
+  auditorVerified: boolean;
+  auditorVerifiedByName?: string | null;
+  auditorVerifiedAt?: string | null;
+  createdAt: string;
+}
+
+// Maintenance Store (Hardware, Fuel, Gas, Electrical, Plumbing, etc.)
+export type MaintenanceStoreCategory =
+  | 'Hardware'
+  | 'Fuel'
+  | 'Gas'
+  | 'Electrical'
+  | 'Plumbing'
+  | 'HVAC & Cooling'
+  | 'Paints & Civil'
+  | 'Tools'
+  | 'Spare Parts'
+  | 'Other';
+
+export interface MaintenanceStoreItem {
+  id: string;
+  branchId: string;
+  sku: string;
+  name: string;
+  category: MaintenanceStoreCategory;
+  unit: string;
+  currentStock: number;
+  reorderLevel: number;
+  unitCostNgn: number;
+  location: string;
+  supplierName: string;
+  notes: string;
+  updatedAt: string;
+}
+
+export interface MaintenanceStoreMovement {
+  id: string;
+  moveRef: string;
+  branchId: string;
+  itemId: string;
+  itemName: string;
+  category: MaintenanceStoreCategory;
+  movementType: 'Receipt' | 'Issue' | 'Purchase Receipt' | 'Adjustment';
+  quantityDelta: number;
+  previousStock: number;
+  newStock: number;
+  unitCostNgn: number;
+  totalCostNgn: number;
+  issuedTo: string;
+  supplierName?: string;
+  purchaseRequestRef?: string;
+  notes: string;
+  staffId: string;
+  staffName: string;
+  createdAt: string;
+}
+
+// Housekeeping Inventory & Write-Off Approvals
+export type HousekeepingItemCategory =
+  | 'Linen & Bedding'
+  | 'Pillows & Cases'
+  | 'Beds & Mattresses'
+  | 'Furniture & Tables'
+  | 'Towels & Bath'
+  | 'Guest Amenities'
+  | 'Curtains & Decor'
+  | 'Cleaning Supplies';
+
+export interface HousekeepingInventoryItem {
+  id: string;
+  branchId: string;
+  code: string;
+  name: string;
+  category: HousekeepingItemCategory;
+  unit: string;
+  totalStock: number;
+  inUseStock: number;
+  storeStock: number;
+  damagedStock: number;
+  writtenOffTotal: number;
+  reorderLevel: number;
+  unitValueNgn: number;
+  condition: 'Good' | 'Fair' | 'Needs Replacement';
+  location: string;
+  notes: string;
+  updatedAt: string;
+}
+
+export interface HousekeepingWriteOffRequest {
+  id: string;
+  writeOffRef: string;
+  branchId: string;
+  itemId: string;
+  itemName: string;
+  category: HousekeepingItemCategory;
+  sourceBucket: 'storeStock' | 'inUseStock' | 'damagedStock';
+  quantity: number;
+  unitValueNgn: number;
+  estimatedLossNgn: number;
+  reason: 'Damaged / Torn' | 'Worn Out' | 'Stained Beyond Recovery' | 'Lost / Missing' | 'Broken Furniture' | 'Expired Amenity';
+  conditionNote: string;
+  requestedByStaffId: string;
+  requestedByName: string;
+  status: 'Pending' | 'Approved' | 'Rejected';
+  reviewedByStaffId?: string | null;
+  reviewedByName?: string | null;
+  reviewedByRole?: string | null;
+  reviewComment?: string;
+  reviewedAt?: string | null;
+  createdAt: string;
 }
 
 export interface LedgerTransaction {
@@ -1370,11 +1559,16 @@ export interface RfidCard {
   branchId?: string;
   cardUid: string;
   label: string;
+  boundRoomId?: string | null;
+  boundRoomNumber?: string | null;
+  boundByName?: string | null;
+  boundAt?: string | null;
+  lockSyncStatus?: 'Standby' | 'Pending Lock Sync' | 'Synced' | 'Deactivated';
   roomId: string | null;
   roomNumber: string | null;
   reservationId: string | null;
   guestName: string | null;
-  status: 'Active' | 'Revoked' | 'Lost' | 'Unassigned' | 'Expired';
+  status: 'Active' | 'Standby' | 'Revoked' | 'Lost' | 'Unassigned' | 'Expired';
   expiresAt?: string | null;
   autoExpired?: boolean;
   issuedAt: string | null;
@@ -1387,7 +1581,9 @@ export type RfidAccessEventType =
   | 'Keycard Issued'
   | 'Keycard Revoked'
   | 'Marked Lost'
-  | 'Auto-Expired';
+  | 'Auto-Expired'
+  | 'Card Bound to Room'
+  | 'Card Cleared by ICT';
 
 export interface RfidAccessLog {
   id: string;
@@ -1549,8 +1745,15 @@ export interface ManagementStateSnapshot {
   goodsReceivedNotes: GoodsReceivedNote[];
   inventoryMovements: InventoryMovement[];
   utilityLogs: UtilityLogEntry[];
+  generators?: GeneratorAsset[];
+  fuelLedger?: FuelLedgerEntry[];
+  centralFuelTankLiters?: number;
   maintenanceRepairs: MaintenanceRepairRecord[];
   maintenancePurchaseRequests: MaintenancePurchaseRequest[];
+  maintenanceStoreItems?: MaintenanceStoreItem[];
+  maintenanceStoreMovements?: MaintenanceStoreMovement[];
+  housekeepingInventoryItems?: HousekeepingInventoryItem[];
+  housekeepingWriteOffs?: HousekeepingWriteOffRequest[];
   departmentAttachments?: DepartmentAttachmentRecord[];
   ledgerTransactions: LedgerTransaction[];
   expenses: ExpenseRecord[];

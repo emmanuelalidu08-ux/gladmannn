@@ -34,6 +34,7 @@ import type {
   UtilityLogEntry,
 } from '../../types/hotel';
 import { ImageLightbox, type LightboxImageItem } from './ImageLightbox';
+import { MaintenanceGeneratorsAndStore } from './MaintenanceGeneratorsAndStore';
 
 interface MaintenanceViewProps {
   state: ManagementStateSnapshot;
@@ -62,12 +63,13 @@ const MPR_CATEGORIES: MaintenancePurchaseRequest['category'][] = [
 export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ state, user, onRefresh }) => {
   const today = getLagosToday();
   const [subTab, setSubTab] = useState<
-    'electricity' | 'gas' | 'fuel' | 'repairs' | 'purchase_requests'
-  >('electricity');
+    'generators' | 'store' | 'electricity' | 'gas' | 'fuel' | 'repairs' | 'purchase_requests'
+  >('generators');
 
   const canLogMaintenance =
     user.role === 'Super Administrator' ||
     user.role === 'Administrator' ||
+    user.role === 'Operations Manager' ||
     (user.role === 'Supervisor' && user.supervisorUnit === 'Maintenance & Utilities');
 
   const isAuditor = user.role === 'Auditor';
@@ -650,12 +652,14 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ state, user, o
         </div>
 
         {/* Sub-Tabs */}
-        <div className="flex flex-wrap items-center gap-6 border-t border-slate-100 pt-3 text-xs">
+        <div className="flex flex-wrap items-center gap-5 border-t border-slate-100 pt-3 text-xs">
           {[
-            { id: 'electricity', label: `Electricity Consumption (${electricityLogs.length})` },
-            { id: 'gas', label: `Cooking Gas Receipt & Usage (${gasLogs.length})` },
-            { id: 'fuel', label: `Generator Fuel & Runtime (${fuelLogs.length})` },
-            { id: 'repairs', label: `Repairs & Work Orders (${repairs.length})` },
+            { id: 'generators', label: `Generators & Fuel (${(state.generators || []).length})` },
+            { id: 'store', label: `Maintenance Store (${(state.maintenanceStoreItems || []).length})` },
+            { id: 'electricity', label: `Electricity (${electricityLogs.length})` },
+            { id: 'gas', label: `Cooking Gas (${gasLogs.length})` },
+            { id: 'fuel', label: `Legacy Fuel Log (${fuelLogs.length})` },
+            { id: 'repairs', label: `Repairs (${repairs.length})` },
             { id: 'purchase_requests', label: `Purchase Requests (${mprs.length})` },
           ].map((t) => (
             <button
@@ -679,6 +683,14 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ state, user, o
           ))}
         </div>
       </div>
+
+      {subTab === 'generators' && (
+        <MaintenanceGeneratorsAndStore mode="generators" state={state} user={user} onRefresh={onRefresh} />
+      )}
+
+      {subTab === 'store' && (
+        <MaintenanceGeneratorsAndStore mode="store" state={state} user={user} onRefresh={onRefresh} />
+      )}
 
       {feedback && (
         <div

@@ -122,7 +122,9 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error((data && data.error) || `Request failed (${res.status})`);
+    throw new Error(
+      (data && (data.error || data.message)) || `Request failed (${res.status})`
+    );
   }
   return data as T;
 }
@@ -337,7 +339,18 @@ export const api = {
     request(`/api/staff/rooms/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status, notes }) }),
 
   createStaffReservation: (payload: Record<string, unknown>) =>
-    request<{ reservation: any; pendingApproval: boolean }>('/api/staff/reservations', {
+    request<{
+      reservation: any;
+      pendingApproval: boolean;
+      keycardStatus?: 'Activated' | 'Pending ICT Binding';
+      rfidCard?: {
+        id: string;
+        cardUid: string;
+        status: string;
+        lockSyncStatus?: string;
+        roomNumber: string | null;
+      } | null;
+    }>('/api/staff/reservations', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -730,6 +743,15 @@ export const api = {
     request<{ finding: any }>(`/api/staff/audit-findings/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
+    }),
+
+  bindRfidCard: (payload: { roomId: string; cardId?: string; cardUid?: string; label?: string }) =>
+    request<{ card: any }>('/api/staff/rfid/bind', { method: 'POST', body: JSON.stringify(payload) }),
+
+  restoreRfidCard: (cardId: string, options?: { unbind?: boolean; reason?: string }) =>
+    request<{ card: any }>('/api/staff/rfid/restore', {
+      method: 'POST',
+      body: JSON.stringify({ cardId, ...(options || {}) }),
     }),
 
   issueRfidCard: (payload: Record<string, unknown>) =>
@@ -1319,6 +1341,207 @@ export const api = {
     >('/api/staff/settings/credentials/reload', {
       method: 'POST',
     }),
+
+  // Unit / Department ON-OFF toggles (Super Administrator & ICT)
+  toggleBranchDepartment: (
+    branchId: string,
+    payload: {
+      department?: import('../types/hotel').DepartmentName;
+      enabled?: boolean;
+      reason?: string;
+      enabledDepartments?: import('../types/hotel').DepartmentName[];
+    }
+  ) =>
+    request<{ branch: HotelBranch }>(`/api/staff/branches/${encodeURIComponent(branchId)}/departments`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  // Market List Approval + Individual / Batch GRN Receiving + Auditor Review
+  updateMarketListStatus: (
+    id: string,
+    status: 'Verified by Cost Control' | 'Approved'
+  ) =>
+    request<{ marketList: import('../types/hotel').MarketListRecord }>(
+      `/api/staff/cost-control/market-lists/${encodeURIComponent(id)}/status`,
+      { method: 'PATCH', body: JSON.stringify({ status }) }
+    ),
+
+  receiveMarketListGrn: (
+    id: string,
+    payload: {
+      lines: Array<{
+        lineIndex: number;
+        quantity: number;
+        actualUnitCostNgn?: number;
+        supplierName?: string;
+      }>;
+      supplierName?: string;
+      notes?: string;
+    }
+  ) =>
+    request<{
+      grn: import('../types/hotel').GoodsReceivedNote;
+      marketList: import('../types/hotel').MarketListRecord;
+    }>(`/api/staff/cost-control/market-lists/${encodeURIComponent(id)}/receive-grn`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  auditReviewGrn: (id: string, decision: 'Approved' | 'Rejected', comment?: string) =>
+    request<{ grn: import('../types/hotel').GoodsReceivedNote }>(
+      `/api/staff/inventory/grn/${encodeURIComponent(id)}/audit-review`,
+      { method: 'POST', body: JSON.stringify({ decision, comment }) }
+    ),
+
+  // Multiple Generators & Automated Fuel Consumption Tracking
+  createGenerator: (payload: {
+    name: string;
+    ratedCapacityKva: number;
+    fuelConsumptionLph: number;
+    tankCapacityLiters: number;
+    currentTankLiters?: number;
+    status?: 'Standby' | 'Running' | 'Maintenance';
+    notes?: string;
+  }) =>
+    request<{ generator: import('../types/hotel').GeneratorAsset }>(
+      '/api/staff/maintenance/generators',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  updateGenerator: (
+    id: string,
+    payload: Partial<{
+      name: string;
+      ratedCapacityKva: number;
+      fuelConsumptionLph: number;
+      tankCapacityLiters: number;
+      status: 'Standby' | 'Running' | 'Maintenance';
+      notes: string;
+    }>
+  ) =>
+    request<{ generator: import('../types/hotel').GeneratorAsset }>(
+      `/api/staff/maintenance/generators/${encodeURIComponent(id)}`,
+      { method: 'PATCH', body: JSON.stringify(payload) }
+    ),
+
+  recordFuelLedgerEntry: (payload: {
+    entryType: 'Received' | 'Discharged' | 'Run Log';
+    generatorId?: string;
+    quantityLiters?: number;
+    runtimeHours?: number;
+    unitCostNgn?: number;
+    supplierOrReceiver?: string;
+    invoiceRef?: string;
+    logDate?: string;
+    notes?: string;
+  }) =>
+    request<{
+      entry: import('../types/hotel').FuelLedgerEntry;
+      centralFuelTankLiters: number;
+    }>('/api/staff/maintenance/fuel-ledger', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  verifyFuelLedgerEntry: (id: string) =>
+    request<{ entry: import('../types/hotel').FuelLedgerEntry }>(
+      `/api/staff/maintenance/fuel-ledger/${encodeURIComponent(id)}/verify`,
+      { method: 'PATCH' }
+    ),
+
+  // Maintenance Store (Hardware, Fuel, Gas, etc.)
+  saveMaintenanceStoreItem: (payload: {
+    id?: string;
+    name: string;
+    category: import('../types/hotel').MaintenanceStoreCategory;
+    unit: string;
+    currentStock?: number;
+    reorderLevel?: number;
+    unitCostNgn?: number;
+    location?: string;
+    supplierName?: string;
+    notes?: string;
+  }) =>
+    request<{ item: import('../types/hotel').MaintenanceStoreItem }>(
+      '/api/staff/maintenance/store/items',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  recordMaintenanceStoreMovement: (payload: {
+    itemId: string;
+    movementType: 'Receipt' | 'Issue' | 'Purchase Receipt' | 'Adjustment';
+    quantity: number;
+    unitCostNgn?: number;
+    issuedTo?: string;
+    supplierName?: string;
+    purchaseRequestRef?: string;
+    notes?: string;
+  }) =>
+    request<{
+      item: import('../types/hotel').MaintenanceStoreItem;
+      movement: import('../types/hotel').MaintenanceStoreMovement;
+    }>('/api/staff/maintenance/store/movements', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // Housekeeping Inventory & Write-Off Approvals
+  saveHousekeepingItem: (payload: {
+    id?: string;
+    name: string;
+    category: import('../types/hotel').HousekeepingItemCategory;
+    unit: string;
+    storeStock?: number;
+    inUseStock?: number;
+    damagedStock?: number;
+    reorderLevel?: number;
+    unitValueNgn?: number;
+    condition?: 'Good' | 'Fair' | 'Needs Replacement';
+    location?: string;
+    notes?: string;
+  }) =>
+    request<{ item: import('../types/hotel').HousekeepingInventoryItem }>(
+      '/api/staff/housekeeping/inventory/items',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  adjustHousekeepingItem: (
+    itemId: string,
+    action:
+      | 'restock'
+      | 'issue_to_rooms'
+      | 'return_to_store'
+      | 'mark_damaged_from_use'
+      | 'mark_damaged_from_store',
+    quantity: number
+  ) =>
+    request<{ item: import('../types/hotel').HousekeepingInventoryItem }>(
+      '/api/staff/housekeeping/inventory/adjust',
+      { method: 'POST', body: JSON.stringify({ itemId, action, quantity }) }
+    ),
+
+  submitHousekeepingWriteOff: (payload: {
+    itemId: string;
+    sourceBucket: 'storeStock' | 'inUseStock' | 'damagedStock';
+    quantity: number;
+    reason: import('../types/hotel').HousekeepingWriteOffRequest['reason'];
+    conditionNote?: string;
+  }) =>
+    request<{ writeOff: import('../types/hotel').HousekeepingWriteOffRequest }>(
+      '/api/staff/housekeeping/write-offs',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  reviewHousekeepingWriteOff: (
+    id: string,
+    decision: 'Approved' | 'Rejected',
+    comment?: string
+  ) =>
+    request<{ writeOff: import('../types/hotel').HousekeepingWriteOffRequest }>(
+      `/api/staff/housekeeping/write-offs/${encodeURIComponent(id)}/review`,
+      { method: 'POST', body: JSON.stringify({ decision, comment }) }
+    ),
 };
 
 export function subscribeToHotelEvents(onSync: () => void): () => void {

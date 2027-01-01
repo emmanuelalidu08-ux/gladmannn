@@ -216,6 +216,8 @@ var PRIVILEGED_ROLES = [
   "Administrator",
   "Managing Director",
   "General Manager",
+  "Operations Manager",
+  "ICT",
   "Auditor",
   "Supervisor",
   "Cost Control"
@@ -2799,6 +2801,395 @@ function createExtendedSeedData() {
   };
 }
 
+// server/seedModules.ts
+function createSeedModulesData(today, yesterday) {
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const generators = [
+    {
+      id: "gen_1",
+      branchId: "br_vi",
+      code: "GEN-01",
+      name: "Generator 1 (60 kVA Cummins)",
+      ratedCapacityKva: 60,
+      fuelConsumptionLph: 14,
+      tankCapacityLiters: 400,
+      currentTankLiters: 248,
+      status: "Standby",
+      totalRuntimeHours: 18,
+      totalFuelDischargedLiters: 500,
+      totalFuelConsumedCalculatedLiters: 252,
+      notes: "Primary daytime backup generator servicing Front Desk, Kitchen, and Floors 1\u20133.",
+      createdAt: nowIso
+    },
+    {
+      id: "gen_2",
+      branchId: "br_vi",
+      code: "GEN-02",
+      name: "Generator 2 (100 kVA Perkins)",
+      ratedCapacityKva: 100,
+      fuelConsumptionLph: 22,
+      tankCapacityLiters: 600,
+      currentTankLiters: 314,
+      status: "Standby",
+      totalRuntimeHours: 13,
+      totalFuelDischargedLiters: 600,
+      totalFuelConsumedCalculatedLiters: 286,
+      notes: "Heavy-duty night/events generator servicing HVAC chillers, Hall, and full property load.",
+      createdAt: nowIso
+    }
+  ];
+  const fuelLedger = [
+    {
+      id: "fuel_1",
+      entryRef: "FUL-2612-01",
+      branchId: "br_vi",
+      entryType: "Received",
+      logDate: yesterday,
+      generatorId: null,
+      generatorName: "Central Fuel Tank",
+      quantityLiters: 2e3,
+      openingTankLiters: 500,
+      closingTankLiters: 2500,
+      unitCostNgn: 1180,
+      totalCostNgn: 236e4,
+      supplierOrReceiver: "TotalEnergies Commercial Depot",
+      invoiceRef: "INV-TE-4421",
+      notes: "Bulk diesel delivery verified by dipstick gauge.",
+      recordedByStaffId: "stf_mnt1",
+      recordedByName: "Maintenance Supervisor",
+      auditorVerified: true,
+      auditorVerifiedByName: "Internal Auditor",
+      auditorVerifiedAt: nowIso,
+      createdAt: nowIso
+    },
+    {
+      id: "fuel_2",
+      entryRef: "FUL-2612-02",
+      branchId: "br_vi",
+      entryType: "Discharged",
+      logDate: yesterday,
+      generatorId: "gen_1",
+      generatorName: "Generator 1 (60 kVA Cummins)",
+      quantityLiters: 300,
+      openingTankLiters: 2500,
+      closingTankLiters: 2200,
+      unitCostNgn: 1180,
+      totalCostNgn: 354e3,
+      supplierOrReceiver: "Generator 1 (60 kVA Cummins)",
+      invoiceRef: "ISS-G1-01",
+      notes: "Discharged from central reserve to Generator 1.",
+      recordedByStaffId: "stf_mnt1",
+      recordedByName: "Maintenance Supervisor",
+      auditorVerified: true,
+      auditorVerifiedByName: "Internal Auditor",
+      auditorVerifiedAt: nowIso,
+      createdAt: nowIso
+    },
+    {
+      id: "fuel_3",
+      entryRef: "FUL-2612-03",
+      branchId: "br_vi",
+      entryType: "Run Log",
+      logDate: today,
+      generatorId: "gen_1",
+      generatorName: "Generator 1 (60 kVA Cummins)",
+      quantityLiters: 112,
+      runtimeHours: 8,
+      fuelConsumptionRateLph: 14,
+      calculatedConsumptionLiters: 112,
+      openingTankLiters: 360,
+      closingTankLiters: 248,
+      unitCostNgn: 1180,
+      totalCostNgn: 132160,
+      supplierOrReceiver: "Generator 1 Auto-Calc",
+      invoiceRef: "RUN-G1-01",
+      notes: "Auto-calculated: 8 hrs \xD7 14 L/hr = 112 L.",
+      recordedByStaffId: "stf_mnt1",
+      recordedByName: "Maintenance Supervisor",
+      auditorVerified: false,
+      createdAt: nowIso
+    }
+  ];
+  const maintenanceStoreItems = [
+    {
+      id: "mstore_1",
+      branchId: "br_vi",
+      sku: "MNT-FUEL-01",
+      name: "Automotive Gas Oil (Diesel)",
+      category: "Fuel",
+      unit: "Liters",
+      currentStock: 1900,
+      reorderLevel: 500,
+      unitCostNgn: 1180,
+      location: "Fuel Farm Bay A",
+      supplierName: "TotalEnergies Commercial",
+      notes: "Bulk diesel reserve for Generator 1 & Generator 2.",
+      updatedAt: nowIso
+    },
+    {
+      id: "mstore_2",
+      branchId: "br_vi",
+      sku: "MNT-GAS-01",
+      name: "Industrial LPG Cooking Gas (50kg Cylinder)",
+      category: "Gas",
+      unit: "Cylinders",
+      currentStock: 12,
+      reorderLevel: 4,
+      unitCostNgn: 68500,
+      location: "Gas Cage Exterior",
+      supplierName: "Oando Gas Supply",
+      notes: "Sealed cylinders for kitchen & boiler.",
+      updatedAt: nowIso
+    },
+    {
+      id: "mstore_3",
+      branchId: "br_vi",
+      sku: "MNT-HDW-01",
+      name: "Stainless Mortise Door Lockset",
+      category: "Hardware",
+      unit: "Sets",
+      currentStock: 14,
+      reorderLevel: 5,
+      unitCostNgn: 24500,
+      location: "Maintenance Rack B2",
+      supplierName: "Julius Berger Hardware Hub",
+      notes: "Replacement hardware for guestroom & service doors.",
+      updatedAt: nowIso
+    },
+    {
+      id: "mstore_4",
+      branchId: "br_vi",
+      sku: "MNT-ELC-01",
+      name: "15W Warm LED Recessed Downlight",
+      category: "Electrical",
+      unit: "Pieces",
+      currentStock: 42,
+      reorderLevel: 15,
+      unitCostNgn: 4800,
+      location: "Electrical Bin A1",
+      supplierName: "Alaba Commercial Electricals",
+      notes: "Standard corridor and guestroom ceiling fitting.",
+      updatedAt: nowIso
+    },
+    {
+      id: "mstore_5",
+      branchId: "br_vi",
+      sku: "MNT-PLB-01",
+      name: "Chromed Mixer Tap Cartridge",
+      category: "Plumbing",
+      unit: "Pieces",
+      currentStock: 18,
+      reorderLevel: 6,
+      unitCostNgn: 9200,
+      location: "Plumbing Shelf C1",
+      supplierName: "Lagos Sanitary Supplies",
+      notes: "Fits Deluxe King & Executive Suite basin mixers.",
+      updatedAt: nowIso
+    },
+    {
+      id: "mstore_6",
+      branchId: "br_vi",
+      sku: "MNT-HVAC-01",
+      name: "R410A Refrigerant Gas (11.3kg)",
+      category: "HVAC & Cooling",
+      unit: "Canisters",
+      currentStock: 3,
+      reorderLevel: 4,
+      unitCostNgn: 95e3,
+      location: "HVAC Store Bay D",
+      supplierName: "CoolTech Engineering Ltd",
+      notes: "Low stock \u2014 raise maintenance purchase request soon.",
+      updatedAt: nowIso
+    }
+  ];
+  const maintenanceStoreMovements = [
+    {
+      id: "msmv_1",
+      moveRef: "MSV-2612-01",
+      branchId: "br_vi",
+      itemId: "mstore_3",
+      itemName: "Stainless Mortise Door Lockset",
+      category: "Hardware",
+      movementType: "Receipt",
+      quantityDelta: 14,
+      previousStock: 0,
+      newStock: 14,
+      unitCostNgn: 24500,
+      totalCostNgn: 343e3,
+      issuedTo: "Maintenance Store",
+      supplierName: "Julius Berger Hardware Hub",
+      notes: "Opening hardware stock balance.",
+      staffId: "stf_mnt1",
+      staffName: "Maintenance Supervisor",
+      createdAt: nowIso
+    }
+  ];
+  const housekeepingInventoryItems = [
+    {
+      id: "hki_1",
+      branchId: "br_vi",
+      code: "HK-LIN-01",
+      name: "King Egyptian Cotton Bedsheet (400TC)",
+      category: "Linen & Bedding",
+      unit: "Pieces",
+      totalStock: 120,
+      inUseStock: 68,
+      storeStock: 48,
+      damagedStock: 4,
+      writtenOffTotal: 0,
+      reorderLevel: 30,
+      unitValueNgn: 18500,
+      condition: "Good",
+      location: "Floor 2 Linen Closet & Main HK Store",
+      notes: "Par level 3\xD7 per occupied King room.",
+      updatedAt: nowIso
+    },
+    {
+      id: "hki_2",
+      branchId: "br_vi",
+      code: "HK-PIL-01",
+      name: "Hypoallergenic Hotel Pillows",
+      category: "Pillows & Cases",
+      unit: "Pieces",
+      totalStock: 140,
+      inUseStock: 92,
+      storeStock: 45,
+      damagedStock: 3,
+      writtenOffTotal: 0,
+      reorderLevel: 25,
+      unitValueNgn: 12e3,
+      condition: "Good",
+      location: "Main Housekeeping Store",
+      notes: "Standard plush pillows.",
+      updatedAt: nowIso
+    },
+    {
+      id: "hki_3",
+      branchId: "br_vi",
+      code: "HK-PIL-02",
+      name: "White Satin Stripe Pillowcases",
+      category: "Pillows & Cases",
+      unit: "Pieces",
+      totalStock: 260,
+      inUseStock: 140,
+      storeStock: 112,
+      damagedStock: 8,
+      writtenOffTotal: 0,
+      reorderLevel: 50,
+      unitValueNgn: 4200,
+      condition: "Fair",
+      location: "Main Housekeeping Store",
+      notes: "Inspect edges after high-temp laundry wash.",
+      updatedAt: nowIso
+    },
+    {
+      id: "hki_4",
+      branchId: "br_vi",
+      code: "HK-BED-01",
+      name: "Orthopedic King Bed & Mattress Set",
+      category: "Beds & Mattresses",
+      unit: "Sets",
+      totalStock: 24,
+      inUseStock: 22,
+      storeStock: 2,
+      damagedStock: 0,
+      writtenOffTotal: 0,
+      reorderLevel: 2,
+      unitValueNgn: 48e4,
+      condition: "Good",
+      location: "Guest Floors 1\u20135",
+      notes: "Rotate mattresses quarterly.",
+      updatedAt: nowIso
+    },
+    {
+      id: "hki_5",
+      branchId: "br_vi",
+      code: "HK-FRN-01",
+      name: "Walnut Executive Side Tables",
+      category: "Furniture & Tables",
+      unit: "Pieces",
+      totalStock: 38,
+      inUseStock: 34,
+      storeStock: 3,
+      damagedStock: 1,
+      writtenOffTotal: 0,
+      reorderLevel: 4,
+      unitValueNgn: 65e3,
+      condition: "Good",
+      location: "Guestrooms & Lobby Reserve",
+      notes: "Solid finish bedside and lounge tables.",
+      updatedAt: nowIso
+    },
+    {
+      id: "hki_6",
+      branchId: "br_vi",
+      code: "HK-TWL-01",
+      name: "Luxury Bath Towels (650 GSM)",
+      category: "Towels & Bath",
+      unit: "Pieces",
+      totalStock: 180,
+      inUseStock: 96,
+      storeStock: 78,
+      damagedStock: 6,
+      writtenOffTotal: 0,
+      reorderLevel: 40,
+      unitValueNgn: 7800,
+      condition: "Good",
+      location: "Main Housekeeping Store",
+      notes: "Monogrammed Gladmann bath sheets.",
+      updatedAt: nowIso
+    },
+    {
+      id: "hki_7",
+      branchId: "br_vi",
+      code: "HK-AMN-01",
+      name: "Guest Welcome Vanity & Toiletries Kit",
+      category: "Guest Amenities",
+      unit: "Kits",
+      totalStock: 320,
+      inUseStock: 40,
+      storeStock: 280,
+      damagedStock: 0,
+      writtenOffTotal: 0,
+      reorderLevel: 80,
+      unitValueNgn: 3500,
+      condition: "Good",
+      location: "Amenities Cabinet A",
+      notes: "Shampoo, shower gel, dental kit, comb & soap.",
+      updatedAt: nowIso
+    }
+  ];
+  const housekeepingWriteOffs = [
+    {
+      id: "hkwo_1",
+      writeOffRef: "HKW-2612-01",
+      branchId: "br_vi",
+      itemId: "hki_3",
+      itemName: "White Satin Stripe Pillowcases",
+      category: "Pillows & Cases",
+      sourceBucket: "damagedStock",
+      quantity: 5,
+      unitValueNgn: 4200,
+      estimatedLossNgn: 21e3,
+      reason: "Stained Beyond Recovery",
+      conditionNote: "Permanent dye bleed from room laundry cycle; unserviceable for guest rooms.",
+      requestedByStaffId: "stf_hk1",
+      requestedByName: "Housekeeping Supervisor",
+      status: "Pending",
+      createdAt: nowIso
+    }
+  ];
+  return {
+    generators,
+    fuelLedger,
+    centralFuelTankLiters: 1900,
+    maintenanceStoreItems,
+    maintenanceStoreMovements,
+    housekeepingInventoryItems,
+    housekeepingWriteOffs
+  };
+}
+
 // server/seed.ts
 function createSeedDatabase() {
   const today = getLagosShiftDate();
@@ -3021,6 +3412,39 @@ function createSeedDatabase() {
       shiftAssignment: SHIFT_WINDOW_LABEL,
       branchId: "br_vi",
       active: true,
+      passwordHash: defaultPass
+    },
+    {
+      id: "stf_ict1",
+      staffCode: "GLM-IT-01",
+      username: "ict.vi",
+      name: "Chukwudi Okafor",
+      email: "ict@gladmannhotel.ng",
+      role: "ICT",
+      department: "Other Services",
+      assignedUnit: "Front Desk",
+      shiftAssignment: SHIFT_WINDOW_LABEL,
+      branchId: "br_vi",
+      assignedBranchIds: ["br_vi"],
+      active: true,
+      mfaEnabled: true,
+      passwordHash: defaultPass
+    },
+    {
+      id: "stf_ops1",
+      staffCode: "GLM-OM-01",
+      username: "ops.vi",
+      name: "Bolanle Ogunleye",
+      email: "ops@gladmannhotel.ng",
+      role: "Operations Manager",
+      department: "Accommodation",
+      assignedUnit: "Housekeeping",
+      shiftAssignment: SHIFT_WINDOW_LABEL,
+      branchId: "br_vi",
+      assignedBranchIds: ["br_vi", "br_ik"],
+      canReviewReports: true,
+      active: true,
+      mfaEnabled: true,
       passwordHash: defaultPass
     }
   ];
@@ -4806,7 +5230,12 @@ function createSeedDatabase() {
     {
       id: "rfid_1",
       cardUid: "GLM-RF-8841A",
-      label: "Keycard #01",
+      label: "Room 201 Primary Keycard",
+      boundRoomId: "rm_201",
+      boundRoomNumber: "201",
+      boundByName: "ICT Officer",
+      boundAt: `${threeDaysAgo}T09:00:00+01:00`,
+      lockSyncStatus: "Synced",
       roomId: "rm_201",
       roomNumber: "201",
       reservationId: "res_seed_1",
@@ -4814,12 +5243,17 @@ function createSeedDatabase() {
       status: "Active",
       issuedAt: `${yesterday}T14:15:00+01:00`,
       revokedAt: null,
-      issuedByName: "Chinedu Eze"
+      issuedByName: "Automated Check-In Rule"
     },
     {
       id: "rfid_2",
       cardUid: "GLM-RF-8842B",
-      label: "Keycard #02",
+      label: "Room 202 Primary Keycard",
+      boundRoomId: "rm_202",
+      boundRoomNumber: "202",
+      boundByName: "ICT Officer",
+      boundAt: `${threeDaysAgo}T09:05:00+01:00`,
+      lockSyncStatus: "Synced",
       roomId: "rm_202",
       roomNumber: "202",
       reservationId: "res_seed_2",
@@ -4827,12 +5261,17 @@ function createSeedDatabase() {
       status: "Active",
       issuedAt: `${twoDaysAgo}T15:00:00+01:00`,
       revokedAt: null,
-      issuedByName: "Chinedu Eze"
+      issuedByName: "Automated Check-In Rule"
     },
     {
       id: "rfid_3",
       cardUid: "GLM-RF-8843C",
-      label: "Keycard #03",
+      label: "Room 301 Primary Keycard",
+      boundRoomId: "rm_301",
+      boundRoomNumber: "301",
+      boundByName: "ICT Officer",
+      boundAt: `${threeDaysAgo}T09:10:00+01:00`,
+      lockSyncStatus: "Synced",
       roomId: "rm_301",
       roomNumber: "301",
       reservationId: "res_seed_3",
@@ -4840,12 +5279,17 @@ function createSeedDatabase() {
       status: "Active",
       issuedAt: `${yesterday}T13:25:00+01:00`,
       revokedAt: null,
-      issuedByName: "Chinedu Eze"
+      issuedByName: "Automated Check-In Rule"
     },
     {
       id: "rfid_4",
       cardUid: "GLM-RF-8844D",
-      label: "Keycard #04",
+      label: "Keycard #04 (Revoked \u2014 ICT Clearance Needed)",
+      boundRoomId: null,
+      boundRoomNumber: null,
+      boundByName: "ICT Officer",
+      boundAt: null,
+      lockSyncStatus: "Deactivated",
       roomId: null,
       roomNumber: null,
       reservationId: null,
@@ -4853,17 +5297,22 @@ function createSeedDatabase() {
       status: "Revoked",
       issuedAt: `${threeDaysAgo}T14:00:00+01:00`,
       revokedAt: `${today}T08:30:00+01:00`,
-      issuedByName: "Chinedu Eze"
+      issuedByName: "ICT Officer"
     },
     {
       id: "rfid_5",
       cardUid: "GLM-RF-8845E",
-      label: "Keycard #05 (Spare)",
+      label: "Room 101 Pre-Bound Keycard",
+      boundRoomId: "rm_101",
+      boundRoomNumber: "101",
+      boundByName: "ICT Officer",
+      boundAt: `${twoDaysAgo}T10:00:00+01:00`,
+      lockSyncStatus: "Standby",
       roomId: null,
       roomNumber: null,
       reservationId: null,
       guestName: null,
-      status: "Unassigned",
+      status: "Standby",
       issuedAt: null,
       revokedAt: null,
       issuedByName: null
@@ -4871,12 +5320,17 @@ function createSeedDatabase() {
     {
       id: "rfid_6",
       cardUid: "GLM-RF-8846F",
-      label: "Keycard #06 (Spare)",
+      label: "Room 102 Pre-Bound Keycard",
+      boundRoomId: "rm_102",
+      boundRoomNumber: "102",
+      boundByName: "ICT Officer",
+      boundAt: `${twoDaysAgo}T10:05:00+01:00`,
+      lockSyncStatus: "Standby",
       roomId: null,
       roomNumber: null,
       reservationId: null,
       guestName: null,
-      status: "Unassigned",
+      status: "Standby",
       issuedAt: null,
       revokedAt: null,
       issuedByName: null
@@ -5644,6 +6098,7 @@ function createSeedDatabase() {
     goodsReceivedNotes: [],
     inventoryMovements,
     utilityLogs: ext.utilityLogs,
+    ...createSeedModulesData(today, yesterday),
     maintenanceRepairs: ext.maintenanceRepairs,
     maintenancePurchaseRequests: ext.maintenancePurchaseRequests,
     ledgerTransactions: [...ledgerTransactions, ...ext.extraLedgerTransactions],
@@ -5694,7 +6149,11 @@ function createSeedDatabase() {
       notification: 7,
       utilityLog: 6,
       repair: 4,
-      maintenancePr: 4
+      maintenancePr: 4,
+      generator: 3,
+      fuelEntry: 4,
+      maintStoreMove: 2,
+      hkWriteOff: 2
     }
   };
 }
@@ -5795,6 +6254,8 @@ function loadDb() {
           "Administrator",
           "Managing Director",
           "General Manager",
+          "Operations Manager",
+          "ICT",
           "Supervisor",
           "Auditor",
           "Cost Control",
@@ -5806,11 +6267,13 @@ function loadDb() {
         const hasCostControl = parsed.staff.some((s) => s.role === "Cost Control");
         const hasMd = parsed.staff.some((s) => s.role === "Managing Director");
         const hasGm = parsed.staff.some((s) => s.role === "General Manager");
+        const hasIct = parsed.staff.some((s) => s.role === "ICT");
+        const hasOpsManager = parsed.staff.some((s) => s.role === "Operations Manager");
         const hasMaintenanceSup = parsed.staff.some(
           (s) => s.role === "Supervisor" && s.supervisorUnit === "Maintenance & Utilities"
         );
         const hasLaundryReceptionist = parsed.staff.some((s) => isLaundryReceptionist(s));
-        const needsStaffMigration = parsed.staff.some((s) => !validRoles.has(s.role) || !s.staffCode) || parsed.staff.some((s) => s.role === "Supervisor" && !s.supervisorUnit) || !hasAuditor || !hasCostControl || !hasMd || !hasGm || !hasMaintenanceSup || !hasLaundryReceptionist;
+        const needsStaffMigration = parsed.staff.some((s) => !validRoles.has(s.role) || !s.staffCode) || parsed.staff.some((s) => s.role === "Supervisor" && !s.supervisorUnit) || !hasAuditor || !hasCostControl || !hasMd || !hasGm || !hasIct || !hasOpsManager || !hasMaintenanceSup || !hasLaundryReceptionist;
         if (needsStaffMigration) {
           for (const freshMember of fresh.staff) {
             const existing = parsed.staff.find(
@@ -5946,6 +6409,34 @@ function loadDb() {
           parsed.maintenancePurchaseRequests = fresh.maintenancePurchaseRequests;
           mutated = true;
         }
+        if (!Array.isArray(parsed.generators)) {
+          parsed.generators = fresh.generators;
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.fuelLedger)) {
+          parsed.fuelLedger = fresh.fuelLedger;
+          mutated = true;
+        }
+        if (typeof parsed.centralFuelTankLiters !== "number") {
+          parsed.centralFuelTankLiters = fresh.centralFuelTankLiters ?? 1900;
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.maintenanceStoreItems)) {
+          parsed.maintenanceStoreItems = fresh.maintenanceStoreItems;
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.maintenanceStoreMovements)) {
+          parsed.maintenanceStoreMovements = fresh.maintenanceStoreMovements;
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.housekeepingInventoryItems)) {
+          parsed.housekeepingInventoryItems = fresh.housekeepingInventoryItems;
+          mutated = true;
+        }
+        if (!Array.isArray(parsed.housekeepingWriteOffs)) {
+          parsed.housekeepingWriteOffs = fresh.housekeepingWriteOffs;
+          mutated = true;
+        }
         for (const br of parsed.branches || []) {
           if (Array.isArray(br.enabledDepartments) && !br.enabledDepartments.includes("Maintenance")) {
             br.enabledDepartments.push("Maintenance");
@@ -6069,6 +6560,18 @@ function loadDb() {
               rc.expiresAt = linked.scheduledCheckOutAt || buildScheduledCheckOutIso(linked.checkOutDate);
               mutated = true;
             }
+          }
+          if (rc.status === "Active" && rc.roomId && rc.boundRoomId === void 0) {
+            rc.boundRoomId = rc.roomId;
+            rc.boundRoomNumber = rc.roomNumber;
+            rc.boundByName = rc.issuedByName || "ICT Officer";
+            rc.boundAt = rc.issuedAt || (/* @__PURE__ */ new Date()).toISOString();
+            rc.lockSyncStatus = "Synced";
+            mutated = true;
+          }
+          if (rc.lockSyncStatus === void 0) {
+            rc.lockSyncStatus = rc.status === "Active" ? "Synced" : rc.status === "Standby" ? "Standby" : "Deactivated";
+            mutated = true;
           }
         }
         if (Array.isArray(parsed.rfidAccessLogs)) {
@@ -6339,6 +6842,7 @@ function applyAutomatedCheckoutSweepOnDb(db, now = /* @__PURE__ */ new Date()) {
       if (card.reservationId === res.id && card.status === "Active") {
         card.status = "Expired";
         card.autoExpired = true;
+        card.lockSyncStatus = "Deactivated";
         card.revokedAt = nowIso;
         db.rfidAccessLogs.unshift({
           id: `rflog_${Date.now()}_${processed}`,
@@ -6543,7 +7047,7 @@ function getAllowedBranchIdsForUser(db, viewer) {
   if (viewer.role === "Super Administrator" || viewer.role === "Auditor") {
     return null;
   }
-  if (viewer.role === "Managing Director" || viewer.role === "General Manager") {
+  if (viewer.role === "Managing Director" || viewer.role === "General Manager" || viewer.role === "Operations Manager") {
     const ids = viewer.assignedBranchIds && viewer.assignedBranchIds.length > 0 ? viewer.assignedBranchIds : [viewer.branchId || "br_vi"];
     const activeIds = ids.filter(
       (id) => db.branches.some((b) => b.id === id && b.active !== false)
@@ -6606,9 +7110,16 @@ function getManagementSnapshot(viewer) {
     goodsReceivedNotes: inBranch(db.goodsReceivedNotes || []),
     inventoryMovements: inBranch(db.inventoryMovements),
     utilityLogs: inBranch(db.utilityLogs || []),
+    generators: inBranch(db.generators || []),
+    fuelLedger: inBranch(db.fuelLedger || []),
+    centralFuelTankLiters: db.centralFuelTankLiters ?? 0,
     maintenanceRepairs: inBranch(db.maintenanceRepairs || []),
     maintenancePurchaseRequests: inBranch(db.maintenancePurchaseRequests || []),
-    departmentAttachments: !viewer || viewer.role === "Super Administrator" || viewer.role === "Managing Director" || viewer.role === "General Manager" || viewer.role === "Auditor" || viewer.role === "Administrator" || viewer.role === "Supervisor" && viewer.supervisorUnit === "Finance & Accounts" ? inBranch(db.departmentAttachments || []) : [],
+    maintenanceStoreItems: inBranch(db.maintenanceStoreItems || []),
+    maintenanceStoreMovements: inBranch(db.maintenanceStoreMovements || []),
+    housekeepingInventoryItems: inBranch(db.housekeepingInventoryItems || []),
+    housekeepingWriteOffs: inBranch(db.housekeepingWriteOffs || []),
+    departmentAttachments: !viewer || viewer.role === "Super Administrator" || viewer.role === "Managing Director" || viewer.role === "General Manager" || viewer.role === "Operations Manager" || viewer.role === "Auditor" || viewer.role === "Administrator" || viewer.role === "Supervisor" && viewer.supervisorUnit === "Finance & Accounts" ? inBranch(db.departmentAttachments || []) : [],
     ledgerTransactions: inBranch(db.ledgerTransactions),
     expenses: inBranch(db.expenses),
     approvals: inBranch(db.approvals),
@@ -6620,11 +7131,12 @@ function getManagementSnapshot(viewer) {
     posCatalogLogs: db.posCatalogLogs || [],
     voidRequests: inBranch(db.voidRequests || []),
     recipeCostings: db.recipeCostings || [],
-    rfidCards: inBranch(db.rfidCards),
-    rfidAccessLogs: inBranch(db.rfidAccessLogs),
+    // RFID Keycard Control strictly restricted to ICT alone
+    rfidCards: !viewer || viewer.role === "ICT" ? inBranch(db.rfidCards) : [],
+    rfidAccessLogs: !viewer || viewer.role === "ICT" ? inBranch(db.rfidAccessLogs) : [],
     activityLogs: inBranch(db.activityLogs),
     notifications: filterNotificationsForViewer(db.notifications || []),
-    staffUsers: viewer?.role === "Super Administrator" || viewer?.role === "Supervisor" ? db.staff.map(sanitizeStaffUser) : db.staff.filter((s) => !allowedBranches || allowedBranches.has(s.branchId || "br_vi")).map(sanitizeStaffUser),
+    staffUsers: viewer?.role === "Super Administrator" || viewer?.role === "Supervisor" ? db.staff.map(sanitizeStaffUser) : viewer?.role === "ICT" ? db.staff.filter((s) => (s.branchId || "br_vi") === (viewer.branchId || "br_vi")).map(sanitizeStaffUser) : db.staff.filter((s) => !allowedBranches || allowedBranches.has(s.branchId || "br_vi")).map(sanitizeStaffUser),
     sessions: canViewSecurityAdmin ? db.sessions : canViewOwnSessions && viewer ? db.sessions.filter((s) => s.staffId === viewer.id) : [],
     loginAttempts: canViewSecurityAdmin ? db.loginAttempts : [],
     securityAuditTrails: canViewSecurityAdmin ? db.securityAuditTrails : viewer?.role === "Managing Director" || viewer?.role === "General Manager" ? db.securityAuditTrails.filter((t) => !allowedBranches || allowedBranches.has(t.branchId)) : [],
@@ -8867,6 +9379,1150 @@ function startEmailOutboxWorker() {
   workerTimer.unref?.();
 }
 
+// server/routesModules.ts
+var ALL_DEPARTMENTS = [
+  "Accommodation",
+  "Front Desk",
+  "Restaurant",
+  "Bar",
+  "Laundry",
+  "Housekeeping",
+  "Inventory",
+  "Maintenance",
+  "Finance",
+  "Events/Hall",
+  "Other Services"
+];
+var MAINTENANCE_STORE_CATEGORIES = [
+  "Hardware",
+  "Fuel",
+  "Gas",
+  "Electrical",
+  "Plumbing",
+  "HVAC & Cooling",
+  "Paints & Civil",
+  "Tools",
+  "Spare Parts",
+  "Other"
+];
+var HOUSEKEEPING_CATEGORIES = [
+  "Linen & Bedding",
+  "Pillows & Cases",
+  "Beds & Mattresses",
+  "Furniture & Tables",
+  "Towels & Bath",
+  "Guest Amenities",
+  "Curtains & Decor",
+  "Cleaning Supplies"
+];
+var HOUSEKEEPING_WRITE_OFF_REASONS = [
+  "Damaged / Torn",
+  "Worn Out",
+  "Stained Beyond Recovery",
+  "Lost / Missing",
+  "Broken Furniture",
+  "Expired Amenity"
+];
+function registerModuleRoutes(router, requireStaff) {
+  router.patch(
+    "/staff/branches/:id/departments",
+    requireStaff(["Super Administrator", "ICT"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      const targetBranchId = String(req.params.id || "").trim();
+      if (actor.role === "ICT" && targetBranchId !== (actor.branchId || "br_vi")) {
+        res.status(403).json({
+          error: "ICT can only enable or disable departments for their assigned branch."
+        });
+        return;
+      }
+      const { department, enabled, reason, enabledDepartments } = req.body ?? {};
+      try {
+        const branch = await withTransaction((db) => {
+          const target = db.branches.find((b) => b.id === targetBranchId);
+          if (!target) throw new Error("Branch not found.");
+          if (!Array.isArray(target.enabledDepartments)) {
+            target.enabledDepartments = [...ALL_DEPARTMENTS];
+          }
+          if (!target.departmentStatusMeta) {
+            target.departmentStatusMeta = {};
+          }
+          const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+          let summary = "";
+          if (department !== void 0) {
+            if (!ALL_DEPARTMENTS.includes(department)) {
+              throw new Error(`Unknown department "${String(department)}".`);
+            }
+            const dept = department;
+            const turnOn = Boolean(enabled);
+            if (turnOn) {
+              if (!target.enabledDepartments.includes(dept)) {
+                target.enabledDepartments.push(dept);
+              }
+            } else {
+              target.enabledDepartments = target.enabledDepartments.filter((d) => d !== dept);
+            }
+            target.departmentStatusMeta[dept] = {
+              enabled: turnOn,
+              updatedByName: actor.name,
+              updatedAt: nowIso,
+              ...reason ? { reason: sanitizePlainText(reason, 200) } : {}
+            };
+            summary = `${actor.name} turned ${turnOn ? "ON" : "OFF"} department "${dept}" for ${target.name}${reason ? ` (${sanitizePlainText(reason, 120)})` : ""}.`;
+          } else if (Array.isArray(enabledDepartments)) {
+            const validList = Array.from(
+              new Set(
+                enabledDepartments.filter(
+                  (d) => ALL_DEPARTMENTS.includes(d)
+                )
+              )
+            );
+            target.enabledDepartments = validList;
+            for (const dept of ALL_DEPARTMENTS) {
+              target.departmentStatusMeta[dept] = {
+                enabled: validList.includes(dept),
+                updatedByName: actor.name,
+                updatedAt: nowIso
+              };
+            }
+            summary = `${actor.name} updated active departments for ${target.name} (${validList.length}/${ALL_DEPARTMENTS.length} enabled).`;
+          } else {
+            throw new Error("Provide either { department, enabled } or { enabledDepartments }.");
+          }
+          recordSecurityAudit(db, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: target.id,
+            action: "Branch Department Toggle Updated",
+            resourceType: "HotelBranch",
+            resourceId: target.code,
+            summary,
+            ipAddress: req.ip
+          });
+          return target;
+        });
+        res.json({ branch });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to update department toggle."
+        });
+      }
+    }
+  );
+  router.patch(
+    "/staff/cost-control/market-lists/:id/status",
+    requireStaff([
+      "Super Administrator",
+      "Administrator",
+      "Cost Control",
+      "Auditor",
+      "General Manager",
+      "Operations Manager"
+    ]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      const { status } = req.body ?? {};
+      if (!["Verified by Cost Control", "Approved"].includes(status)) {
+        res.status(400).json({ error: 'Status must be "Verified by Cost Control" or "Approved".' });
+        return;
+      }
+      try {
+        const marketList = await withTransaction((db) => {
+          const list = (db.marketLists || []).find((m) => m.id === req.params.id);
+          if (!list) throw new Error("Market list not found.");
+          if (list.status === "Received") {
+            throw new Error("This market list has already been completely received.");
+          }
+          const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+          if (status === "Verified by Cost Control") {
+            list.status = "Verified by Cost Control";
+            list.verifiedByName = actor.name;
+          } else {
+            list.status = "Approved";
+            if (!list.verifiedByName) list.verifiedByName = actor.name;
+            list.approvedByName = actor.name;
+            list.approvedAt = nowIso;
+          }
+          recordSecurityAudit(db, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: list.branchId || "br_vi",
+            action: `Market List ${status}`,
+            resourceType: "MarketListRecord",
+            resourceId: list.listRef,
+            summary: `${actor.name} marked market list ${list.listRef} (${list.title}) as ${status}.`,
+            ipAddress: req.ip
+          });
+          return list;
+        });
+        res.json({ marketList });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to update market list status."
+        });
+      }
+    }
+  );
+  router.post(
+    "/staff/cost-control/market-lists/:id/receive-grn",
+    requireStaff(["Super Administrator", "Administrator", "Inventory", "Cost Control", "Supervisor"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      if (actor.role === "Supervisor" && actor.supervisorUnit !== "Inventory & Store" && actor.supervisorUnit !== "Finance & Accounts") {
+        res.status(403).json({
+          error: "Only Inventory, Cost Control, or Finance/Store Supervisors can receive market list GRNs."
+        });
+        return;
+      }
+      const { lines, supplierName, notes } = req.body ?? {};
+      if (!Array.isArray(lines) || lines.length === 0) {
+        res.status(400).json({
+          error: "Select at least one market list item line and quantity to receive."
+        });
+        return;
+      }
+      try {
+        const outcome = await withTransaction((db) => {
+          const list = (db.marketLists || []).find((m) => m.id === req.params.id);
+          if (!list) throw new Error("Market list not found.");
+          if (list.status !== "Approved" && list.status !== "Partially Received") {
+            throw new Error(
+              `Market list ${list.listRef} is "${list.status}". Only Approved or Partially Received market lists can be received via GRN.`
+            );
+          }
+          if (!Array.isArray(db.goodsReceivedNotes)) db.goodsReceivedNotes = [];
+          const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+          const grnNumber = generateNextGrnNumber(db);
+          const grnLines = [];
+          let totalUnits = 0;
+          let totalValueNgn = 0;
+          for (const rawLine of lines) {
+            const idx = Number(rawLine.lineIndex);
+            if (!Number.isInteger(idx) || idx < 0 || idx >= list.items.length) {
+              throw new Error(`Invalid market list line index: ${rawLine.lineIndex}`);
+            }
+            const mlItem = list.items[idx];
+            const alreadyReceived = Number(mlItem.receivedQty || 0);
+            const alreadyPending = Number(mlItem.pendingQty || 0);
+            const remaining = Math.max(0, Number((mlItem.qty - alreadyReceived - alreadyPending).toFixed(2)));
+            const receiveQty = Number(rawLine.quantity);
+            if (!Number.isFinite(receiveQty) || receiveQty <= 0) {
+              throw new Error(`Quantity to receive for "${mlItem.itemName}" must be greater than zero.`);
+            }
+            if (receiveQty > remaining + 1e-4) {
+              throw new Error(
+                `Cannot receive ${receiveQty} ${mlItem.unit} of "${mlItem.itemName}". Remaining receivable quantity is ${remaining} ${mlItem.unit} (ordered: ${mlItem.qty}, received: ${alreadyReceived}, pending audit: ${alreadyPending}).`
+              );
+            }
+            const unitCost = rawLine.actualUnitCostNgn !== void 0 && Number(rawLine.actualUnitCostNgn) >= 0 ? Math.round(Number(rawLine.actualUnitCostNgn)) : Math.round(Number(mlItem.actualPaidPriceNgn || mlItem.marketPriceNgn || 0));
+            const lineTotal = Math.round(receiveQty * unitCost);
+            const matchedInv = mlItem.inventoryItemId ? db.inventoryItems.find((i) => i.id === mlItem.inventoryItemId) : db.inventoryItems.find(
+              (i) => (i.branchId || "br_vi") === (list.branchId || "br_vi") && i.name.toLowerCase() === mlItem.itemName.toLowerCase()
+            );
+            const prevStock = matchedInv?.storeStock ?? matchedInv?.currentStock ?? 0;
+            grnLines.push({
+              itemId: matchedInv?.id || mlItem.inventoryItemId || "",
+              sku: matchedInv?.sku || `MKT-${String(idx + 1).padStart(2, "0")}`,
+              itemName: mlItem.itemName,
+              department: list.department,
+              unit: mlItem.unit,
+              quantity: Number(receiveQty.toFixed(2)),
+              unitCostNgn: unitCost,
+              lineTotalNgn: lineTotal,
+              previousStoreStock: prevStock,
+              newStoreStock: prevStock + Number(receiveQty.toFixed(2)),
+              marketListLineIndex: idx
+            });
+            mlItem.pendingQty = Number((alreadyPending + receiveQty).toFixed(2));
+            totalUnits += Number(receiveQty.toFixed(2));
+            totalValueNgn += lineTotal;
+          }
+          const resolvedSupplier = sanitizePlainText(
+            supplierName || list.items[Number(lines[0].lineIndex)]?.supplierName || "Market List Supplier",
+            120
+          );
+          const grn = {
+            id: `grn_${Date.now()}_${Math.floor(Math.random() * 1e3)}`,
+            grnNumber,
+            branchId: list.branchId || "br_vi",
+            source: "Market List",
+            marketListId: list.id,
+            marketListRef: list.listRef,
+            supplierName: resolvedSupplier,
+            receivedDate: getLagosDateString(),
+            notes: sanitizePlainText(
+              notes || `Market list receipt (${grnLines.length} item${grnLines.length === 1 ? "" : "s"}) awaiting Auditor approval`,
+              240
+            ),
+            items: grnLines,
+            totalUnits: Number(totalUnits.toFixed(2)),
+            totalValueNgn: Math.round(totalValueNgn),
+            status: "Pending Auditor Approval",
+            createdByStaffId: actor.id,
+            createdByName: actor.name,
+            createdAt: nowIso,
+            auditTrail: [
+              {
+                id: `grna_${Date.now()}`,
+                action: "Submitted for Audit",
+                actorStaffId: actor.id,
+                actorName: actor.name,
+                actorRole: actor.role,
+                note: `Submitted ${grnLines.length} item(s) from ${list.listRef} (${totalUnits} units, \u20A6${totalValueNgn.toLocaleString("en-NG")}) for Auditor approval.`,
+                createdAt: nowIso
+              }
+            ]
+          };
+          db.goodsReceivedNotes.unshift(grn);
+          if (!Array.isArray(list.receivedGrnRefs)) list.receivedGrnRefs = [];
+          list.receivedGrnRefs.unshift(grnNumber);
+          recordSecurityAudit(db, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: list.branchId || "br_vi",
+            action: "Market List GRN Submitted",
+            resourceType: "GoodsReceivedNote",
+            resourceId: grnNumber,
+            summary: `${actor.name} received ${grnLines.length} line(s) from ${list.listRef} under ${grnNumber} (Pending Auditor Approval).`,
+            ipAddress: req.ip
+          });
+          return { grn, marketList: list };
+        });
+        res.status(201).json(outcome);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to create market list GRN."
+        });
+      }
+    }
+  );
+  router.post(
+    "/staff/inventory/grn/:id/audit-review",
+    requireStaff(["Auditor", "Super Administrator"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      const { decision, comment } = req.body ?? {};
+      if (decision !== "Approved" && decision !== "Rejected") {
+        res.status(400).json({ error: 'Decision must be "Approved" or "Rejected".' });
+        return;
+      }
+      try {
+        const grn = await withTransaction((db) => {
+          const target = (db.goodsReceivedNotes || []).find((g) => g.id === req.params.id);
+          if (!target) throw new Error("Goods Received Note not found.");
+          if (target.status !== "Pending Auditor Approval") {
+            throw new Error(`GRN ${target.grnNumber} is "${target.status}", not pending Auditor approval.`);
+          }
+          const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+          const cleanComment = sanitizePlainText(comment || "", 240);
+          const list = target.marketListId ? (db.marketLists || []).find((m) => m.id === target.marketListId) : void 0;
+          if (decision === "Approved") {
+            const shiftDate = getLagosShiftDateFromIso(nowIso);
+            const openShift = db.shiftReports.find(
+              (s) => s.staffId === actor.id && s.shiftDate === shiftDate && s.status === "Open"
+            );
+            for (const line of target.items) {
+              let inv = line.itemId ? db.inventoryItems.find((i) => i.id === line.itemId) : db.inventoryItems.find(
+                (i) => (i.branchId || "br_vi") === (target.branchId || "br_vi") && i.name.toLowerCase() === line.itemName.toLowerCase()
+              );
+              if (!inv) {
+                inv = {
+                  id: `inv_${Date.now()}_${Math.floor(Math.random() * 1e3)}`,
+                  branchId: target.branchId || "br_vi",
+                  sku: line.sku || `SKU-${Date.now().toString().slice(-5)}`,
+                  name: line.itemName,
+                  department: line.department,
+                  unit: line.unit,
+                  storeStock: 0,
+                  departmentStock: 0,
+                  currentStock: 0,
+                  reorderLevel: 5,
+                  departmentReorderLevel: 3,
+                  unitCostNgn: line.unitCostNgn
+                };
+                db.inventoryItems.push(inv);
+                line.itemId = inv.id;
+              }
+              const prevStore = inv.storeStock ?? inv.currentStock ?? 0;
+              const nextStore = Number((prevStore + line.quantity).toFixed(2));
+              inv.storeStock = nextStore;
+              inv.currentStock = nextStore;
+              if (line.unitCostNgn > 0) inv.unitCostNgn = line.unitCostNgn;
+              line.previousStoreStock = prevStore;
+              line.newStoreStock = nextStore;
+              db.inventoryMovements.unshift({
+                id: `imv_grn_${Date.now()}_${Math.floor(Math.random() * 1e3)}`,
+                branchId: target.branchId || "br_vi",
+                itemId: inv.id,
+                itemName: inv.name,
+                department: inv.department,
+                location: "Central Store",
+                movementType: "Restock",
+                quantityDelta: line.quantity,
+                previousStock: prevStore,
+                newStock: nextStore,
+                reference: target.grnNumber,
+                supplierName: target.supplierName,
+                unitCostNgn: line.unitCostNgn,
+                notes: `Auditor approved Market List GRN (${target.marketListRef || target.grnNumber})${cleanComment ? ` \u2014 ${cleanComment}` : ""}`,
+                staffId: actor.id,
+                staffName: actor.name,
+                shiftDate,
+                shiftRef: openShift?.shiftRef || `24H-${shiftDate}`,
+                issuedTo: "Central Store",
+                createdAt: nowIso
+              });
+              if (list && typeof line.marketListLineIndex === "number") {
+                const mlLine = list.items[line.marketListLineIndex];
+                if (mlLine) {
+                  mlLine.pendingQty = Math.max(0, Number(((mlLine.pendingQty || 0) - line.quantity).toFixed(2)));
+                  mlLine.receivedQty = Number(((mlLine.receivedQty || 0) + line.quantity).toFixed(2));
+                  mlLine.inventoryItemId = inv.id;
+                }
+              }
+            }
+            if (list) {
+              const allReceived = list.items.every(
+                (it) => Number(it.receivedQty || 0) >= Number(it.qty) - 1e-4
+              );
+              list.status = allReceived ? "Received" : "Partially Received";
+            }
+            target.status = "Approved";
+          } else {
+            if (list) {
+              for (const line of target.items) {
+                if (typeof line.marketListLineIndex === "number") {
+                  const mlLine = list.items[line.marketListLineIndex];
+                  if (mlLine) {
+                    mlLine.pendingQty = Math.max(0, Number(((mlLine.pendingQty || 0) - line.quantity).toFixed(2)));
+                  }
+                }
+              }
+            }
+            target.status = "Rejected";
+          }
+          target.auditorApproval = {
+            decision,
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            comment: cleanComment,
+            resolvedAt: nowIso
+          };
+          target.auditTrail.push({
+            id: `grna_${Date.now()}_aud`,
+            action: decision === "Approved" ? "Auditor Approved" : "Auditor Rejected",
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            note: cleanComment || `GRN ${decision} by Auditor.`,
+            createdAt: nowIso
+          });
+          recordSecurityAudit(db, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: target.branchId || "br_vi",
+            action: `GRN ${decision} by Auditor`,
+            resourceType: "GoodsReceivedNote",
+            resourceId: target.grnNumber,
+            summary: `${actor.name} ${decision.toLowerCase()} GRN ${target.grnNumber} (${target.totalUnits} units, \u20A6${target.totalValueNgn.toLocaleString("en-NG")}).`,
+            ipAddress: req.ip
+          });
+          return target;
+        });
+        res.json({ grn });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to review GRN."
+        });
+      }
+    }
+  );
+  router.post(
+    "/staff/maintenance/generators",
+    requireStaff(["Super Administrator", "Administrator", "Supervisor"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      if (actor.role === "Supervisor" && actor.supervisorUnit !== "Maintenance & Utilities") {
+        res.status(403).json({ error: "Only Maintenance & Utilities Supervisor or Admin can register generators." });
+        return;
+      }
+      const { name, ratedCapacityKva, fuelConsumptionLph, tankCapacityLiters, currentTankLiters, status, notes } = req.body ?? {};
+      const cleanName = sanitizePlainText(name, 100);
+      const lph = Number(fuelConsumptionLph);
+      const kva = Number(ratedCapacityKva);
+      const tankCap = Number(tankCapacityLiters);
+      if (!cleanName || !Number.isFinite(lph) || lph <= 0) {
+        res.status(400).json({ error: "Generator name and positive rated fuel consumption (L/hr) are required." });
+        return;
+      }
+      try {
+        const generator = await withTransaction((db) => {
+          if (!Array.isArray(db.generators)) db.generators = [];
+          if (!db.counters) db.counters = {};
+          if (typeof db.counters.generator !== "number") {
+            db.counters.generator = db.generators.length + 1;
+          }
+          const seq = db.counters.generator++;
+          const created = {
+            id: `gen_${Date.now()}_${seq}`,
+            branchId: actor.branchId || "br_vi",
+            code: `GEN-${String(seq).padStart(2, "0")}`,
+            name: cleanName,
+            ratedCapacityKva: Number.isFinite(kva) && kva > 0 ? Math.round(kva) : 60,
+            fuelConsumptionLph: Number(lph.toFixed(2)),
+            tankCapacityLiters: Number.isFinite(tankCap) && tankCap > 0 ? Math.round(tankCap) : 400,
+            currentTankLiters: Math.max(0, Number(currentTankLiters || 0)),
+            status: ["Standby", "Running", "Maintenance"].includes(status) ? status : "Standby",
+            totalRuntimeHours: 0,
+            totalFuelDischargedLiters: 0,
+            totalFuelConsumedCalculatedLiters: 0,
+            notes: sanitizePlainText(notes || "", 240),
+            createdAt: (/* @__PURE__ */ new Date()).toISOString()
+          };
+          db.generators.push(created);
+          return created;
+        });
+        res.status(201).json({ generator });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to add generator."
+        });
+      }
+    }
+  );
+  router.patch(
+    "/staff/maintenance/generators/:id",
+    requireStaff(["Super Administrator", "Administrator", "Supervisor"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      if (actor.role === "Supervisor" && actor.supervisorUnit !== "Maintenance & Utilities") {
+        res.status(403).json({ error: "Only Maintenance & Utilities Supervisor or Admin can update generators." });
+        return;
+      }
+      const { name, ratedCapacityKva, fuelConsumptionLph, tankCapacityLiters, status, notes } = req.body ?? {};
+      try {
+        const generator = await withTransaction((db) => {
+          const target = (db.generators || []).find((g) => g.id === req.params.id);
+          if (!target) throw new Error("Generator not found.");
+          if (name) target.name = sanitizePlainText(name, 100);
+          if (ratedCapacityKva !== void 0 && Number(ratedCapacityKva) > 0) {
+            target.ratedCapacityKva = Math.round(Number(ratedCapacityKva));
+          }
+          if (fuelConsumptionLph !== void 0 && Number(fuelConsumptionLph) > 0) {
+            target.fuelConsumptionLph = Number(Number(fuelConsumptionLph).toFixed(2));
+          }
+          if (tankCapacityLiters !== void 0 && Number(tankCapacityLiters) > 0) {
+            target.tankCapacityLiters = Math.round(Number(tankCapacityLiters));
+          }
+          if (["Standby", "Running", "Maintenance"].includes(status)) {
+            target.status = status;
+          }
+          if (notes !== void 0) target.notes = sanitizePlainText(notes, 240);
+          return target;
+        });
+        res.json({ generator });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to update generator."
+        });
+      }
+    }
+  );
+  router.post(
+    "/staff/maintenance/fuel-ledger",
+    requireStaff(["Super Administrator", "Administrator", "Supervisor"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      if (actor.role === "Supervisor" && actor.supervisorUnit !== "Maintenance & Utilities") {
+        res.status(403).json({ error: "Only Maintenance & Utilities Supervisor or Admin can log fuel operations." });
+        return;
+      }
+      const {
+        entryType,
+        generatorId,
+        quantityLiters,
+        runtimeHours,
+        unitCostNgn,
+        supplierOrReceiver,
+        invoiceRef,
+        logDate,
+        notes
+      } = req.body ?? {};
+      if (!["Received", "Discharged", "Run Log"].includes(entryType)) {
+        res.status(400).json({ error: "Entry type must be Received, Discharged, or Run Log." });
+        return;
+      }
+      try {
+        const result = await withTransaction((db) => {
+          if (!Array.isArray(db.generators)) db.generators = [];
+          if (!Array.isArray(db.fuelLedger)) db.fuelLedger = [];
+          if (typeof db.centralFuelTankLiters !== "number") db.centralFuelTankLiters = 0;
+          if (!db.counters) db.counters = {};
+          if (typeof db.counters.fuelEntry !== "number") {
+            db.counters.fuelEntry = db.fuelLedger.length + 1;
+          }
+          const seq = db.counters.fuelEntry++;
+          const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+          const unitCost = Math.max(0, Math.round(Number(unitCostNgn || 0)));
+          const entryRef = `FUL-2612-${String(seq).padStart(2, "0")}`;
+          let opening = db.centralFuelTankLiters;
+          let closing = opening;
+          let qty = 0;
+          let calcConsumption;
+          let runHrs;
+          let genRate;
+          let genName = "Central Fuel Tank";
+          let resolvedGenId = null;
+          let autoNote = sanitizePlainText(notes || "", 240);
+          if (entryType === "Received") {
+            qty = Number(quantityLiters);
+            if (!Number.isFinite(qty) || qty <= 0) {
+              throw new Error("Fuel received quantity must be greater than zero.");
+            }
+            closing = Number((opening + qty).toFixed(2));
+            db.centralFuelTankLiters = closing;
+          } else if (entryType === "Discharged") {
+            const gen = db.generators.find((g) => g.id === generatorId);
+            if (!gen) throw new Error("Select a valid generator (e.g., Generator 1 or Generator 2) to discharge fuel to.");
+            qty = Number(quantityLiters);
+            if (!Number.isFinite(qty) || qty <= 0) {
+              throw new Error("Fuel discharged quantity must be greater than zero.");
+            }
+            if (qty > db.centralFuelTankLiters + 1e-4) {
+              throw new Error(
+                `Insufficient fuel in Central Fuel Tank (${db.centralFuelTankLiters.toFixed(1)} L available). Receive fuel first.`
+              );
+            }
+            opening = db.centralFuelTankLiters;
+            closing = Number((opening - qty).toFixed(2));
+            db.centralFuelTankLiters = closing;
+            gen.currentTankLiters = Number((gen.currentTankLiters + qty).toFixed(2));
+            gen.totalFuelDischargedLiters = Number((gen.totalFuelDischargedLiters + qty).toFixed(2));
+            resolvedGenId = gen.id;
+            genName = gen.name;
+          } else {
+            const gen = db.generators.find((g) => g.id === generatorId);
+            if (!gen) throw new Error("Select the generator that ran (e.g., Generator 1 or Generator 2).");
+            runHrs = Number(runtimeHours);
+            if (!Number.isFinite(runHrs) || runHrs <= 0) {
+              throw new Error("Runtime hours must be greater than zero.");
+            }
+            genRate = gen.fuelConsumptionLph;
+            calcConsumption = Number((runHrs * gen.fuelConsumptionLph).toFixed(2));
+            qty = calcConsumption;
+            opening = gen.currentTankLiters;
+            closing = Math.max(0, Number((opening - calcConsumption).toFixed(2)));
+            const deficit = calcConsumption > opening ? Number((calcConsumption - opening).toFixed(2)) : 0;
+            gen.currentTankLiters = closing;
+            gen.totalRuntimeHours = Number((gen.totalRuntimeHours + runHrs).toFixed(2));
+            gen.totalFuelConsumedCalculatedLiters = Number(
+              (gen.totalFuelConsumedCalculatedLiters + calcConsumption).toFixed(2)
+            );
+            resolvedGenId = gen.id;
+            genName = gen.name;
+            autoNote = `Auto-calculated: ${runHrs} hrs \xD7 ${gen.fuelConsumptionLph} L/hr = ${calcConsumption} L${deficit > 0 ? ` (tank shortfall: ${deficit} L)` : ""}${autoNote ? ` \u2014 ${autoNote}` : ""}`;
+          }
+          const entry = {
+            id: `fuel_${Date.now()}_${seq}`,
+            entryRef,
+            branchId: actor.branchId || "br_vi",
+            entryType,
+            logDate: logDate || getLagosDateString(),
+            generatorId: resolvedGenId,
+            generatorName: genName,
+            quantityLiters: Number(qty.toFixed(2)),
+            ...runHrs !== void 0 ? { runtimeHours: runHrs } : {},
+            ...genRate !== void 0 ? { fuelConsumptionRateLph: genRate } : {},
+            ...calcConsumption !== void 0 ? { calculatedConsumptionLiters: calcConsumption } : {},
+            openingTankLiters: opening,
+            closingTankLiters: closing,
+            unitCostNgn: unitCost,
+            totalCostNgn: Math.round(qty * unitCost),
+            supplierOrReceiver: sanitizePlainText(supplierOrReceiver || genName || "Central Reserve", 120),
+            invoiceRef: sanitizePlainText(invoiceRef || "", 80),
+            notes: autoNote,
+            recordedByStaffId: actor.id,
+            recordedByName: actor.name,
+            auditorVerified: false,
+            createdAt: nowIso
+          };
+          db.fuelLedger.unshift(entry);
+          return { entry, centralFuelTankLiters: db.centralFuelTankLiters };
+        });
+        res.status(201).json(result);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to record fuel ledger entry."
+        });
+      }
+    }
+  );
+  router.patch(
+    "/staff/maintenance/fuel-ledger/:id/verify",
+    requireStaff(["Auditor", "Super Administrator"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      try {
+        const entry = await withTransaction((db) => {
+          const target = (db.fuelLedger || []).find((f) => f.id === req.params.id);
+          if (!target) throw new Error("Fuel ledger entry not found.");
+          target.auditorVerified = true;
+          target.auditorVerifiedByName = actor.name;
+          target.auditorVerifiedAt = (/* @__PURE__ */ new Date()).toISOString();
+          return target;
+        });
+        res.json({ entry });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to verify fuel entry."
+        });
+      }
+    }
+  );
+  router.post(
+    "/staff/maintenance/store/items",
+    requireStaff(["Super Administrator", "Administrator", "Supervisor"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      if (actor.role === "Supervisor" && actor.supervisorUnit !== "Maintenance & Utilities") {
+        res.status(403).json({ error: "Only Maintenance & Utilities Supervisor or Admin can manage Maintenance Store items." });
+        return;
+      }
+      const { id, name, category, unit, currentStock, reorderLevel, unitCostNgn, location, supplierName, notes } = req.body ?? {};
+      const cleanName = sanitizePlainText(name, 120);
+      if (!cleanName || !MAINTENANCE_STORE_CATEGORIES.includes(category)) {
+        res.status(400).json({ error: "Item name and a valid Maintenance Store category are required." });
+        return;
+      }
+      try {
+        const item = await withTransaction((db) => {
+          if (!Array.isArray(db.maintenanceStoreItems)) db.maintenanceStoreItems = [];
+          const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+          if (id) {
+            const existing = db.maintenanceStoreItems.find((i) => i.id === id);
+            if (!existing) throw new Error("Maintenance store item not found.");
+            existing.name = cleanName;
+            existing.category = category;
+            existing.unit = sanitizePlainText(unit || existing.unit, 30);
+            existing.reorderLevel = Math.max(0, Number(reorderLevel ?? existing.reorderLevel));
+            existing.unitCostNgn = Math.max(0, Math.round(Number(unitCostNgn ?? existing.unitCostNgn)));
+            existing.location = sanitizePlainText(location ?? existing.location, 100);
+            existing.supplierName = sanitizePlainText(supplierName ?? existing.supplierName, 120);
+            existing.notes = sanitizePlainText(notes ?? existing.notes, 240);
+            existing.updatedAt = nowIso;
+            return existing;
+          }
+          const seq = db.maintenanceStoreItems.length + 1;
+          const catPrefix = String(category).replace(/[^A-Za-z]/g, "").slice(0, 3).toUpperCase();
+          const created = {
+            id: `mstore_${Date.now()}_${seq}`,
+            branchId: actor.branchId || "br_vi",
+            sku: `MNT-${catPrefix}-${String(seq).padStart(2, "0")}`,
+            name: cleanName,
+            category,
+            unit: sanitizePlainText(unit || "Pieces", 30),
+            currentStock: Math.max(0, Number(currentStock || 0)),
+            reorderLevel: Math.max(0, Number(reorderLevel ?? 5)),
+            unitCostNgn: Math.max(0, Math.round(Number(unitCostNgn || 0))),
+            location: sanitizePlainText(location || "Maintenance Store", 100),
+            supplierName: sanitizePlainText(supplierName || "Local Supplier", 120),
+            notes: sanitizePlainText(notes || "", 240),
+            updatedAt: nowIso
+          };
+          db.maintenanceStoreItems.unshift(created);
+          return created;
+        });
+        res.status(id ? 200 : 201).json({ item });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to save Maintenance Store item."
+        });
+      }
+    }
+  );
+  router.post(
+    "/staff/maintenance/store/movements",
+    requireStaff(["Super Administrator", "Administrator", "Supervisor"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      if (actor.role === "Supervisor" && actor.supervisorUnit !== "Maintenance & Utilities") {
+        res.status(403).json({ error: "Only Maintenance & Utilities Supervisor or Admin can move Maintenance Store stock." });
+        return;
+      }
+      const { itemId, movementType, quantity, unitCostNgn, issuedTo, supplierName, purchaseRequestRef, notes } = req.body ?? {};
+      if (!["Receipt", "Issue", "Purchase Receipt", "Adjustment"].includes(movementType)) {
+        res.status(400).json({ error: "Valid movementType is required (Receipt, Purchase Receipt, Issue, or Adjustment)." });
+        return;
+      }
+      const qty = Number(quantity);
+      if (!Number.isFinite(qty) || qty <= 0) {
+        res.status(400).json({ error: "Quantity must be greater than zero." });
+        return;
+      }
+      try {
+        const result = await withTransaction((db) => {
+          if (!Array.isArray(db.maintenanceStoreItems)) db.maintenanceStoreItems = [];
+          if (!Array.isArray(db.maintenanceStoreMovements)) db.maintenanceStoreMovements = [];
+          if (!db.counters) db.counters = {};
+          if (typeof db.counters.maintStoreMove !== "number") {
+            db.counters.maintStoreMove = db.maintenanceStoreMovements.length + 1;
+          }
+          const item = db.maintenanceStoreItems.find((i) => i.id === itemId);
+          if (!item) throw new Error("Maintenance store item not found.");
+          const prevStock = item.currentStock;
+          let delta = qty;
+          let nextStock = prevStock;
+          if (movementType === "Issue") {
+            if (qty > prevStock + 1e-4) {
+              throw new Error(`Insufficient stock for "${item.name}" (${prevStock} ${item.unit} available).`);
+            }
+            delta = -qty;
+            nextStock = Number((prevStock - qty).toFixed(2));
+          } else {
+            delta = qty;
+            nextStock = Number((prevStock + qty).toFixed(2));
+          }
+          item.currentStock = nextStock;
+          const cost = unitCostNgn !== void 0 && Number(unitCostNgn) >= 0 ? Math.round(Number(unitCostNgn)) : item.unitCostNgn;
+          if ((movementType === "Receipt" || movementType === "Purchase Receipt") && cost > 0) {
+            item.unitCostNgn = cost;
+          }
+          item.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+          const seq = db.counters.maintStoreMove++;
+          const movement = {
+            id: `msmv_${Date.now()}_${seq}`,
+            moveRef: `MSV-2612-${String(seq).padStart(2, "0")}`,
+            branchId: item.branchId || actor.branchId || "br_vi",
+            itemId: item.id,
+            itemName: item.name,
+            category: item.category,
+            movementType,
+            quantityDelta: Number(delta.toFixed(2)),
+            previousStock: prevStock,
+            newStock: nextStock,
+            unitCostNgn: cost,
+            totalCostNgn: Math.round(qty * cost),
+            issuedTo: sanitizePlainText(issuedTo || (movementType === "Issue" ? "Maintenance Job" : "Maintenance Store"), 120),
+            ...supplierName ? { supplierName: sanitizePlainText(supplierName, 120) } : {},
+            ...purchaseRequestRef ? { purchaseRequestRef: sanitizePlainText(purchaseRequestRef, 60) } : {},
+            notes: sanitizePlainText(notes || "", 240),
+            staffId: actor.id,
+            staffName: actor.name,
+            createdAt: item.updatedAt
+          };
+          db.maintenanceStoreMovements.unshift(movement);
+          return { item, movement };
+        });
+        res.status(201).json(result);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to record Maintenance Store movement."
+        });
+      }
+    }
+  );
+  router.post(
+    "/staff/housekeeping/inventory/items",
+    requireStaff([
+      "Super Administrator",
+      "Administrator",
+      "Operations Manager",
+      "General Manager",
+      "Supervisor"
+    ]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      if (actor.role === "Supervisor" && actor.supervisorUnit !== "Housekeeping") {
+        res.status(403).json({ error: "Only Housekeeping Supervisor, Operations Manager, GM, or Admin can manage housekeeping inventory." });
+        return;
+      }
+      const {
+        id,
+        name,
+        category,
+        unit,
+        storeStock,
+        inUseStock,
+        damagedStock,
+        reorderLevel,
+        unitValueNgn,
+        condition,
+        location,
+        notes
+      } = req.body ?? {};
+      const cleanName = sanitizePlainText(name, 120);
+      if (!cleanName || !HOUSEKEEPING_CATEGORIES.includes(category)) {
+        res.status(400).json({ error: "Item name and a valid housekeeping category are required." });
+        return;
+      }
+      try {
+        const item = await withTransaction((db) => {
+          if (!Array.isArray(db.housekeepingInventoryItems)) db.housekeepingInventoryItems = [];
+          const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+          if (id) {
+            const existing = db.housekeepingInventoryItems.find((i) => i.id === id);
+            if (!existing) throw new Error("Housekeeping inventory item not found.");
+            existing.name = cleanName;
+            existing.category = category;
+            existing.unit = sanitizePlainText(unit || existing.unit, 30);
+            existing.storeStock = Math.max(0, Math.round(Number(storeStock ?? existing.storeStock)));
+            existing.inUseStock = Math.max(0, Math.round(Number(inUseStock ?? existing.inUseStock)));
+            existing.damagedStock = Math.max(0, Math.round(Number(damagedStock ?? existing.damagedStock)));
+            existing.totalStock = existing.storeStock + existing.inUseStock + existing.damagedStock;
+            existing.reorderLevel = Math.max(0, Math.round(Number(reorderLevel ?? existing.reorderLevel)));
+            existing.unitValueNgn = Math.max(0, Math.round(Number(unitValueNgn ?? existing.unitValueNgn)));
+            if (["Good", "Fair", "Needs Replacement"].includes(condition)) {
+              existing.condition = condition;
+            }
+            existing.location = sanitizePlainText(location ?? existing.location, 120);
+            existing.notes = sanitizePlainText(notes ?? existing.notes, 240);
+            existing.updatedAt = nowIso;
+            return existing;
+          }
+          const sStock = Math.max(0, Math.round(Number(storeStock || 0)));
+          const uStock = Math.max(0, Math.round(Number(inUseStock || 0)));
+          const dStock = Math.max(0, Math.round(Number(damagedStock || 0)));
+          const seq = db.housekeepingInventoryItems.length + 1;
+          const prefix = String(category).replace(/[^A-Za-z]/g, "").slice(0, 3).toUpperCase();
+          const created = {
+            id: `hki_${Date.now()}_${seq}`,
+            branchId: actor.branchId || "br_vi",
+            code: `HK-${prefix}-${String(seq).padStart(2, "0")}`,
+            name: cleanName,
+            category,
+            unit: sanitizePlainText(unit || "Pieces", 30),
+            totalStock: sStock + uStock + dStock,
+            inUseStock: uStock,
+            storeStock: sStock,
+            damagedStock: dStock,
+            writtenOffTotal: 0,
+            reorderLevel: Math.max(0, Math.round(Number(reorderLevel ?? 10))),
+            unitValueNgn: Math.max(0, Math.round(Number(unitValueNgn || 0))),
+            condition: ["Good", "Fair", "Needs Replacement"].includes(condition) ? condition : "Good",
+            location: sanitizePlainText(location || "Main Housekeeping Store", 120),
+            notes: sanitizePlainText(notes || "", 240),
+            updatedAt: nowIso
+          };
+          db.housekeepingInventoryItems.unshift(created);
+          return created;
+        });
+        res.status(id ? 200 : 201).json({ item });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to save housekeeping item."
+        });
+      }
+    }
+  );
+  router.post(
+    "/staff/housekeeping/inventory/adjust",
+    requireStaff([
+      "Super Administrator",
+      "Administrator",
+      "Operations Manager",
+      "General Manager",
+      "Supervisor"
+    ]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      const { itemId, action, quantity } = req.body ?? {};
+      const qty = Math.round(Number(quantity));
+      if (!Number.isFinite(qty) || qty <= 0) {
+        res.status(400).json({ error: "Quantity must be a positive whole number." });
+        return;
+      }
+      try {
+        const item = await withTransaction((db) => {
+          const target = (db.housekeepingInventoryItems || []).find((i) => i.id === itemId);
+          if (!target) throw new Error("Housekeeping item not found.");
+          switch (action) {
+            case "restock":
+              target.storeStock += qty;
+              break;
+            case "issue_to_rooms":
+              if (qty > target.storeStock) throw new Error(`Only ${target.storeStock} ${target.unit} in store.`);
+              target.storeStock -= qty;
+              target.inUseStock += qty;
+              break;
+            case "return_to_store":
+              if (qty > target.inUseStock) throw new Error(`Only ${target.inUseStock} ${target.unit} in rooms/use.`);
+              target.inUseStock -= qty;
+              target.storeStock += qty;
+              break;
+            case "mark_damaged_from_use":
+              if (qty > target.inUseStock) throw new Error(`Only ${target.inUseStock} ${target.unit} in rooms/use.`);
+              target.inUseStock -= qty;
+              target.damagedStock += qty;
+              break;
+            case "mark_damaged_from_store":
+              if (qty > target.storeStock) throw new Error(`Only ${target.storeStock} ${target.unit} in store.`);
+              target.storeStock -= qty;
+              target.damagedStock += qty;
+              break;
+            default:
+              throw new Error("Invalid housekeeping adjustment action.");
+          }
+          target.totalStock = target.storeStock + target.inUseStock + target.damagedStock;
+          target.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+          return target;
+        });
+        res.json({ item });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to adjust housekeeping stock."
+        });
+      }
+    }
+  );
+  router.post(
+    "/staff/housekeeping/write-offs",
+    requireStaff([
+      "Super Administrator",
+      "Administrator",
+      "Operations Manager",
+      "General Manager",
+      "Supervisor",
+      "Inventory"
+    ]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      const { itemId, sourceBucket, quantity, reason, conditionNote } = req.body ?? {};
+      const qty = Math.round(Number(quantity));
+      if (!Number.isFinite(qty) || qty <= 0) {
+        res.status(400).json({ error: "Write-off quantity must be a positive whole number." });
+        return;
+      }
+      if (!["storeStock", "inUseStock", "damagedStock"].includes(sourceBucket)) {
+        res.status(400).json({ error: "Select source stock bucket (storeStock, inUseStock, or damagedStock)." });
+        return;
+      }
+      if (!HOUSEKEEPING_WRITE_OFF_REASONS.includes(reason)) {
+        res.status(400).json({ error: "Select a valid write-off reason." });
+        return;
+      }
+      try {
+        const writeOff = await withTransaction((db) => {
+          if (!Array.isArray(db.housekeepingInventoryItems)) db.housekeepingInventoryItems = [];
+          if (!Array.isArray(db.housekeepingWriteOffs)) db.housekeepingWriteOffs = [];
+          if (!db.counters) db.counters = {};
+          if (typeof db.counters.hkWriteOff !== "number") {
+            db.counters.hkWriteOff = db.housekeepingWriteOffs.length + 1;
+          }
+          const item = db.housekeepingInventoryItems.find((i) => i.id === itemId);
+          if (!item) throw new Error("Housekeeping item not found.");
+          const available = item[sourceBucket];
+          if (qty > available) {
+            throw new Error(
+              `Cannot request write-off for ${qty} ${item.unit}. Only ${available} ${item.unit} available in ${sourceBucket}.`
+            );
+          }
+          const seq = db.counters.hkWriteOff++;
+          const created = {
+            id: `hkwo_${Date.now()}_${seq}`,
+            writeOffRef: `HKW-2612-${String(seq).padStart(2, "0")}`,
+            branchId: item.branchId || actor.branchId || "br_vi",
+            itemId: item.id,
+            itemName: item.name,
+            category: item.category,
+            sourceBucket,
+            quantity: qty,
+            unitValueNgn: item.unitValueNgn,
+            estimatedLossNgn: qty * item.unitValueNgn,
+            reason,
+            conditionNote: sanitizePlainText(conditionNote || "", 300),
+            requestedByStaffId: actor.id,
+            requestedByName: actor.name,
+            status: "Pending",
+            createdAt: (/* @__PURE__ */ new Date()).toISOString()
+          };
+          db.housekeepingWriteOffs.unshift(created);
+          recordSecurityAudit(db, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: created.branchId,
+            action: "Housekeeping Write-Off Submitted",
+            resourceType: "HousekeepingWriteOffRequest",
+            resourceId: created.writeOffRef,
+            summary: `${actor.name} requested write-off of ${qty} \xD7 ${item.name} (\u20A6${created.estimatedLossNgn.toLocaleString("en-NG")}) \u2014 awaiting Auditor / Operations Manager / GM approval.`,
+            ipAddress: req.ip
+          });
+          return created;
+        });
+        res.status(201).json({ writeOff });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to submit write-off request."
+        });
+      }
+    }
+  );
+  router.post(
+    "/staff/housekeeping/write-offs/:id/review",
+    requireStaff(["Auditor", "Operations Manager", "General Manager", "Super Administrator"]),
+    async (req, res) => {
+      const actor = req.staffUser;
+      const { decision, comment } = req.body ?? {};
+      if (decision !== "Approved" && decision !== "Rejected") {
+        res.status(400).json({ error: 'Decision must be "Approved" or "Rejected".' });
+        return;
+      }
+      try {
+        const writeOff = await withTransaction((db) => {
+          const target = (db.housekeepingWriteOffs || []).find((w) => w.id === req.params.id);
+          if (!target) throw new Error("Housekeeping write-off request not found.");
+          if (target.status !== "Pending") {
+            throw new Error(`Write-off ${target.writeOffRef} is already ${target.status}.`);
+          }
+          const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+          if (decision === "Approved") {
+            const item = (db.housekeepingInventoryItems || []).find((i) => i.id === target.itemId);
+            if (!item) throw new Error("Associated housekeeping inventory item not found.");
+            const avail = item[target.sourceBucket];
+            if (target.quantity > avail) {
+              throw new Error(
+                `Cannot approve write-off: only ${avail} ${item.unit} currently remain in ${target.sourceBucket}.`
+              );
+            }
+            item[target.sourceBucket] = avail - target.quantity;
+            item.totalStock = item.storeStock + item.inUseStock + item.damagedStock;
+            item.writtenOffTotal += target.quantity;
+            item.updatedAt = nowIso;
+          }
+          target.status = decision;
+          target.reviewedByStaffId = actor.id;
+          target.reviewedByName = actor.name;
+          target.reviewedByRole = actor.role;
+          target.reviewComment = sanitizePlainText(comment || "", 240);
+          target.reviewedAt = nowIso;
+          recordSecurityAudit(db, {
+            actorStaffId: actor.id,
+            actorName: actor.name,
+            actorRole: actor.role,
+            branchId: target.branchId,
+            action: `Housekeeping Write-Off ${decision}`,
+            resourceType: "HousekeepingWriteOffRequest",
+            resourceId: target.writeOffRef,
+            summary: `${actor.name} (${actor.role}) ${decision.toLowerCase()} write-off ${target.writeOffRef} (${target.quantity} \xD7 ${target.itemName}, \u20A6${target.estimatedLossNgn.toLocaleString("en-NG")}).`,
+            ipAddress: req.ip
+          });
+          return target;
+        });
+        res.json({ writeOff });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Unable to review housekeeping write-off."
+        });
+      }
+    }
+  );
+}
+
 // server/routesExtensions.ts
 function computeCorporateSurcharge(subtotalNgn, surchargeType, surchargePct, surchargeFixedNgn) {
   const cleanSub = Math.max(0, Math.round(subtotalNgn));
@@ -9399,8 +11055,14 @@ function registerExtendedRoutes(router, requireStaff) {
           }
           for (const card of db.rfidCards) {
             if (card.reservationId === reservation.id && card.status === "Active") {
-              card.status = "Revoked";
+              card.status = card.boundRoomId === oldRoom?.id ? "Standby" : "Revoked";
+              card.lockSyncStatus = "Deactivated";
               card.revokedAt = nowIso;
+              card.roomId = null;
+              card.roomNumber = null;
+              card.reservationId = null;
+              card.guestName = null;
+              card.expiresAt = null;
             }
           }
           reservation.branchId = toBranch.id;
@@ -13093,12 +14755,29 @@ function registerExtendedRoutes(router, requireStaff) {
       const cfg = getSupabaseConfig();
       const client = getSupabaseClient();
       if (!cfg.configured || !client) {
+        const missing = [];
+        if (!cfg.hasUrl) {
+          missing.push(
+            cfg.urlSource === "placeholder" ? "SUPABASE_URL (still set to a placeholder or invalid URL)" : "SUPABASE_URL (or VITE_SUPABASE_URL)"
+          );
+        }
+        if (!cfg.hasAnonKey) {
+          missing.push(
+            cfg.keySource === "placeholder" ? "SUPABASE_ANON_KEY (still set to a placeholder value)" : "SUPABASE_ANON_KEY (or VITE_SUPABASE_ANON_KEY)"
+          );
+        }
+        const detail = `Supabase is not configured on the server. Missing or invalid: ${missing.join(", ")}. Set them in Render Environment Variables or System Settings \u2192 API Keys & Env Vars.`;
         res.status(503).json({
           ok: false,
           configured: false,
+          hasUrl: cfg.hasUrl,
+          hasAnonKey: cfg.hasAnonKey,
+          urlSource: cfg.urlSource,
+          keySource: cfg.keySource,
           bucket: cfg.bucket,
           tableName: cfg.tableName,
-          message: "Supabase environment variables (SUPABASE_URL and SUPABASE_ANON_KEY) are not configured on the server."
+          error: detail,
+          message: detail
         });
         return;
       }
@@ -14218,6 +15897,7 @@ function registerExtendedRoutes(router, requireStaff) {
       });
     }
   );
+  registerModuleRoutes(router, requireStaff);
 }
 
 // server/routes.ts
@@ -15197,6 +16877,127 @@ data: ${JSON.stringify(data)}
       }
     }
   );
+  const activateBoundRoomKeycard = (db, room, reservation, actor, nowIso, cleanTappedUid = "") => {
+    const roomBranchId = room.branchId || reservation.branchId || "br_vi";
+    for (const existing of db.rfidCards) {
+      if ((existing.roomId === room.id || existing.boundRoomId === room.id) && (existing.status === "Active" || existing.status === "Expired") && existing.reservationId !== reservation.id) {
+        if (existing.boundRoomId === room.id && existing.status === "Expired") {
+          existing.status = "Standby";
+          existing.lockSyncStatus = "Deactivated";
+        } else {
+          existing.status = "Revoked";
+          existing.lockSyncStatus = "Deactivated";
+        }
+        existing.revokedAt = nowIso;
+        existing.roomId = null;
+        existing.roomNumber = null;
+        existing.reservationId = null;
+        existing.guestName = null;
+        existing.expiresAt = null;
+        db.rfidAccessLogs.unshift({
+          id: `rlog_${Date.now()}_prev_${Math.random().toString(36).slice(2, 6)}`,
+          branchId: roomBranchId,
+          cardUid: existing.cardUid,
+          roomNumber: room.roomNumber,
+          guestName: reservation.guestName,
+          eventType: "Keycard Revoked",
+          staffId: "system_checkin_rule",
+          staffName: "Automated Check-In Rule",
+          staffRole: "System",
+          result: "Denied",
+          reason: `Prior keycard deactivated before activating Room ${room.roomNumber} for ${reservation.bookingRef}`,
+          scannedAt: nowIso
+        });
+      }
+    }
+    let boundCard;
+    if (cleanTappedUid && actor.role === "ICT") {
+      const matched = db.rfidCards.find((c) => c.cardUid.toUpperCase() === cleanTappedUid);
+      if (!matched) {
+        throw new Error(
+          `Card ${cleanTappedUid} is not registered in ICT inventory. Pre-encode & bind it to Room ${room.roomNumber} first.`
+        );
+      }
+      if ((matched.branchId || "br_vi") !== roomBranchId) {
+        throw new Error(`Card ${matched.cardUid} belongs to another branch.`);
+      }
+      if (matched.status === "Lost" || matched.status === "Revoked") {
+        throw new Error(
+          `Card ${matched.cardUid} is ${matched.status} and cannot be activated until explicitly cleared by ICT.`
+        );
+      }
+      if (matched.status === "Active" && matched.reservationId !== reservation.id) {
+        throw new Error(
+          `Card ${matched.cardUid} is currently Active on Room ${matched.roomNumber} (${matched.guestName}).`
+        );
+      }
+      if (matched.boundRoomId && matched.boundRoomId !== room.id) {
+        throw new Error(
+          `Card ${matched.cardUid} is permanently bound to Room ${matched.boundRoomNumber}. Unbind it in ICT first.`
+        );
+      }
+      boundCard = matched;
+      if (!boundCard.boundRoomId) {
+        boundCard.boundRoomId = room.id;
+        boundCard.boundRoomNumber = room.roomNumber;
+        boundCard.boundByName = actor.name;
+        boundCard.boundAt = nowIso;
+      }
+    } else {
+      boundCard = db.rfidCards.find(
+        (c) => (c.branchId || "br_vi") === roomBranchId && c.boundRoomId === room.id && c.status === "Standby"
+      );
+    }
+    if (!boundCard) {
+      room.activeRfidCardId = null;
+      const pendingLog = {
+        id: `rlog_${Date.now()}_pnd`,
+        branchId: roomBranchId,
+        cardUid: "UNBOUND",
+        roomNumber: room.roomNumber,
+        guestName: reservation.guestName,
+        eventType: "Keycard Issued",
+        staffId: "system_checkin_rule",
+        staffName: "Automated Check-In Rule",
+        staffRole: "System",
+        result: "Denied",
+        reason: `Pending ICT binding: No pre-encoded Standby card is bound to Room ${room.roomNumber} (${reservation.bookingRef})`,
+        scannedAt: nowIso
+      };
+      db.rfidAccessLogs.unshift(pendingLog);
+      return { card: null, keycardStatus: "Pending ICT Binding", rfidLog: pendingLog };
+    }
+    const expiresAt = reservation.scheduledCheckOutAt || buildScheduledCheckOutIso(reservation.checkOutDate);
+    boundCard.branchId = roomBranchId;
+    boundCard.roomId = room.id;
+    boundCard.roomNumber = room.roomNumber;
+    boundCard.reservationId = reservation.id;
+    boundCard.guestName = reservation.guestName;
+    boundCard.status = "Active";
+    boundCard.autoExpired = false;
+    boundCard.lockSyncStatus = "Synced";
+    boundCard.expiresAt = expiresAt;
+    boundCard.issuedAt = nowIso;
+    boundCard.revokedAt = null;
+    boundCard.issuedByName = cleanTappedUid && actor.role === "ICT" ? actor.name : "Automated Check-In Rule";
+    room.activeRfidCardId = boundCard.id;
+    const rfidLog = {
+      id: `rlog_${Date.now()}_act`,
+      branchId: roomBranchId,
+      cardUid: boundCard.cardUid,
+      roomNumber: room.roomNumber,
+      guestName: reservation.guestName,
+      eventType: "Keycard Issued",
+      staffId: cleanTappedUid && actor.role === "ICT" ? actor.id : "system_checkin_rule",
+      staffName: cleanTappedUid && actor.role === "ICT" ? actor.name : "Automated Check-In Rule",
+      staffRole: cleanTappedUid && actor.role === "ICT" ? actor.role : "System",
+      result: "Granted",
+      reason: `Activated pre-bound ICT card ${boundCard.cardUid} (bound by ${boundCard.boundByName || "ICT"}) for ${reservation.bookingRef}; expires ${expiresAt}`,
+      scannedAt: nowIso
+    };
+    db.rfidAccessLogs.unshift(rfidLog);
+    return { card: boundCard, keycardStatus: "Activated", rfidLog };
+  };
   router.post("/staff/reservations", requireStaff(["Super Administrator", "Administrator", "Supervisor", "Receptionist"]), async (req, res) => {
     const {
       source,
@@ -15214,6 +17015,7 @@ data: ${JSON.stringify(data)}
       discountReason,
       depositNgn,
       paymentMethod,
+      corporateAccountId,
       terminalPayment: terminalPayload,
       immediateCheckIn,
       tappedCardUid
@@ -15264,6 +17066,20 @@ data: ${JSON.stringify(data)}
         const resolvedIdType = sanitizePlainText(idType || returningPrior?.idType || "International Passport", 60);
         const resolvedIdMasked = useReturningId ? returningPrior.idNumber || maskSensitive(decryptSensitive(returningPrior.idNumberEncrypted)) : maskSensitive(rawIdNum);
         const resolvedIdEncrypted = useReturningId ? returningPrior.idNumberEncrypted || "" : encryptSensitive(rawIdNum);
+        const requestedCorpId = corporateAccountId ? String(corporateAccountId).trim() : "";
+        if (paymentMethod === "Corporate Account" && !requestedCorpId && !returningPrior?.corporateAccountId) {
+          throw new Error("Please select an existing Corporate Account when the deposit method is Corporate Account.");
+        }
+        const selectedCorp = requestedCorpId ? db.corporateAccounts.find((c) => c.id === requestedCorpId) : returningPrior?.corporateAccountId ? db.corporateAccounts.find((c) => c.id === returningPrior.corporateAccountId) : void 0;
+        if (requestedCorpId && !selectedCorp) {
+          throw new Error("Selected corporate account was not found.");
+        }
+        if (selectedCorp && selectedCorp.status === "Suspended") {
+          throw new Error(`Corporate account ${selectedCorp.organizationName} is currently suspended.`);
+        }
+        if (selectedCorp && (selectedCorp.branchId || "br_vi") !== (room.branchId || req.staffUser.branchId || "br_vi") && req.staffUser.role !== "Super Administrator") {
+          throw new Error("Selected corporate account belongs to a different branch.");
+        }
         const reservation = {
           id: `res_${Date.now()}_${bookingNum}`,
           branchId: room.branchId || req.staffUser.branchId || "br_vi",
@@ -15284,9 +17100,9 @@ data: ${JSON.stringify(data)}
           scheduledCheckOutAt: buildScheduledCheckOutIso(String(checkOutDate)),
           extensionStatus: "None",
           extensions: [],
-          corporateAccountId: returningPrior?.corporateAccountId || null,
-          corporateAccountNumber: returningPrior?.corporateAccountNumber || null,
-          corporateOrganizationName: returningPrior?.corporateOrganizationName || null,
+          corporateAccountId: selectedCorp?.id || null,
+          corporateAccountNumber: selectedCorp?.accountNumber || null,
+          corporateOrganizationName: selectedCorp?.organizationName || null,
           nights,
           nightlyRateNgn,
           roomSubtotalNgn,
@@ -15345,15 +17161,32 @@ data: ${JSON.stringify(data)}
             description: `Reservation deposit (${bookingRef}, Room ${room.roomNumber})`,
             folioId: null,
             reservationId: reservation.id,
+            ...selectedCorp ? { corporateAccountId: selectedCorp.id } : {},
             staffId: req.staffUser.id,
             staffName: req.staffUser.name,
             ...depositTerminalPayment ? { terminalPayment: depositTerminalPayment } : {},
             createdAt: nowIso
           });
         }
+        let walkInKeycardStatus;
+        let walkInIssuedCard = null;
+        let walkInRfidLog = null;
         if (immediateCheckIn) {
-          if (room.status === "Occupied") {
-            throw new Error(`Room ${room.roomNumber} is currently Occupied.`);
+          if (room.status !== "Available" && room.status !== "Inspected") {
+            throw new Error(
+              `Immediate check-in blocked: Room ${room.roomNumber} is currently "${room.status}". Room must be Available or Inspected.`
+            );
+          }
+          if (!resolvedIdMasked) {
+            throw new Error("Government ID number is required before checking in and activating a room keycard.");
+          }
+          const isAuthorizedComp = paymentMethod === "Complimentary" && ["Super Administrator", "Administrator", "General Manager", "Managing Director"].includes(
+            req.staffUser.role
+          );
+          if (parsedDeposit <= 0 && !selectedCorp && !isAuthorizedComp) {
+            throw new Error(
+              "Payment verification required: record a deposit, select an active Corporate Account, or use an executive-authorized Complimentary stay before keycard activation."
+            );
           }
           const folioNum = db.counters.folio++;
           const folioId = `fol_${Date.now()}_${folioNum}`;
@@ -15450,116 +17283,71 @@ data: ${JSON.stringify(data)}
             });
           }
           recalculateFolio(db, folioId);
-          const cleanTappedUid = sanitizePlainText(tappedCardUid || "", 64).toUpperCase();
-          let spareCard;
-          if (cleanTappedUid) {
-            const matched = db.rfidCards.find((c) => c.cardUid.toUpperCase() === cleanTappedUid);
-            if (matched) {
-              if (matched.status === "Active" && matched.reservationId !== reservation.id) {
-                throw new Error(
-                  `RFID Card ${matched.cardUid} is currently Active on Room ${matched.roomNumber} (${matched.guestName}). Revoke it or tap another card.`
-                );
-              }
-              if (matched.status === "Lost") {
-                throw new Error(`RFID Card ${matched.cardUid} is marked Lost and cannot be issued.`);
-              }
-              spareCard = matched;
-            } else {
-              spareCard = {
-                id: `rfid_${Date.now()}_tap`,
-                branchId: room.branchId || reservation.branchId || "br_vi",
-                cardUid: cleanTappedUid,
-                label: `Tapped Keycard ${cleanTappedUid.slice(-6)}`,
-                roomId: null,
-                roomNumber: null,
-                reservationId: null,
-                guestName: null,
-                status: "Unassigned",
-                expiresAt: null,
-                autoExpired: false,
-                issuedAt: null,
-                revokedAt: null,
-                issuedByName: null
-              };
-              db.rfidCards.push(spareCard);
-            }
-          } else {
-            spareCard = db.rfidCards.find((c) => c.status === "Unassigned" || c.status === "Revoked") ?? (() => {
-              const c = {
-                id: `rfid_${Date.now()}`,
-                branchId: room.branchId || reservation.branchId || "br_vi",
-                cardUid: `GLM-RF-${Math.floor(1e3 + Math.random() * 9e3)}X`,
-                label: `Keycard #${db.rfidCards.length + 1}`,
-                roomId: null,
-                roomNumber: null,
-                reservationId: null,
-                guestName: null,
-                status: "Unassigned",
-                expiresAt: null,
-                autoExpired: false,
-                issuedAt: null,
-                revokedAt: null,
-                issuedByName: null
-              };
-              db.rfidCards.push(c);
-              return c;
-            })();
-          }
-          spareCard.branchId = room.branchId || reservation.branchId || "br_vi";
-          spareCard.roomId = room.id;
-          spareCard.roomNumber = room.roomNumber;
-          spareCard.reservationId = reservation.id;
-          spareCard.guestName = reservation.guestName;
-          spareCard.status = "Active";
-          spareCard.autoExpired = false;
-          spareCard.expiresAt = reservation.scheduledCheckOutAt || buildScheduledCheckOutIso(reservation.checkOutDate);
-          spareCard.issuedAt = nowIso;
-          spareCard.revokedAt = null;
-          spareCard.issuedByName = req.staffUser.name;
           room.status = "Occupied";
           room.activeReservationId = reservation.id;
           room.activeFolioId = folioId;
-          room.activeRfidCardId = spareCard.id;
-          db.rfidAccessLogs.unshift({
-            id: `rlog_${Date.now()}_in`,
-            branchId: room.branchId || "br_vi",
-            cardUid: spareCard.cardUid,
-            roomNumber: room.roomNumber,
-            guestName: reservation.guestName,
-            eventType: "Keycard Issued",
-            staffId: req.staffUser.id,
-            staffName: req.staffUser.name,
-            staffRole: req.staffUser.role,
-            result: "Granted",
-            reason: cleanTappedUid ? "Walk-in check-in via RFID tap" : "Walk-in check-in keycard encoded",
-            scannedAt: nowIso
-          });
+          const cleanTappedUid = req.staffUser.role === "ICT" ? sanitizePlainText(tappedCardUid || "", 64).toUpperCase() : "";
+          const activation = activateBoundRoomKeycard(
+            db,
+            room,
+            reservation,
+            req.staffUser,
+            nowIso,
+            cleanTappedUid
+          );
+          walkInIssuedCard = activation.card;
+          walkInKeycardStatus = activation.keycardStatus;
+          walkInRfidLog = activation.rfidLog;
         } else if (String(checkInDate) === todayLagos && (room.status === "Available" || room.status === "Inspected")) {
           room.status = "Reserved";
           room.activeReservationId = reservation.id;
         }
         db.activityLogs.unshift({
           id: `act_${Date.now()}`,
-          action: immediateCheckIn ? "Walk-In Check-In & RFID Issued" : "Reservation Created",
+          action: immediateCheckIn ? walkInKeycardStatus === "Activated" ? "Walk-In Check-In & Bound Keycard Activated" : "Walk-In Check-In (Keycard Pending ICT Binding)" : "Reservation Created",
           department: "Front Desk",
           actorName: req.staffUser.name,
           actorRole: req.staffUser.role,
-          details: `${reservation.guestName} \xB7 Room ${room.roomNumber} (${bookingRef})`,
+          details: `${reservation.guestName} \xB7 Room ${room.roomNumber} (${bookingRef})${walkInKeycardStatus ? ` \xB7 Keycard: ${walkInKeycardStatus}` : ""}`,
           createdAt: nowIso
         });
-        const issuedRfidLog = immediateCheckIn ? db.rfidAccessLogs[0] : null;
-        return { reservation, pendingApproval, issuedRfidLog };
+        return {
+          reservation,
+          pendingApproval,
+          issuedRfidLog: walkInRfidLog,
+          keycardStatus: walkInKeycardStatus,
+          rfidCard: walkInIssuedCard ? {
+            id: walkInIssuedCard.id,
+            cardUid: walkInIssuedCard.cardUid,
+            status: walkInIssuedCard.status,
+            lockSyncStatus: walkInIssuedCard.lockSyncStatus,
+            roomNumber: walkInIssuedCard.roomNumber
+          } : null
+        };
       });
       if (result.issuedRfidLog) {
         broadcastRfidEvent(result.issuedRfidLog);
       }
-      res.status(201).json({ reservation: result.reservation, pendingApproval: result.pendingApproval });
+      res.status(201).json({
+        reservation: result.reservation,
+        pendingApproval: result.pendingApproval,
+        keycardStatus: result.keycardStatus,
+        rfidCard: result.rfidCard
+      });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : "Unable to create reservation." });
     }
   });
   router.post("/staff/reservations/:id/check-in", requireStaff(["Super Administrator", "Administrator", "Supervisor", "Receptionist"]), async (req, res) => {
-    const { idType, idNumber, additionalDepositNgn, paymentMethod, terminalPayment: terminalPayload, tappedCardUid } = req.body ?? {};
+    const {
+      idType,
+      idNumber,
+      additionalDepositNgn,
+      paymentMethod,
+      corporateAccountId,
+      terminalPayment: terminalPayload,
+      tappedCardUid
+    } = req.body ?? {};
     try {
       const result = await withTransaction((db) => {
         assertSupervisorUnit(req.staffUser, ["Front Desk & Rooms"]);
@@ -15573,8 +17361,13 @@ data: ${JSON.stringify(data)}
         if (room.status === "Occupied") {
           throw new Error(`Room ${room.roomNumber} is still Occupied. Complete prior checkout first.`);
         }
-        if (room.status === "Under Maintenance" || room.status === "Out of Service") {
-          throw new Error(`Room ${room.roomNumber} is ${room.status} and cannot accept check-in.`);
+        if (room.status !== "Available" && room.status !== "Inspected" && room.status !== "Reserved") {
+          throw new Error(
+            `Check-in blocked: Room ${room.roomNumber} is "${room.status}". Room must be Available, Inspected, or Reserved.`
+          );
+        }
+        if (room.status === "Reserved" && room.activeReservationId && room.activeReservationId !== reservation.id) {
+          throw new Error(`Room ${room.roomNumber} is currently held for another reservation.`);
         }
         const nowIso = (/* @__PURE__ */ new Date()).toISOString();
         const todayLagos = getLagosDateString();
@@ -15582,6 +17375,22 @@ data: ${JSON.stringify(data)}
         if (idNumber && !String(idNumber).includes("***")) {
           reservation.idNumberEncrypted = encryptSensitive(String(idNumber).trim());
           reservation.idNumber = maskSensitive(String(idNumber).trim());
+        }
+        const reqCorpId = corporateAccountId ? String(corporateAccountId).trim() : "";
+        if (paymentMethod === "Corporate Account" && !reqCorpId && !reservation.corporateAccountId) {
+          throw new Error("Please select an existing Corporate Account for Corporate Account payment.");
+        }
+        const linkedCorp = reqCorpId ? db.corporateAccounts.find((c) => c.id === reqCorpId) : reservation.corporateAccountId ? db.corporateAccounts.find((c) => c.id === reservation.corporateAccountId) : void 0;
+        if (reqCorpId && !linkedCorp) {
+          throw new Error("Selected corporate account was not found.");
+        }
+        if (linkedCorp && linkedCorp.status === "Suspended" && reqCorpId) {
+          throw new Error(`Corporate account ${linkedCorp.organizationName} is currently suspended.`);
+        }
+        if (linkedCorp) {
+          reservation.corporateAccountId = linkedCorp.id;
+          reservation.corporateAccountNumber = linkedCorp.accountNumber;
+          reservation.corporateOrganizationName = linkedCorp.organizationName;
         }
         const folioNum = db.counters.folio++;
         const folioId = `fol_${Date.now()}_${folioNum}`;
@@ -15705,72 +17514,20 @@ data: ${JSON.stringify(data)}
           });
         }
         recalculateFolio(db, folioId);
-        const cleanTappedUid = sanitizePlainText(tappedCardUid || "", 64).toUpperCase();
-        let spareCard;
-        if (cleanTappedUid) {
-          const matched = db.rfidCards.find((c) => c.cardUid.toUpperCase() === cleanTappedUid);
-          if (matched) {
-            if (matched.status === "Active" && matched.reservationId !== reservation.id) {
-              throw new Error(
-                `RFID Card ${matched.cardUid} is currently Active on Room ${matched.roomNumber} (${matched.guestName}). Revoke it or tap another card.`
-              );
-            }
-            if (matched.status === "Lost") {
-              throw new Error(`RFID Card ${matched.cardUid} is marked Lost and cannot be issued.`);
-            }
-            spareCard = matched;
-          } else {
-            spareCard = {
-              id: `rfid_${Date.now()}_tap`,
-              branchId: room.branchId || reservation.branchId || "br_vi",
-              cardUid: cleanTappedUid,
-              label: `Tapped Keycard ${cleanTappedUid.slice(-6)}`,
-              roomId: null,
-              roomNumber: null,
-              reservationId: null,
-              guestName: null,
-              status: "Unassigned",
-              expiresAt: null,
-              autoExpired: false,
-              issuedAt: null,
-              revokedAt: null,
-              issuedByName: null
-            };
-            db.rfidCards.push(spareCard);
-          }
-        } else {
-          spareCard = db.rfidCards.find((c) => c.status === "Unassigned" || c.status === "Revoked") ?? (() => {
-            const c = {
-              id: `rfid_${Date.now()}`,
-              branchId: room.branchId || reservation.branchId || "br_vi",
-              cardUid: `GLM-RF-${Math.floor(1e3 + Math.random() * 9e3)}X`,
-              label: `Keycard #${db.rfidCards.length + 1}`,
-              roomId: null,
-              roomNumber: null,
-              reservationId: null,
-              guestName: null,
-              status: "Unassigned",
-              expiresAt: null,
-              autoExpired: false,
-              issuedAt: null,
-              revokedAt: null,
-              issuedByName: null
-            };
-            db.rfidCards.push(c);
-            return c;
-          })();
+        const hasVerifiedId = Boolean(
+          idNumber && String(idNumber).trim().length > 0 && !String(idNumber).includes("***") || reservation.idNumberEncrypted || reservation.idNumber
+        );
+        if (!hasVerifiedId) {
+          throw new Error("Government ID number is required before checking in and activating a room keycard.");
         }
-        spareCard.branchId = room.branchId || reservation.branchId || "br_vi";
-        spareCard.roomId = room.id;
-        spareCard.roomNumber = room.roomNumber;
-        spareCard.reservationId = reservation.id;
-        spareCard.guestName = reservation.guestName;
-        spareCard.status = "Active";
-        spareCard.autoExpired = false;
-        spareCard.expiresAt = reservation.scheduledCheckOutAt || buildScheduledCheckOutIso(reservation.checkOutDate);
-        spareCard.issuedAt = nowIso;
-        spareCard.revokedAt = null;
-        spareCard.issuedByName = req.staffUser.name;
+        const isAuthorizedComp = paymentMethod === "Complimentary" && ["Super Administrator", "Administrator", "General Manager", "Managing Director"].includes(
+          req.staffUser.role
+        );
+        if (reservation.depositNgn <= 0 && extraDeposit <= 0 && !linkedCorp && !isAuthorizedComp) {
+          throw new Error(
+            "Payment verification required: collect a deposit, link an active Corporate Account, or use an executive-authorized Complimentary stay before keycard activation."
+          );
+        }
         reservation.status = "Checked In";
         reservation.checkedInAt = nowIso;
         reservation.folioId = folioId;
@@ -15778,35 +17535,45 @@ data: ${JSON.stringify(data)}
         room.status = "Occupied";
         room.activeReservationId = reservation.id;
         room.activeFolioId = folioId;
-        room.activeRfidCardId = spareCard.id;
-        const rfidLog = {
-          id: `rlog_${Date.now()}_ci`,
-          branchId: room.branchId || "br_vi",
-          cardUid: spareCard.cardUid,
-          roomNumber: room.roomNumber,
-          guestName: reservation.guestName,
-          eventType: "Keycard Issued",
-          staffId: req.staffUser.id,
-          staffName: req.staffUser.name,
-          staffRole: req.staffUser.role,
-          result: "Granted",
-          reason: cleanTappedUid ? "Guest check-in via RFID tap" : "Guest check-in keycard encoded",
-          scannedAt: nowIso
-        };
-        db.rfidAccessLogs.unshift(rfidLog);
+        const cleanTappedUid = req.staffUser.role === "ICT" ? sanitizePlainText(tappedCardUid || "", 64).toUpperCase() : "";
+        const activation = activateBoundRoomKeycard(
+          db,
+          room,
+          reservation,
+          req.staffUser,
+          nowIso,
+          cleanTappedUid
+        );
         db.activityLogs.unshift({
           id: `act_${Date.now()}`,
-          action: "Guest Check-In Completed",
+          action: activation.keycardStatus === "Activated" ? "Guest Check-In & Bound Keycard Activated" : "Guest Check-In Completed (Keycard Pending ICT Binding)",
           department: "Front Desk",
           actorName: req.staffUser.name,
           actorRole: req.staffUser.role,
-          details: `Checked in ${reservation.guestName} to Room ${room.roomNumber}; Folio ${folio.folioNumber} opened; RFID ${spareCard.cardUid} issued`,
+          details: `Checked in ${reservation.guestName} to Room ${room.roomNumber}; Folio ${folio.folioNumber} opened; Keycard: ${activation.card ? activation.card.cardUid : activation.keycardStatus}`,
           createdAt: nowIso
         });
-        return { reservation, folio, rfidCard: spareCard, rfidLog };
+        return {
+          reservation,
+          folio,
+          keycardStatus: activation.keycardStatus,
+          rfidCard: activation.card ? {
+            id: activation.card.id,
+            cardUid: activation.card.cardUid,
+            status: activation.card.status,
+            lockSyncStatus: activation.card.lockSyncStatus,
+            roomNumber: activation.card.roomNumber
+          } : null,
+          rfidLog: activation.rfidLog
+        };
       });
       broadcastRfidEvent(result.rfidLog);
-      res.json({ reservation: result.reservation, folio: result.folio, rfidCard: result.rfidCard });
+      res.json({
+        reservation: result.reservation,
+        folio: result.folio,
+        keycardStatus: result.keycardStatus,
+        rfidCard: result.rfidCard
+      });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : "Check-in failed." });
     }
@@ -15907,25 +17674,40 @@ data: ${JSON.stringify(data)}
           let transferredCardUid = null;
           for (const card of db.rfidCards) {
             if (card.reservationId === resv.id && card.status === "Active") {
-              card.roomId = newRoom.id;
-              card.roomNumber = newRoom.roomNumber;
-              newRoom.activeRfidCardId = card.id;
-              transferredCardUid = card.cardUid;
+              const isBoundToOld = card.boundRoomId === oldRoom?.id;
+              card.status = isBoundToOld ? "Standby" : "Revoked";
+              card.lockSyncStatus = "Deactivated";
+              card.revokedAt = nowIso;
+              card.roomId = null;
+              card.roomNumber = null;
+              card.reservationId = null;
+              card.guestName = null;
+              card.expiresAt = null;
               db.rfidAccessLogs.unshift({
-                id: `rlog_${Date.now()}_rc`,
+                id: `rlog_${Date.now()}_rc_out`,
                 branchId: resv.branchId || "br_vi",
                 cardUid: card.cardUid,
-                roomNumber: newRoom.roomNumber,
+                roomNumber: previousRoomNumber,
                 guestName: resv.guestName,
-                eventType: "Keycard Issued",
-                staffId: req.staffUser.id,
-                staffName: req.staffUser.name,
-                staffRole: req.staffUser.role,
-                result: "Granted",
-                reason: `Room change sync: Rm ${previousRoomNumber} \u2192 Rm ${newRoom.roomNumber}`,
+                eventType: "Keycard Revoked",
+                staffId: "system_checkin_rule",
+                staffName: "Automated Check-In Rule",
+                staffRole: "System",
+                result: "Denied",
+                reason: `Deactivated old room keycard on transfer Rm ${previousRoomNumber} \u2192 Rm ${newRoom.roomNumber}`,
                 scannedAt: nowIso
               });
             }
+          }
+          if (resv.status === "Checked In") {
+            const nextActivation = activateBoundRoomKeycard(
+              db,
+              newRoom,
+              resv,
+              req.staffUser,
+              nowIso
+            );
+            transferredCardUid = nextActivation.card?.cardUid || null;
           }
           if (!Array.isArray(db.roomChanges)) db.roomChanges = [];
           if (typeof db.counters.roomChange !== "number") {
@@ -16064,7 +17846,15 @@ data: ${JSON.stringify(data)}
     }
   );
   router.post("/staff/folios/:id/entries", requireStaff(["Super Administrator", "Administrator", "Supervisor", "Receptionist"]), async (req, res) => {
-    const { entryType, department, description, amountNgn, paymentMethod, terminalPayment: terminalPayload } = req.body ?? {};
+    const {
+      entryType,
+      department,
+      description,
+      amountNgn,
+      paymentMethod,
+      corporateAccountId,
+      terminalPayment: terminalPayload
+    } = req.body ?? {};
     const amount = Math.round(Number(amountNgn || 0));
     if (!amount || amount <= 0 || !description) {
       res.status(400).json({ error: "Positive amount and description are required." });
@@ -16086,6 +17876,29 @@ data: ${JSON.stringify(data)}
         const todayLagos = getLagosDateString();
         const dept = department || "Other Services";
         const payMethod = validType === "Payment" ? paymentMethod === "Cash" || paymentMethod === "POS" || paymentMethod === "Bank Transfer" || paymentMethod === "Corporate Account" || paymentMethod === "Complimentary" ? paymentMethod : "POS" : validType === "Charge" ? "Room Charge" : "N/A";
+        let entryCorpId = folio.corporateAccountId || null;
+        if (validType === "Payment" && payMethod === "Corporate Account") {
+          const reqCorp = corporateAccountId ? String(corporateAccountId).trim() : "";
+          const corp = reqCorp ? db.corporateAccounts.find((c) => c.id === reqCorp) : entryCorpId ? db.corporateAccounts.find((c) => c.id === entryCorpId) : void 0;
+          if (!corp) {
+            throw new Error("Please select an existing Corporate Account for Corporate Account payments.");
+          }
+          if (corp.status === "Suspended" && reqCorp) {
+            throw new Error(`Corporate account ${corp.organizationName} is currently suspended.`);
+          }
+          entryCorpId = corp.id;
+          if (!folio.corporateAccountId) {
+            folio.corporateAccountId = corp.id;
+            folio.corporateAccountNumber = corp.accountNumber;
+            folio.corporateOrganizationName = corp.organizationName;
+            const resRec = db.reservations.find((r) => r.id === folio.reservationId);
+            if (resRec) {
+              resRec.corporateAccountId = corp.id;
+              resRec.corporateAccountNumber = corp.accountNumber;
+              resRec.corporateOrganizationName = corp.organizationName;
+            }
+          }
+        }
         const terminalPayment = validType === "Payment" ? attachTerminalPayment(db, "Front Desk", payMethod, terminalPayload, amount, nowIso) : void 0;
         const entry = {
           id: `fe_${Date.now()}_${txNum}`,
@@ -16117,6 +17930,7 @@ data: ${JSON.stringify(data)}
             description: `${folio.folioNumber} \xB7 ${entry.description}`,
             folioId: folio.id,
             reservationId: folio.reservationId,
+            ...entryCorpId ? { corporateAccountId: entryCorpId } : {},
             staffId: req.staffUser.id,
             staffName: req.staffUser.name,
             ...terminalPayment ? { terminalPayment } : {},
@@ -16140,7 +17954,13 @@ data: ${JSON.stringify(data)}
     }
   });
   router.post("/staff/folios/:id/checkout", requireStaff(["Super Administrator", "Administrator", "Supervisor", "Receptionist"]), async (req, res) => {
-    const { paymentMethod, paymentAmountNgn, terminalPayment: terminalPayload, transferToCityLedger } = req.body ?? {};
+    const {
+      paymentMethod,
+      paymentAmountNgn,
+      corporateAccountId,
+      terminalPayment: terminalPayload,
+      transferToCityLedger
+    } = req.body ?? {};
     try {
       const result = await withTransaction((db) => {
         assertSupervisorUnit(req.staffUser, ["Front Desk & Rooms"]);
@@ -16186,6 +18006,27 @@ data: ${JSON.stringify(data)}
             ...terminalPayment ? { terminalPayment } : {},
             createdAt: nowIso
           });
+          let checkoutCorpId = folio.corporateAccountId || null;
+          if (validMethod === "Corporate Account") {
+            const reqCorp = corporateAccountId ? String(corporateAccountId).trim() : "";
+            const corp = reqCorp ? db.corporateAccounts.find((c) => c.id === reqCorp) : checkoutCorpId ? db.corporateAccounts.find((c) => c.id === checkoutCorpId) : void 0;
+            if (!corp) {
+              throw new Error("Please select an existing Corporate Account for Corporate Account checkout.");
+            }
+            if (corp.status === "Suspended" && reqCorp) {
+              throw new Error(`Corporate account ${corp.organizationName} is currently suspended.`);
+            }
+            checkoutCorpId = corp.id;
+            folio.corporateAccountId = corp.id;
+            folio.corporateAccountNumber = corp.accountNumber;
+            folio.corporateOrganizationName = corp.organizationName;
+            const resRec = db.reservations.find((r) => r.id === folio.reservationId);
+            if (resRec) {
+              resRec.corporateAccountId = corp.id;
+              resRec.corporateAccountNumber = corp.accountNumber;
+              resRec.corporateOrganizationName = corp.organizationName;
+            }
+          }
           db.ledgerTransactions.unshift({
             id: `ltx_${Date.now()}_${txNum}`,
             txRef,
@@ -16198,6 +18039,7 @@ data: ${JSON.stringify(data)}
             description: `Checkout settlement ${folio.folioNumber} (Room ${folio.roomNumber}, ${folio.guestName})`,
             folioId: folio.id,
             reservationId: folio.reservationId,
+            ...checkoutCorpId ? { corporateAccountId: checkoutCorpId } : {},
             staffId: req.staffUser.id,
             staffName: req.staffUser.name,
             ...terminalPayment ? { terminalPayment } : {},
@@ -16221,13 +18063,16 @@ data: ${JSON.stringify(data)}
         const revokedCards = [];
         const revokedLogs = [];
         for (const card of db.rfidCards) {
-          if (card.roomId === folio.roomId && card.status === "Active") {
-            card.status = "Revoked";
+          if (card.roomId === folio.roomId && (card.status === "Active" || card.status === "Expired")) {
+            const isBoundToRoom = card.boundRoomId === folio.roomId;
+            card.status = isBoundToRoom ? "Standby" : "Revoked";
+            card.lockSyncStatus = "Deactivated";
             card.revokedAt = nowIso;
             card.roomId = null;
             card.roomNumber = null;
             card.reservationId = null;
             card.guestName = null;
+            card.expiresAt = null;
             revokedCards.push(card.cardUid);
             const rLog = {
               id: `rlog_${Date.now()}_co_${revokedCards.length}`,
@@ -16240,7 +18085,7 @@ data: ${JSON.stringify(data)}
               staffName: req.staffUser.name,
               staffRole: req.staffUser.role,
               result: "Denied",
-              reason: "Keycard revoked upon guest check-out",
+              reason: isBoundToRoom ? "Bound room keycard deactivated & returned to Standby on check-out" : "Unbound keycard revoked upon guest check-out",
               scannedAt: nowIso
             };
             db.rfidAccessLogs.unshift(rLog);
@@ -18058,7 +19903,7 @@ data: ${JSON.stringify(data)}
   );
   router.get(
     "/staff/rfid/logs",
-    requireStaff(["Super Administrator", "Administrator", "Auditor", "Managing Director", "General Manager"]),
+    requireStaff(["Super Administrator", "ICT", "Auditor", "Managing Director", "General Manager"]),
     (req, res) => {
       try {
         const snapshot = getManagementSnapshot(req.staffUser);
@@ -18154,7 +19999,189 @@ data: ${JSON.stringify(data)}
       }
     }
   );
-  router.post("/staff/rfid/issue", requireStaff(["Super Administrator", "Administrator"]), async (req, res) => {
+  router.post("/staff/rfid/bind", requireStaff(["ICT"]), async (req, res) => {
+    const { roomId, cardId, cardUid, label } = req.body ?? {};
+    if (!roomId) {
+      res.status(400).json({ error: "Target room selection is required to bind a keycard." });
+      return;
+    }
+    try {
+      const outcome = await withTransaction((db) => {
+        const room = db.rooms.find((r) => r.id === roomId);
+        if (!room) throw new Error("Selected room not found.");
+        const branchId = room.branchId || "br_vi";
+        if (branchId !== (req.staffUser.branchId || "br_vi")) {
+          throw new Error("ICT can only bind RFID keycards to rooms in their assigned branch.");
+        }
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        let targetCard;
+        if (cardId) {
+          targetCard = db.rfidCards.find((c) => c.id === cardId);
+          if (!targetCard) throw new Error("Selected RFID card not found.");
+          if ((targetCard.branchId || "br_vi") !== branchId) {
+            throw new Error("Selected card belongs to another branch.");
+          }
+          if (targetCard.status === "Active") {
+            throw new Error("Cannot re-bind an Active guest card. Revoke or check out first.");
+          }
+          if (targetCard.status === "Revoked" || targetCard.status === "Lost") {
+            throw new Error(
+              `Card ${targetCard.cardUid} is ${targetCard.status}. Explicitly clear/restore it in ICT before binding.`
+            );
+          }
+        } else {
+          const cleanUid = sanitizePlainText(String(cardUid || ""), 64).toUpperCase();
+          if (!cleanUid || cleanUid.length < 4) {
+            throw new Error("Provide a physical Card UID (at least 4 characters) or select an Unassigned card.");
+          }
+          const dup = db.rfidCards.find((c) => c.cardUid.toUpperCase() === cleanUid);
+          if (dup) {
+            throw new Error(`Card UID ${cleanUid} is already registered (${dup.status}).`);
+          }
+          targetCard = {
+            id: `rfid_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            branchId,
+            cardUid: cleanUid,
+            label: sanitizePlainText(String(label || `Room ${room.roomNumber} Primary Keycard`), 80),
+            boundRoomId: null,
+            boundRoomNumber: null,
+            boundByName: null,
+            boundAt: null,
+            lockSyncStatus: "Standby",
+            roomId: null,
+            roomNumber: null,
+            reservationId: null,
+            guestName: null,
+            status: "Unassigned",
+            expiresAt: null,
+            autoExpired: false,
+            issuedAt: null,
+            revokedAt: null,
+            issuedByName: null
+          };
+          db.rfidCards.push(targetCard);
+        }
+        for (const c of db.rfidCards) {
+          if (c.id !== targetCard.id && c.boundRoomId === room.id && c.status === "Standby") {
+            c.boundRoomId = null;
+            c.boundRoomNumber = null;
+            c.status = "Unassigned";
+            c.lockSyncStatus = "Deactivated";
+          }
+        }
+        targetCard.boundRoomId = room.id;
+        targetCard.boundRoomNumber = room.roomNumber;
+        targetCard.boundByName = req.staffUser.name;
+        targetCard.boundAt = nowIso;
+        targetCard.label = label ? sanitizePlainText(String(label), 80) : targetCard.label || `Room ${room.roomNumber} Primary Keycard`;
+        targetCard.status = "Standby";
+        targetCard.lockSyncStatus = "Standby";
+        targetCard.roomId = null;
+        targetCard.roomNumber = null;
+        targetCard.reservationId = null;
+        targetCard.guestName = null;
+        targetCard.expiresAt = null;
+        targetCard.autoExpired = false;
+        const rfidLog = {
+          id: `rlog_${Date.now()}_bind`,
+          branchId,
+          cardUid: targetCard.cardUid,
+          roomNumber: room.roomNumber,
+          guestName: null,
+          eventType: "Card Bound to Room",
+          staffId: req.staffUser.id,
+          staffName: req.staffUser.name,
+          staffRole: req.staffUser.role,
+          result: "Granted",
+          reason: `ICT pre-encoded & permanently bound ${targetCard.cardUid} to Room ${room.roomNumber} (Standby \u2014 ready for verified check-in auto-activation)`,
+          scannedAt: nowIso
+        };
+        db.rfidAccessLogs.unshift(rfidLog);
+        db.activityLogs.unshift({
+          id: `act_${Date.now()}`,
+          action: "RFID Card Bound to Room",
+          department: "Front Desk",
+          actorName: req.staffUser.name,
+          actorRole: req.staffUser.role,
+          details: `Bound ${targetCard.cardUid} to Room ${room.roomNumber} in Standby`,
+          createdAt: nowIso
+        });
+        return { card: targetCard, rfidLog };
+      });
+      broadcastRfidEvent(outcome.rfidLog);
+      res.status(201).json({ card: outcome.card });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Unable to bind RFID keycard." });
+    }
+  });
+  router.post("/staff/rfid/restore", requireStaff(["ICT"]), async (req, res) => {
+    const { cardId, unbind, reason } = req.body ?? {};
+    if (!cardId) {
+      res.status(400).json({ error: "Card selection is required." });
+      return;
+    }
+    try {
+      const outcome = await withTransaction((db) => {
+        const target = db.rfidCards.find((c) => c.id === cardId);
+        if (!target) throw new Error("RFID card not found.");
+        if ((target.branchId || "br_vi") !== (req.staffUser.branchId || "br_vi")) {
+          throw new Error("ICT can only clear RFID cards belonging to their assigned branch.");
+        }
+        if (target.status === "Active") {
+          throw new Error("Active cards must be revoked or checked out before clearing.");
+        }
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        const prevStatus = target.status;
+        if (unbind || !target.boundRoomId) {
+          target.boundRoomId = null;
+          target.boundRoomNumber = null;
+          target.status = "Unassigned";
+          target.lockSyncStatus = "Deactivated";
+        } else {
+          const room = db.rooms.find((r) => r.id === target.boundRoomId);
+          target.status = room ? "Standby" : "Unassigned";
+          target.lockSyncStatus = room ? "Standby" : "Deactivated";
+        }
+        target.roomId = null;
+        target.roomNumber = null;
+        target.reservationId = null;
+        target.guestName = null;
+        target.expiresAt = null;
+        target.autoExpired = false;
+        const cleanReason = sanitizePlainText(String(reason || "Physical card recovered & sanitized by ICT"), 160);
+        const rfidLog = {
+          id: `rlog_${Date.now()}_clr`,
+          branchId: target.branchId || "br_vi",
+          cardUid: target.cardUid,
+          roomNumber: target.boundRoomNumber || "POOL",
+          guestName: null,
+          eventType: "Card Cleared by ICT",
+          staffId: req.staffUser.id,
+          staffName: req.staffUser.name,
+          staffRole: req.staffUser.role,
+          result: "Granted",
+          reason: `Cleared from ${prevStatus} \u2192 ${target.status}: ${cleanReason}`,
+          scannedAt: nowIso
+        };
+        db.rfidAccessLogs.unshift(rfidLog);
+        db.activityLogs.unshift({
+          id: `act_${Date.now()}`,
+          action: "RFID Card Cleared by ICT",
+          department: "Front Desk",
+          actorName: req.staffUser.name,
+          actorRole: req.staffUser.role,
+          details: `${target.cardUid} cleared (${prevStatus} \u2192 ${target.status}): ${cleanReason}`,
+          createdAt: nowIso
+        });
+        return { card: target, rfidLog };
+      });
+      broadcastRfidEvent(outcome.rfidLog);
+      res.json({ card: outcome.card });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Unable to clear RFID keycard." });
+    }
+  });
+  router.post("/staff/rfid/issue", requireStaff(["ICT"]), async (req, res) => {
     const { roomId, cardId } = req.body ?? {};
     if (!roomId) {
       res.status(400).json({ error: "Room selection is required to encode an RFID keycard." });
@@ -18166,45 +20193,67 @@ data: ${JSON.stringify(data)}
         if (!room || room.status !== "Occupied" || !room.activeReservationId) {
           throw new Error("RFID keycards can only be issued to an Occupied room with an active guest stay.");
         }
+        const roomBranch = room.branchId || "br_vi";
+        if (roomBranch !== (req.staffUser.branchId || "br_vi")) {
+          throw new Error("ICT can only issue RFID keycards for rooms in their assigned branch.");
+        }
         const reservation = db.reservations.find((r) => r.id === room.activeReservationId);
         if (!reservation) throw new Error("Active reservation not found.");
         const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        let targetCard;
+        if (cardId) {
+          targetCard = db.rfidCards.find(
+            (c) => c.id === cardId && (c.branchId || "br_vi") === roomBranch
+          );
+          if (!targetCard) throw new Error("Selected RFID card not found in this branch.");
+          if (targetCard.status === "Revoked" || targetCard.status === "Lost") {
+            throw new Error(
+              `Card ${targetCard.cardUid} is ${targetCard.status}. Clear/restore it first before issuing.`
+            );
+          }
+          if (targetCard.status === "Active" && targetCard.reservationId !== reservation.id) {
+            throw new Error(`Card ${targetCard.cardUid} is Active on Room ${targetCard.roomNumber}.`);
+          }
+        } else {
+          targetCard = db.rfidCards.find(
+            (c) => (c.branchId || "br_vi") === roomBranch && c.boundRoomId === room.id && (c.status === "Standby" || c.status === "Expired")
+          );
+        }
+        if (!targetCard) {
+          throw new Error(
+            `No Standby pre-bound keycard exists for Room ${room.roomNumber}. Use "Pre-Encode & Bind Card to Room" first.`
+          );
+        }
         for (const existingCard of db.rfidCards) {
-          if (existingCard.roomId === room.id && existingCard.status === "Active") {
+          if (existingCard.id !== targetCard.id && existingCard.roomId === room.id && (existingCard.status === "Active" || existingCard.status === "Expired")) {
             existingCard.status = "Revoked";
+            existingCard.lockSyncStatus = "Deactivated";
             existingCard.revokedAt = nowIso;
+            existingCard.roomId = null;
+            existingCard.roomNumber = null;
+            existingCard.reservationId = null;
+            existingCard.guestName = null;
           }
         }
-        const targetCard = (cardId ? db.rfidCards.find((c) => c.id === cardId) : null) ?? db.rfidCards.find((c) => c.status === "Unassigned" || c.status === "Revoked") ?? (() => {
-          const c = {
-            id: `rfid_${Date.now()}`,
-            branchId: room.branchId || "br_vi",
-            cardUid: `GLM-RF-${Math.floor(1e3 + Math.random() * 9e3)}X`,
-            label: `Keycard #${db.rfidCards.length + 1}`,
-            roomId: null,
-            roomNumber: null,
-            reservationId: null,
-            guestName: null,
-            status: "Unassigned",
-            issuedAt: null,
-            revokedAt: null,
-            issuedByName: null
-          };
-          db.rfidCards.push(c);
-          return c;
-        })();
+        targetCard.boundRoomId = room.id;
+        targetCard.boundRoomNumber = room.roomNumber;
+        targetCard.boundByName = targetCard.boundByName || req.staffUser.name;
+        targetCard.boundAt = targetCard.boundAt || nowIso;
         targetCard.roomId = room.id;
         targetCard.roomNumber = room.roomNumber;
         targetCard.reservationId = reservation.id;
         targetCard.guestName = reservation.guestName;
         targetCard.status = "Active";
+        targetCard.lockSyncStatus = "Synced";
+        targetCard.autoExpired = false;
+        targetCard.expiresAt = reservation.scheduledCheckOutAt || buildScheduledCheckOutIso(reservation.checkOutDate);
         targetCard.issuedAt = nowIso;
         targetCard.revokedAt = null;
         targetCard.issuedByName = req.staffUser.name;
         room.activeRfidCardId = targetCard.id;
         const rfidLog = {
           id: `rlog_${Date.now()}_iss`,
-          branchId: room.branchId || "br_vi",
+          branchId: roomBranch,
           cardUid: targetCard.cardUid,
           roomNumber: room.roomNumber,
           guestName: reservation.guestName,
@@ -18213,7 +20262,7 @@ data: ${JSON.stringify(data)}
           staffName: req.staffUser.name,
           staffRole: req.staffUser.role,
           result: "Granted",
-          reason: `Keycard encoded for Room ${room.roomNumber} (${reservation.guestName})`,
+          reason: `ICT encoded & activated ${targetCard.cardUid} for Room ${room.roomNumber} (${reservation.guestName})`,
           scannedAt: nowIso
         };
         db.rfidAccessLogs.unshift(rfidLog);
@@ -18234,17 +20283,21 @@ data: ${JSON.stringify(data)}
       res.status(400).json({ error: err instanceof Error ? err.message : "Unable to encode RFID keycard." });
     }
   });
-  router.post("/staff/rfid/revoke", requireStaff(["Super Administrator", "Administrator"]), async (req, res) => {
+  router.post("/staff/rfid/revoke", requireStaff(["ICT"]), async (req, res) => {
     const { cardId, markLost } = req.body ?? {};
     try {
       const outcome = await withTransaction((db) => {
         const target = db.rfidCards.find((c) => c.id === cardId);
         if (!target) throw new Error("RFID card not found.");
+        if ((target.branchId || "br_vi") !== (req.staffUser.branchId || "br_vi")) {
+          throw new Error("ICT can only revoke RFID keycards belonging to their assigned branch.");
+        }
         const nowIso = (/* @__PURE__ */ new Date()).toISOString();
         const prevRoom = target.roomNumber;
         const prevGuest = target.guestName;
         const prevBranch = target.branchId || "br_vi";
         target.status = markLost ? "Lost" : "Revoked";
+        target.lockSyncStatus = "Deactivated";
         target.revokedAt = nowIso;
         if (target.roomId) {
           const room = db.rooms.find((r) => r.id === target.roomId);
@@ -18288,7 +20341,7 @@ data: ${JSON.stringify(data)}
       res.status(400).json({ error: err instanceof Error ? err.message : "Unable to revoke RFID card." });
     }
   });
-  router.post("/staff/rfid/scan", requireStaff(["Super Administrator", "Administrator"]), async (req, res) => {
+  router.post("/staff/rfid/scan", requireStaff(["ICT"]), async (req, res) => {
     const { cardUid, roomNumber } = req.body ?? {};
     if (!cardUid || !roomNumber) {
       res.status(400).json({ error: "Card UID and target room number are required." });
@@ -18298,21 +20351,33 @@ data: ${JSON.stringify(data)}
       const logEntry = await withTransaction((db) => {
         const card = db.rfidCards.find((c) => c.cardUid.toUpperCase() === String(cardUid).trim().toUpperCase());
         const room = db.rooms.find((r) => r.roomNumber === String(roomNumber).trim());
+        if (room && (room.branchId || "br_vi") !== (req.staffUser.branchId || "br_vi")) {
+          throw new Error("ICT can only test door scans for rooms in their assigned branch.");
+        }
         const nowIso = (/* @__PURE__ */ new Date()).toISOString();
         let granted = false;
         let reason = "Unknown RFID keycard UID";
         let guestName = null;
         if (card) {
           guestName = card.guestName;
-          if (card.status !== "Active") {
+          const isExpiredNow = Boolean(card.expiresAt) && new Date(card.expiresAt).getTime() <= Date.now();
+          if (card.status === "Active" && isExpiredNow) {
+            card.status = "Expired";
+            card.autoExpired = true;
+            card.lockSyncStatus = "Deactivated";
+            card.revokedAt = nowIso;
+            reason = `Keycard expired at 2:00 PM checkout cutoff (${card.expiresAt})`;
+          } else if (card.status !== "Active") {
             reason = `Keycard status is ${card.status}`;
-          } else if (!room || card.roomNumber !== room.roomNumber) {
-            reason = `Keycard authorized for Room ${card.roomNumber || "None"}, not Room ${roomNumber}`;
+          } else if (!room || card.roomNumber !== room.roomNumber || card.boundRoomId && card.boundRoomId !== room.id) {
+            reason = `Keycard authorized for Room ${card.roomNumber || card.boundRoomNumber || "None"}, not Room ${roomNumber}`;
           } else if (room.status !== "Occupied") {
             reason = `Room ${room.roomNumber} is currently ${room.status}`;
+          } else if (!card.reservationId || card.reservationId !== room.activeReservationId) {
+            reason = `Keycard reservation mismatch \u2014 card is not bound to the current stay in Room ${room.roomNumber}`;
           } else {
             granted = true;
-            reason = "Active guest RFID access verified";
+            reason = "Active bound keycard verified (room, reservation, and expiry valid)";
           }
         }
         const log = {
@@ -19398,7 +21463,7 @@ data: ${JSON.stringify(data)}
   );
   router.post(
     "/staff/users",
-    requireStaff(["Super Administrator", "Administrator"]),
+    requireStaff(["Super Administrator", "ICT"]),
     async (req, res) => {
       const {
         name,
@@ -19420,6 +21485,8 @@ data: ${JSON.stringify(data)}
         "Administrator",
         "Managing Director",
         "General Manager",
+        "Operations Manager",
+        "ICT",
         "Supervisor",
         "Auditor",
         "Cost Control",
@@ -19470,6 +21537,8 @@ data: ${JSON.stringify(data)}
             Administrator: "AD",
             "Managing Director": "MD",
             "General Manager": "GM",
+            "Operations Manager": "OM",
+            ICT: "IT",
             Supervisor: "SV",
             Auditor: "AU",
             "Cost Control": "CC",
@@ -19479,7 +21548,11 @@ data: ${JSON.stringify(data)}
           };
           const countInGroup = db.staff.filter((s) => s.role === role).length + 1;
           const staffCode = `GLM-${prefixMap[role]}-${String(countInGroup).padStart(2, "0")}`;
-          const targetBranchId = branchId && db.branches.some((b) => b.id === branchId) ? String(branchId) : req.staffUser.branchId || "br_vi";
+          const actorBranch = req.staffUser.branchId || "br_vi";
+          const targetBranchId = req.staffUser.role === "ICT" ? actorBranch : branchId && db.branches.some((b) => b.id === branchId) ? String(branchId) : actorBranch;
+          if (req.staffUser.role === "ICT" && branchId && String(branchId) !== actorBranch) {
+            throw new Error("ICT can only create login accounts for their assigned branch.");
+          }
           const enableMfa = typeof mfaEnabled === "boolean" ? mfaEnabled : isPrivilegedRole(role);
           const resolvedDepartment = department || (role === "Cost Control" || role === "Managing Director" ? "Finance" : role === "General Manager" ? "Accommodation" : role === "Waiter" ? "Restaurant" : "Front Desk");
           const resolvedSalesPoint = salesPoint ? salesPoint : role === "Receptionist" && resolvedDepartment === "Laundry" ? "Laundry Desk" : role === "Receptionist" ? "Front Desk" : role === "Waiter" && resolvedDepartment === "Bar" ? "Sky Lounge Bar" : role === "Waiter" ? "Main Restaurant" : void 0;
@@ -19557,12 +21630,15 @@ data: ${JSON.stringify(data)}
   );
   router.post(
     "/staff/users/:id/resend-welcome-email",
-    requireStaff(["Super Administrator", "Administrator"]),
+    requireStaff(["Super Administrator", "ICT"]),
     async (req, res) => {
       try {
         const result = await withTransaction((db) => {
           const target = db.staff.find((s) => s.id === req.params.id);
           if (!target) throw new Error("Staff account not found.");
+          if (req.staffUser.role === "ICT" && (target.branchId || "br_vi") !== (req.staffUser.branchId || "br_vi")) {
+            throw new Error("ICT can only manage accounts in their assigned branch.");
+          }
           if (!target.active) throw new Error("Cannot send onboarding email to an inactive account.");
           if (!target.email) throw new Error("This staff account does not have a contact email configured.");
           const requestOrigin = `${req.protocol}://${req.get("host")}`;
@@ -19601,7 +21677,7 @@ data: ${JSON.stringify(data)}
   );
   router.patch(
     "/staff/users/:id",
-    requireStaff(["Super Administrator", "Administrator"]),
+    requireStaff(["Super Administrator", "ICT"]),
     async (req, res) => {
       const {
         username,
@@ -19623,6 +21699,8 @@ data: ${JSON.stringify(data)}
         "Administrator",
         "Managing Director",
         "General Manager",
+        "Operations Manager",
+        "ICT",
         "Supervisor",
         "Auditor",
         "Cost Control",
@@ -19638,6 +21716,9 @@ data: ${JSON.stringify(data)}
             throw new Error(
               "Only the Super Administrator can modify Super Administrator, Managing Director, or General Manager accounts."
             );
+          }
+          if (req.staffUser.role === "ICT" && (target.branchId || "br_vi") !== (req.staffUser.branchId || "br_vi")) {
+            throw new Error("ICT can only modify accounts belonging to their assigned branch.");
           }
           if (target.id === req.staffUser.id && active === false) {
             throw new Error("You cannot deactivate your own active session account.");
@@ -19700,10 +21781,17 @@ data: ${JSON.stringify(data)}
             target.supervisorUnit = void 0;
           }
           if (branchId && db.branches.some((b) => b.id === branchId)) {
+            if (req.staffUser.role === "ICT" && String(branchId) !== (req.staffUser.branchId || "br_vi")) {
+              throw new Error("ICT cannot reassign staff accounts to another branch.");
+            }
             target.branchId = String(branchId);
           }
           if (Array.isArray(assignedBranchIds)) {
-            target.assignedBranchIds = assignedBranchIds.map(String);
+            if (req.staffUser.role === "ICT") {
+              target.assignedBranchIds = [req.staffUser.branchId || "br_vi"];
+            } else {
+              target.assignedBranchIds = assignedBranchIds.map(String);
+            }
           }
           if (typeof canReviewReports === "boolean") {
             target.canReviewReports = canReviewReports;

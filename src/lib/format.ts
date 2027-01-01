@@ -183,21 +183,25 @@ export function getUserGroupDescription(role: StaffRole): string {
     case 'Managing Director':
       return 'Executive group oversight across assigned branches, consolidated financials, inventory valuation, and report reviews';
     case 'General Manager':
-      return 'Operational excellence across assigned branches, service delivery KPIs, shift summaries, and management reviews';
+      return 'Operational excellence across assigned branches, service delivery KPIs, shift summaries, housekeeping write-off approvals, and management reviews';
+    case 'Operations Manager':
+      return 'Branch operations oversight, housekeeping asset/write-off approvals, service standards, and cross-unit coordination';
+    case 'ICT':
+      return 'Branch RFID keycard access control, branch user login provisioning (excluding GM, MD & Super Admin), and unit/department ON-OFF switches';
     case 'Administrator':
-      return 'Management analytics, approvals, room/rate management, expenses, and shift oversight';
+      return 'Accountant & management analytics, approvals, room/rate management, expenses, and shift oversight';
     case 'Supervisor':
       return 'Unit-specific oversight, departmental shift review, maintenance utilities/repairs, events & hall management, and branch transfers';
     case 'Auditor':
-      return '24-hour night & internal audit, shift verification, damaged/expired write-off approvals, and immutable audit trails';
+      return '24-hour night & internal audit, shift verification, GRN receiving approvals, damaged/housekeeping write-off approvals, and immutable audit trails';
     case 'Cost Control':
-      return 'Restaurant & Bar POS recipe costing, market lists, purchase monitoring, stock verification, and damaged stock reporting';
+      return 'Restaurant & Bar POS recipe costing, market lists & GRN receiving, purchase monitoring, stock verification, and damaged stock reporting';
     case 'Receptionist':
-      return 'Front desk reservations, 2:00 PM checkout & extensions, corporate folios, pending folio receipt & RFID keycards';
+      return 'Front desk reservations, 2:00 PM checkout & extensions, corporate folios, and pending folio receipt';
     case 'Waiter':
       return 'Restaurant & Bar touchscreen POS, table orders, room-service postings, and shift reconciliation';
     case 'Inventory':
-      return 'Central Store stock receiving, bin cards, requisition releases, stock transfers, and damaged stock reporting';
+      return 'Central Store stock receiving, market list GRNs, bin cards, requisition releases, stock transfers, and damaged stock reporting';
   }
 }
 

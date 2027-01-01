@@ -98,6 +98,7 @@ import {
 } from './systemSettings.ts';
 import { addDaysToDateString, getLagosDateString, getLagosShiftDate, getLagosShiftDateFromIso } from './time.ts';
 import type { HotelDatabase } from './seed.ts';
+import { registerModuleRoutes } from './routesModules.ts';
 
 function computeCorporateSurcharge(
   subtotalNgn: number,
@@ -730,8 +731,14 @@ export function registerExtendedRoutes(router: express.Router, requireStaff: Req
           // Revoke old branch RFID keycards (historical log preserved)
           for (const card of db.rfidCards) {
             if (card.reservationId === reservation.id && card.status === 'Active') {
-              card.status = 'Revoked';
+              card.status = card.boundRoomId === oldRoom?.id ? 'Standby' : 'Revoked';
+              card.lockSyncStatus = 'Deactivated';
               card.revokedAt = nowIso;
+              card.roomId = null;
+              card.roomNumber = null;
+              card.reservationId = null;
+              card.guestName = null;
+              card.expiresAt = null;
             }
           }
 
@@ -4989,12 +4996,33 @@ export function registerExtendedRoutes(router: express.Router, requireStaff: Req
       const cfg = getSupabaseConfig();
       const client = getSupabaseClient();
       if (!cfg.configured || !client) {
+        const missing: string[] = [];
+        if (!cfg.hasUrl) {
+          missing.push(
+            cfg.urlSource === 'placeholder'
+              ? 'SUPABASE_URL (still set to a placeholder or invalid URL)'
+              : 'SUPABASE_URL (or VITE_SUPABASE_URL)'
+          );
+        }
+        if (!cfg.hasAnonKey) {
+          missing.push(
+            cfg.keySource === 'placeholder'
+              ? 'SUPABASE_ANON_KEY (still set to a placeholder value)'
+              : 'SUPABASE_ANON_KEY (or VITE_SUPABASE_ANON_KEY)'
+          );
+        }
+        const detail = `Supabase is not configured on the server. Missing or invalid: ${missing.join(', ')}. Set them in Render Environment Variables or System Settings → API Keys & Env Vars.`;
         res.status(503).json({
           ok: false,
           configured: false,
+          hasUrl: cfg.hasUrl,
+          hasAnonKey: cfg.hasAnonKey,
+          urlSource: cfg.urlSource,
+          keySource: cfg.keySource,
           bucket: cfg.bucket,
           tableName: cfg.tableName,
-          message: 'Supabase environment variables (SUPABASE_URL and SUPABASE_ANON_KEY) are not configured on the server.',
+          error: detail,
+          message: detail,
         });
         return;
       }
@@ -6273,4 +6301,6 @@ export function registerExtendedRoutes(router: express.Router, requireStaff: Req
       });
     }
   );
+
+  registerModuleRoutes(router, requireStaff);
 }

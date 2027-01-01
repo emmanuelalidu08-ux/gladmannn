@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRightLeft,
   Ban,
+  BarChart3,
+  Building2,
   CalendarPlus,
   CheckCircle2,
   ChevronDown,
@@ -42,6 +44,7 @@ import type {
 import { ShiftRecordsPanel } from './ShiftRecordsPanel';
 import { CorporateAccountsView } from './CorporateAccountsView';
 import { EventsManagementView } from './EventsManagementView';
+import { RoomSalesChartsPanel } from './RoomSalesChartsPanel';
 import {
   createDefaultTerminalSelection,
   PosTerminalSelector,
@@ -67,12 +70,14 @@ const ALL_STATUSES: RoomStatus[] = [
 ];
 
 export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRefresh }) => {
+  const canManuallyEncodeRfid = user.role === 'ICT';
   const hideRfidUi =
     user.role === 'Receptionist' ||
     (user.role === 'Supervisor' && user.supervisorUnit === 'Front Desk & Rooms');
   const today = getLagosToday();
   const [subTab, setSubTab] = useState<
     | 'rack'
+    | 'charts'
     | 'pending_charges'
     | 'reservations'
     | 'folios'
@@ -82,6 +87,7 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
     | 'shifts'
     | 'config'
   >('rack');
+  const [showRackCharts, setShowRackCharts] = useState(true);
   const [statusFilter, setStatusFilter] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [resSearchQuery, setResSearchQuery] = useState('');
@@ -131,6 +137,7 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
     discountReason: '',
     depositNgn: 0,
     paymentMethod: 'POS',
+    corporateAccountId: '',
     immediateCheckIn: false,
     returningSourceReservationId: '',
     tappedCardUid: '',
@@ -144,6 +151,7 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
   const [checkInPayMethod, setCheckInPayMethod] = useState<
     'POS' | 'Cash' | 'Bank Transfer' | 'Corporate Account' | 'Complimentary'
   >('POS');
+  const [checkInCorporateAccountId, setCheckInCorporateAccountId] = useState('');
   const [checkInTappedCardUid, setCheckInTappedCardUid] = useState('');
 
   // Folio Inspection & Checkout Drawer
@@ -155,10 +163,12 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
   const [folioEntryMethod, setFolioEntryMethod] = useState<
     'POS' | 'Cash' | 'Bank Transfer' | 'Corporate Account' | 'Complimentary'
   >('POS');
+  const [folioCorporateAccountId, setFolioCorporateAccountId] = useState('');
 
   const [checkoutPayMethod, setCheckoutPayMethod] = useState<
     'POS' | 'Cash' | 'Bank Transfer' | 'Corporate Account' | 'Complimentary'
   >('POS');
+  const [checkoutCorporateAccountId, setCheckoutCorporateAccountId] = useState('');
   const [checkoutPayAmt, setCheckoutPayAmt] = useState<number | null>(null);
   const [transferToCityLedger, setTransferToCityLedger] = useState(false);
 
@@ -329,12 +339,13 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
   }, [showNewResModal, guestEntryMode, returningQuery]);
 
   const availableRfidPool = useMemo(
-    () => state.rfidCards.filter((c) => c.status === 'Unassigned' || c.status === 'Revoked'),
+    () => state.rfidCards.filter((c) => c.status === 'Standby' || c.status === 'Unassigned'),
     [state.rfidCards]
   );
 
   const selectReturningGuestProfile = (profile: ReturningGuestProfile) => {
     setSelectedReturningGuest(profile);
+    const priorRes = state.reservations.find((r) => r.id === profile.sourceReservationId);
     setResForm((prev) => ({
       ...prev,
       guestName: profile.guestName,
@@ -343,8 +354,25 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
       idType: profile.idType || 'International Passport',
       idNumber: profile.idNumberMasked || '',
       returningSourceReservationId: profile.sourceReservationId,
+      corporateAccountId: priorRes?.corporateAccountId || prev.corporateAccountId,
     }));
   };
+
+  const corporateAccounts = state.corporateAccounts || [];
+  const selectedResCorporate = useMemo(
+    () => corporateAccounts.find((c) => c.id === resForm.corporateAccountId) || null,
+    [corporateAccounts, resForm.corporateAccountId]
+  );
+
+  useEffect(() => {
+    if (activeFolio) {
+      setFolioCorporateAccountId(activeFolio.corporateAccountId || '');
+      setCheckoutCorporateAccountId(activeFolio.corporateAccountId || '');
+    } else {
+      setFolioCorporateAccountId('');
+      setCheckoutCorporateAccountId('');
+    }
+  }, [activeFolio?.id, activeFolio?.corporateAccountId]);
 
   const filteredReservations = useMemo(() => {
     const q = resSearchQuery.trim().toLowerCase();
@@ -414,16 +442,28 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
 
   const handleCreateReservation = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (resForm.paymentMethod === 'Corporate Account' && !resForm.corporateAccountId) {
+      notify('err', 'Please select an existing Corporate Guest / Company Account.');
+      return;
+    }
     setBusy(true);
     setFeedback(null);
     try {
-      const res = await api.createStaffReservation({
+      const payload: Record<string, unknown> = {
         ...resForm,
+        ...(resForm.paymentMethod === 'Corporate Account' && resForm.corporateAccountId
+          ? { corporateAccountId: resForm.corporateAccountId }
+          : { corporateAccountId: '' }),
+        ...(canManuallyEncodeRfid && resForm.tappedCardUid.trim()
+          ? { tappedCardUid: resForm.tappedCardUid.trim() }
+          : { tappedCardUid: '' }),
         ...(resForm.paymentMethod === 'POS' && resForm.depositNgn > 0
           ? { terminalPayment: toTerminalPaymentPayload(resTerminalSel, state) }
           : {}),
-      });
+      };
+      const res = await api.createStaffReservation(payload);
       await onRefresh();
+      const wasImmediate = resForm.immediateCheckIn;
       setShowNewResModal(false);
       setGuestEntryMode('new');
       setSelectedReturningGuest(null);
@@ -434,15 +474,24 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
         guestPhone: '',
         guestEmail: '',
         idNumber: '',
+        corporateAccountId: '',
         returningSourceReservationId: '',
         tappedCardUid: '',
       }));
       setResTerminalSel(createDefaultTerminalSelection(state, 'Front Desk'));
+      const isPendingBinding = wasImmediate && res.keycardStatus === 'Pending ICT Binding';
+      const keycardNote = wasImmediate
+        ? isPendingBinding
+          ? ` Keycard Pending ICT Binding — ask ICT to pre-encode and bind a Standby card to Room ${res.reservation.roomNumber}.`
+          : res.rfidCard?.cardUid
+            ? ` Pre-bound keycard (${res.rfidCard.cardUid}) activated & synced for Room ${res.reservation.roomNumber}.`
+            : ` Room ${res.reservation.roomNumber}'s pre-bound keycard activated & synced automatically.`
+        : ' No keycard activated yet (future reservation — activates at check-in).';
       notify(
-        'ok',
+        isPendingBinding ? 'err' : 'ok',
         res.pendingApproval
-          ? `Reservation ${res.reservation.bookingRef} created. Discount >10% submitted for GM approval.`
-          : `${resForm.immediateCheckIn ? 'Walk-in check-in completed' : 'Reservation created'}: ${res.reservation.bookingRef}`
+          ? `Reservation ${res.reservation.bookingRef} created. Discount >10% submitted for GM approval.${keycardNote}`
+          : `${wasImmediate ? 'Room sale & walk-in check-in completed' : 'Reservation created'}: ${res.reservation.bookingRef}.${keycardNote}`
       );
       if (res.reservation.folioId) {
         setActiveFolioId(res.reservation.folioId);
@@ -457,6 +506,14 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
   const handleCompleteCheckIn = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!checkInTarget) return;
+    if (
+      checkInPayMethod === 'Corporate Account' &&
+      !checkInCorporateAccountId &&
+      !checkInTarget.corporateAccountId
+    ) {
+      notify('err', 'Please select an existing Corporate Guest / Company Account.');
+      return;
+    }
     setBusy(true);
     setFeedback(null);
     try {
@@ -465,20 +522,29 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
         idNumber: checkInIdNumber,
         additionalDepositNgn: checkInExtraPay,
         paymentMethod: checkInPayMethod,
-        ...(checkInTappedCardUid.trim() ? { tappedCardUid: checkInTappedCardUid.trim() } : {}),
+        ...(checkInPayMethod === 'Corporate Account' && checkInCorporateAccountId
+          ? { corporateAccountId: checkInCorporateAccountId }
+          : {}),
+        ...(canManuallyEncodeRfid && checkInTappedCardUid.trim()
+          ? { tappedCardUid: checkInTappedCardUid.trim() }
+          : {}),
         ...(checkInPayMethod === 'POS' && checkInExtraPay > 0
           ? { terminalPayment: toTerminalPaymentPayload(checkInTerminalSel, state) }
           : {}),
       })) as any;
       await onRefresh();
       setCheckInTarget(null);
+      setCheckInCorporateAccountId('');
       setCheckInTappedCardUid('');
       setCheckInTerminalSel(createDefaultTerminalSelection(state, 'Front Desk'));
+      const isPendingBinding = res.keycardStatus === 'Pending ICT Binding';
       notify(
-        'ok',
-        `Checked in ${checkInTarget.guestName} to Room ${checkInTarget.roomNumber}. RFID ${
-          res.rfidCard?.cardUid || 'Keycard'
-        } activated.`
+        isPendingBinding ? 'err' : 'ok',
+        isPendingBinding
+          ? `Checked in ${checkInTarget.guestName} to Room ${checkInTarget.roomNumber}. Keycard Pending ICT Binding — ask ICT to bind a Standby card to Room ${checkInTarget.roomNumber}.`
+          : `Checked in ${checkInTarget.guestName} to Room ${checkInTarget.roomNumber}. Keycard ${
+              res.rfidCard?.cardUid ? `${res.rfidCard.cardUid} ` : ''
+            }activated & synced.`
       );
       if (res.folio?.id) {
         setActiveFolioId(res.folio.id);
@@ -526,6 +592,15 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
   const handlePostFolioEntry = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeFolio) return;
+    if (
+      folioEntryType === 'Payment' &&
+      folioEntryMethod === 'Corporate Account' &&
+      !folioCorporateAccountId &&
+      !activeFolio.corporateAccountId
+    ) {
+      notify('err', 'Please select an existing Corporate Guest / Company Account.');
+      return;
+    }
     setBusy(true);
     try {
       await api.postFolioEntry(activeFolio.id, {
@@ -534,6 +609,11 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
         description: folioEntryDesc,
         amountNgn: folioEntryAmt,
         paymentMethod: folioEntryMethod,
+        ...(folioEntryType === 'Payment' &&
+        folioEntryMethod === 'Corporate Account' &&
+        folioCorporateAccountId
+          ? { corporateAccountId: folioCorporateAccountId }
+          : {}),
         ...(folioEntryType === 'Payment' && folioEntryMethod === 'POS'
           ? { terminalPayment: toTerminalPaymentPayload(folioTerminalSel, state) }
           : {}),
@@ -610,13 +690,25 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
 
   const handleCheckout = async () => {
     if (!activeFolio) return;
+    const payAmt = checkoutPayAmt !== null ? checkoutPayAmt : Math.max(0, activeFolio.balanceNgn);
+    if (
+      payAmt > 0 &&
+      checkoutPayMethod === 'Corporate Account' &&
+      !checkoutCorporateAccountId &&
+      !activeFolio.corporateAccountId
+    ) {
+      notify('err', 'Please select an existing Corporate Guest / Company Account.');
+      return;
+    }
     setBusy(true);
     try {
-      const payAmt = checkoutPayAmt !== null ? checkoutPayAmt : Math.max(0, activeFolio.balanceNgn);
       const res = (await api.checkoutFolio(activeFolio.id, {
         paymentMethod: checkoutPayMethod,
         paymentAmountNgn: payAmt,
         transferToCityLedger,
+        ...(checkoutPayMethod === 'Corporate Account' && checkoutCorporateAccountId
+          ? { corporateAccountId: checkoutCorporateAccountId }
+          : {}),
         ...(checkoutPayMethod === 'POS' && payAmt > 0
           ? { terminalPayment: toTerminalPaymentPayload(checkoutTerminalSel, state) }
           : {}),
@@ -925,6 +1017,7 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
         <div className="flex flex-wrap items-center gap-1.5">
           {[
             { id: 'rack', label: 'Room Rack' },
+            { id: 'charts', label: 'Occupancy & Sales Charts' },
             {
               id: 'pending_charges',
               label: `Pending Folio Charges (${waitingChargesCount})`,
@@ -1133,9 +1226,32 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
         </div>
       )}
 
+      {/* OCCUPANCY & RESERVATION CHARTS TAB */}
+      {subTab === 'charts' && (
+        <RoomSalesChartsPanel state={state} />
+      )}
+
       {/* ROOM RACK */}
       {subTab === 'rack' && (
         <div className="space-y-4">
+          {/* Toggleable Room Sales Occupancy & Reservation Charts right on the Receptionist Rack */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between px-1">
+              <span className="text-xs font-semibold text-[#0B192C] flex items-center gap-1.5">
+                <BarChart3 className="w-3.5 h-3.5 text-[#A8802B]" />
+                Live Occupancy &amp; Reservation Overview
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowRackCharts((prev) => !prev)}
+                className="text-xs font-semibold text-[#0B192C] hover:text-[#A8802B] underline cursor-pointer"
+              >
+                {showRackCharts ? 'Hide Charts' : 'Show Charts'}
+              </button>
+            </div>
+            {showRackCharts && <RoomSalesChartsPanel state={state} compact />}
+          </div>
+
           <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
             <div className="relative flex-1 min-w-[220px] max-w-sm">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -1235,12 +1351,24 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                             {roomPendingCount} incoming room charge(s) awaiting Front Desk receipt
                           </p>
                         )}
-                        {!hideRfidUi && rfid && (
+                        {canManuallyEncodeRfid && rfid ? (
                           <p className="text-slate-600 flex items-center gap-1 font-mono">
                             <KeyRound className="w-3 h-3 text-[#A8802B]" />
-                            RFID: {rfid.cardUid}
+                            RFID: {rfid.cardUid} ({rfid.lockSyncStatus || 'Synced'})
                           </p>
-                        )}
+                        ) : room.status === 'Occupied' ? (
+                          room.activeRfidCardId ? (
+                            <p className="text-emerald-700 flex items-center gap-1 text-[11px] font-medium">
+                              <KeyRound className="w-3 h-3" />
+                              Keycard Active (Synced)
+                            </p>
+                          ) : (
+                            <p className="text-amber-700 flex items-center gap-1 text-[11px] font-medium">
+                              <KeyRound className="w-3 h-3" />
+                              Pending ICT Card Binding
+                            </p>
+                          )
+                        ) : null}
                       </div>
                     )}
 
@@ -1264,11 +1392,32 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                             setCheckInTarget(res);
                             setCheckInIdType(res.idType || 'International Passport');
                             setCheckInIdNumber(res.idNumber || '');
+                            setCheckInCorporateAccountId(res.corporateAccountId || '');
                             setCheckInTappedCardUid('');
                           }}
                           className="px-3 py-1.5 bg-[#C59B43] text-[#0B192C] text-xs font-semibold rounded hover:bg-[#A8802B] cursor-pointer"
                         >
                           Check In Guest
+                        </button>
+                      ) : room.status === 'Available' || room.status === 'Inspected' ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResForm((prev) => ({
+                              ...prev,
+                              source: 'walk_in',
+                              roomId: room.id,
+                              checkInDate: today,
+                              checkOutDate: addDaysToLagosDate(today, 1),
+                              immediateCheckIn: true,
+                              tappedCardUid: '',
+                            }));
+                            setShowNewResModal(true);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#C59B43] text-[#0B192C] text-xs font-semibold rounded hover:bg-[#A8802B] cursor-pointer whitespace-nowrap"
+                        >
+                          <KeyRound className="w-3 h-3" />
+                          Sell Room
                         </button>
                       ) : (
                         <span className="text-xs text-slate-400">Ready for assignment</span>
@@ -2580,6 +2729,49 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                 </div>
               </div>
 
+              {resForm.paymentMethod === 'Corporate Account' && (
+                <div className="p-3 bg-[#F8F9FA] border border-slate-200 rounded space-y-2">
+                  <label className="font-semibold text-[#0B192C] flex items-center gap-1.5">
+                    <Building2 className="w-3.5 h-3.5 text-[#A8802B]" />
+                    Select Corporate Guest / Company Account <span className="text-rose-600">*</span>
+                  </label>
+                  <select
+                    required
+                    value={resForm.corporateAccountId}
+                    onChange={(e) => setResForm({ ...resForm, corporateAccountId: e.target.value })}
+                    className="w-full h-10 px-2.5 border border-slate-300 rounded bg-white text-xs"
+                  >
+                    <option value="">Choose an existing corporate account...</option>
+                    {corporateAccounts.map((corp) => (
+                      <option
+                        key={corp.id}
+                        value={corp.id}
+                        disabled={corp.status === 'Suspended'}
+                      >
+                        {corp.accountNumber} · {corp.organizationName} ({corp.contactPerson}) —{' '}
+                        {corp.paymentTerms} · Limit {formatNgn(corp.creditLimitNgn)}
+                        {corp.status === 'Suspended' ? ' [SUSPENDED]' : ''}
+                      </option>
+                    ))}
+                  </select>
+                  {corporateAccounts.length === 0 && (
+                    <p className="text-[11px] text-amber-800">
+                      No corporate accounts exist yet for this branch. Create one under Front Desk → Corporate Accounts first.
+                    </p>
+                  )}
+                  {selectedResCorporate && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 pt-1">
+                      <span>
+                        Contact: <strong className="text-[#0B192C]">{selectedResCorporate.contactPerson}</strong>
+                        {selectedResCorporate.contactPhone ? ` (${selectedResCorporate.contactPhone})` : ''} · Terms:{' '}
+                        <strong>{selectedResCorporate.paymentTerms}</strong> · Discount:{' '}
+                        <strong className="font-mono">{selectedResCorporate.agreedRateDiscountPct}%</strong>
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {resForm.paymentMethod === 'POS' && resForm.depositNgn > 0 && (
                 <PosTerminalSelector
                   state={state}
@@ -2596,50 +2788,68 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                   checked={resForm.immediateCheckIn}
                   onChange={(e) => setResForm({ ...resForm, immediateCheckIn: e.target.checked })}
                 />
-                Immediate Check-In (Opens Guest Folio &amp; Issues RFID Keycard right away)
+                Immediate Check-In (Opens Guest Folio &amp; Auto-Activates Pre-Bound Keycard)
               </label>
 
-              {resForm.immediateCheckIn && (
-                <div className="p-3 bg-[#F8F9FA] border border-slate-200 rounded space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="font-semibold text-[#0B192C] flex items-center gap-1.5">
-                      <KeyRound className="w-3.5 h-3.5 text-[#C59B43]" />
-                      Tap RFID Keycard on Reader to Issue
-                    </label>
-                    <span className="text-[10px] font-mono text-slate-500">
-                      Leave blank to auto-assign pool card
+              {resForm.immediateCheckIn ? (
+                canManuallyEncodeRfid ? (
+                  <div className="p-3 bg-[#F8F9FA] border border-slate-200 rounded space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="font-semibold text-[#0B192C] flex items-center gap-1.5">
+                        <KeyRound className="w-3.5 h-3.5 text-[#C59B43]" />
+                        Tap Pre-Bound / Standby RFID Keycard (ICT Encoder)
+                      </label>
+                      <span className="text-[10px] font-mono text-slate-500">
+                        Leave blank to use room&apos;s Standby card
+                      </span>
+                    </div>
+                    <input
+                      type="text"
+                      value={resForm.tappedCardUid}
+                      onChange={(e) => setResForm({ ...resForm, tappedCardUid: e.target.value })}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') e.preventDefault();
+                      }}
+                      placeholder="Focus here and tap RFID card (e.g. GLM-RF-4821A)..."
+                      className="w-full h-9 px-3 border border-slate-300 rounded bg-white font-mono"
+                    />
+                    {availableRfidPool.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[10px] text-slate-500">Standby / unassigned stock:</span>
+                        {availableRfidPool.slice(0, 4).map((c) => (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => setResForm((prev) => ({ ...prev, tappedCardUid: c.cardUid }))}
+                            className={`px-2 py-0.5 border rounded font-mono text-[10px] cursor-pointer ${
+                              resForm.tappedCardUid.toUpperCase() === c.cardUid.toUpperCase()
+                                ? 'bg-[#0B192C] text-white border-[#0B192C]'
+                                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                            }`}
+                          >
+                            {c.cardUid}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded flex items-start gap-2 text-[11px] text-emerald-900">
+                    <KeyRound className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>Verified Check-In &amp; Auto-Activation:</strong> Once the room is Available/Inspected, government ID is recorded, and deposit or active Corporate Account is confirmed, this room&apos;s dedicated ICT-bound Standby keycard activates automatically (prior cards are revoked, revoked/lost cards are never reused, expires at 2:00 PM WAT checkout). If no Standby card is bound, check-in proceeds as Pending ICT Binding.
                     </span>
                   </div>
-                  <input
-                    type="text"
-                    value={resForm.tappedCardUid}
-                    onChange={(e) => setResForm({ ...resForm, tappedCardUid: e.target.value })}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') e.preventDefault();
-                    }}
-                    placeholder="Focus here and tap RFID card (e.g. GLM-RF-4821A)..."
-                    className="w-full h-9 px-3 border border-slate-300 rounded bg-white font-mono"
-                  />
-                  {availableRfidPool.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[10px] text-slate-500">Quick-tap pool card:</span>
-                      {availableRfidPool.slice(0, 4).map((c) => (
-                        <button
-                          key={c.id}
-                          type="button"
-                          onClick={() => setResForm((prev) => ({ ...prev, tappedCardUid: c.cardUid }))}
-                          className={`px-2 py-0.5 border rounded font-mono text-[10px] cursor-pointer ${
-                            resForm.tappedCardUid.toUpperCase() === c.cardUid.toUpperCase()
-                              ? 'bg-[#0B192C] text-white border-[#0B192C]'
-                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
-                          }`}
-                        >
-                          {c.cardUid}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                )
+              ) : (
+                !canManuallyEncodeRfid && (
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded flex items-start gap-2 text-[11px] text-slate-700">
+                    <KeyRound className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>Future Reservation:</strong> No keycard will be activated yet. This room&apos;s pre-bound ICT keycard activates automatically at check-in once ID and payment are verified.
+                    </span>
+                  </div>
+                )
               )}
 
               <div className="pt-4 border-t border-slate-200 flex justify-end gap-3">
@@ -2738,6 +2948,34 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                 </div>
               </div>
 
+              {checkInPayMethod === 'Corporate Account' && (
+                <div className="p-3 bg-[#F8F9FA] border border-slate-200 rounded space-y-2">
+                  <label className="font-semibold text-[#0B192C] flex items-center gap-1.5">
+                    <Building2 className="w-3.5 h-3.5 text-[#A8802B]" />
+                    Corporate Guest / Company Account <span className="text-rose-600">*</span>
+                  </label>
+                  <select
+                    required
+                    value={checkInCorporateAccountId}
+                    onChange={(e) => setCheckInCorporateAccountId(e.target.value)}
+                    className="w-full h-10 px-2.5 border border-slate-300 rounded bg-white text-xs"
+                  >
+                    <option value="">Choose an existing corporate account...</option>
+                    {corporateAccounts.map((corp) => (
+                      <option
+                        key={corp.id}
+                        value={corp.id}
+                        disabled={corp.status === 'Suspended'}
+                      >
+                        {corp.accountNumber} · {corp.organizationName} ({corp.contactPerson}) —{' '}
+                        {corp.paymentTerms}
+                        {corp.status === 'Suspended' ? ' [SUSPENDED]' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               {checkInPayMethod === 'POS' && checkInExtraPay > 0 && (
                 <PosTerminalSelector
                   state={state}
@@ -2748,43 +2986,52 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                 />
               )}
 
-              {/* Tap RFID Keycard to Issue on Check-In */}
-              <div className="p-3 bg-[#F8F9FA] border border-slate-200 rounded space-y-2">
-                <label className="block font-semibold text-[#0B192C] flex items-center gap-1.5">
-                  <KeyRound className="w-3.5 h-3.5 text-[#C59B43]" />
-                  Tap RFID Card to Issue (Encoder / USB Reader)
-                </label>
-                <input
-                  type="text"
-                  autoFocus
-                  value={checkInTappedCardUid}
-                  onChange={(e) => setCheckInTappedCardUid(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') e.preventDefault();
-                  }}
-                  placeholder="Tap keycard or leave blank for next available card..."
-                  className="w-full h-9 px-3 border border-slate-300 rounded bg-white font-mono"
-                />
-                {availableRfidPool.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[10px] text-slate-500">Available stock:</span>
-                    {availableRfidPool.slice(0, 4).map((c) => (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => setCheckInTappedCardUid(c.cardUid)}
-                        className={`px-2 py-0.5 border rounded font-mono text-[10px] cursor-pointer ${
-                          checkInTappedCardUid.toUpperCase() === c.cardUid.toUpperCase()
-                            ? 'bg-[#0B192C] text-white border-[#0B192C]'
-                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
-                        }`}
-                      >
-                        {c.cardUid}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
+              {/* RFID Keycard Auto-Activation / ICT-Only Manual Tap */}
+              {canManuallyEncodeRfid ? (
+                <div className="p-3 bg-[#F8F9FA] border border-slate-200 rounded space-y-2">
+                  <label className="block font-semibold text-[#0B192C] flex items-center gap-1.5">
+                    <KeyRound className="w-3.5 h-3.5 text-[#C59B43]" />
+                    Tap RFID Card to Issue (ICT Encoder / USB Reader)
+                  </label>
+                  <input
+                    type="text"
+                    autoFocus
+                    value={checkInTappedCardUid}
+                    onChange={(e) => setCheckInTappedCardUid(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') e.preventDefault();
+                    }}
+                    placeholder="Tap keycard or leave blank for next available card..."
+                    className="w-full h-9 px-3 border border-slate-300 rounded bg-white font-mono"
+                  />
+                  {availableRfidPool.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10px] text-slate-500">Available stock:</span>
+                      {availableRfidPool.slice(0, 4).map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => setCheckInTappedCardUid(c.cardUid)}
+                          className={`px-2 py-0.5 border rounded font-mono text-[10px] cursor-pointer ${
+                            checkInTappedCardUid.toUpperCase() === c.cardUid.toUpperCase()
+                              ? 'bg-[#0B192C] text-white border-[#0B192C]'
+                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                          }`}
+                        >
+                          {c.cardUid}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded flex items-start gap-2 text-[11px] text-emerald-900">
+                  <KeyRound className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>Verified Check-In &amp; Auto-Activation:</strong> With ID recorded and payment or active Corporate Account confirmed, this room&apos;s pre-bound ICT Standby keycard activates automatically (prior cards revoked, expires at 2:00 PM WAT checkout). Revoked/lost cards are never reused; if none is bound, check-in proceeds as Pending ICT Binding.
+                  </span>
+                </div>
+              )}
 
               <div className="pt-3 border-t border-slate-200 flex justify-end gap-3">
                 <button type="button" onClick={() => setCheckInTarget(null)} className="px-4 py-2 text-slate-600 cursor-pointer">
@@ -2795,7 +3042,11 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                   disabled={busy}
                   className="px-5 py-2 bg-[#0B192C] text-white font-semibold rounded cursor-pointer"
                 >
-                  {busy ? 'Checking In...' : 'Confirm Check-In & Issue RFID'}
+                  {busy
+                    ? 'Checking In...'
+                    : canManuallyEncodeRfid
+                      ? 'Confirm Check-In & Issue RFID'
+                      : 'Confirm Check-In & Activate Keycard'}
                 </button>
               </div>
             </form>
@@ -3405,6 +3656,26 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                       <option value="Complimentary">Complimentary</option>
                     </select>
                   </div>
+                  {folioEntryType === 'Payment' && folioEntryMethod === 'Corporate Account' && (
+                    <select
+                      required
+                      value={folioCorporateAccountId}
+                      onChange={(e) => setFolioCorporateAccountId(e.target.value)}
+                      className="w-full h-9 px-2.5 border border-slate-300 rounded bg-white text-xs"
+                    >
+                      <option value="">Choose an existing corporate account...</option>
+                      {corporateAccounts.map((corp) => (
+                        <option
+                          key={corp.id}
+                          value={corp.id}
+                          disabled={corp.status === 'Suspended'}
+                        >
+                          {corp.accountNumber} · {corp.organizationName} ({corp.contactPerson})
+                          {corp.status === 'Suspended' ? ' [SUSPENDED]' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                   {folioEntryType === 'Payment' && folioEntryMethod === 'POS' && (
                     <PosTerminalSelector
                       state={state}
@@ -3465,6 +3736,26 @@ export const FrontDeskView: React.FC<FrontDeskViewProps> = ({ state, user, onRef
                       className="h-9 px-3 border border-slate-300 rounded font-mono"
                     />
                   </div>
+                  {checkoutPayMethod === 'Corporate Account' && (
+                    <select
+                      required
+                      value={checkoutCorporateAccountId}
+                      onChange={(e) => setCheckoutCorporateAccountId(e.target.value)}
+                      className="w-full h-9 px-2.5 border border-slate-300 rounded bg-white text-xs"
+                    >
+                      <option value="">Choose an existing corporate account...</option>
+                      {corporateAccounts.map((corp) => (
+                        <option
+                          key={corp.id}
+                          value={corp.id}
+                          disabled={corp.status === 'Suspended'}
+                        >
+                          {corp.accountNumber} · {corp.organizationName} ({corp.contactPerson})
+                          {corp.status === 'Suspended' ? ' [SUSPENDED]' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                   {checkoutPayMethod === 'POS' &&
                     (checkoutPayAmt !== null ? checkoutPayAmt : Math.max(0, activeFolio.balanceNgn)) > 0 && (
                       <PosTerminalSelector

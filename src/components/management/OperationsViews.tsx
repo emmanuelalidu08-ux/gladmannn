@@ -56,6 +56,8 @@ import { DepartmentShiftSummaryMatrix } from './DepartmentShiftSummaryMatrix';
 import { ShiftHandoverQuickModal } from './ShiftHandoverView';
 import { DamagedStockView } from './DamagedStockView';
 import { RfidAuditLogPanel } from './RfidAuditLogPanel';
+import { HousekeepingInventoryView } from './HousekeepingInventoryView';
+import { MarketListGrnPanel } from './MarketListGrnPanel';
 import {
   createDefaultTerminalSelection,
   PosTerminalSelector,
@@ -890,6 +892,7 @@ export const LaundryView: React.FC<SharedModuleProps> = ({ state, user, onRefres
 // -----------------------------------------------------------------------------
 export const HousekeepingView: React.FC<SharedModuleProps> = ({ state, user, onRefresh }) => {
   const today = getLagosToday();
+  const [hkTab, setHkTab] = useState<'turnover' | 'inventory'>('inventory');
   const [busy, setBusy] = useState(false);
 
   const transition = async (roomId: string, status: RoomStatus) => {
@@ -902,8 +905,44 @@ export const HousekeepingView: React.FC<SharedModuleProps> = ({ state, user, onR
     }
   };
 
+  const pendingWriteOffs = (state.housekeepingWriteOffs || []).filter((w) => w.status === 'Pending').length;
+
   return (
-    <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+    <div className="space-y-4">
+      <div className="bg-white border border-slate-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <button
+            type="button"
+            onClick={() => setHkTab('inventory')}
+            className={`px-3.5 py-2 rounded font-semibold cursor-pointer transition-colors ${
+              hkTab === 'inventory'
+                ? 'bg-[#0B192C] text-white'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            Housekeeping Inventory &amp; Write-Offs ({(state.housekeepingInventoryItems || []).length})
+            {pendingWriteOffs > 0 && (
+              <span className="ml-1.5 font-mono text-[#D6B265]">· {pendingWriteOffs} pending</span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setHkTab('turnover')}
+            className={`px-3.5 py-2 rounded font-semibold cursor-pointer transition-colors ${
+              hkTab === 'turnover'
+                ? 'bg-[#0B192C] text-white'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            Room Turnover Board ({state.rooms.length})
+          </button>
+        </div>
+      </div>
+
+      {hkTab === 'inventory' ? (
+        <HousekeepingInventoryView state={state} user={user} onRefresh={onRefresh} />
+      ) : (
+      <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="text-sm font-semibold text-[#0B192C]">Housekeeping &amp; Room Turnover Board</h3>
@@ -1049,6 +1088,8 @@ export const HousekeepingView: React.FC<SharedModuleProps> = ({ state, user, onR
         })}
       </div>
     </div>
+      )}
+    </div>
   );
 };
 
@@ -1100,7 +1141,7 @@ export const InventoryView: React.FC<SharedModuleProps> = ({ state, user, onRefr
   }, [state.inventoryMovements, supScope]);
 
   const [invSectionTab, setInvSectionTab] = useState<
-    'registry' | 'purchase_requests' | 'bincards' | 'ledger' | 'damaged'
+    'registry' | 'market_grn' | 'purchase_requests' | 'bincards' | 'ledger' | 'damaged'
   >('registry');
   const [stockScopeTab, setStockScopeTab] = useState<'both' | 'store' | 'department'>('both');
   const [deptFilter, setDeptFilter] = useState<string>(() => singleLockedDept || 'All');
@@ -2017,6 +2058,17 @@ export const InventoryView: React.FC<SharedModuleProps> = ({ state, user, onRefr
             }`}
           >
             All Movement Ledger ({scopedMovements.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setInvSectionTab('market_grn')}
+            className={`px-3.5 py-2 rounded font-semibold cursor-pointer transition-colors ${
+              invSectionTab === 'market_grn'
+                ? 'bg-[#0B192C] text-white'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            Market List GRNs ({(state.marketLists || []).length})
           </button>
           <button
             type="button"
@@ -4406,7 +4458,17 @@ export const InventoryView: React.FC<SharedModuleProps> = ({ state, user, onRefr
         </div>
       )}
 
-      {/* TAB 4: DAMAGED, EXPIRED & UNUSABLE STOCK */}
+      {/* TAB 4: MARKET LIST GRN RECEIVING & AUDITOR APPROVAL */}
+      {invSectionTab === 'market_grn' && (
+        <MarketListGrnPanel
+          mode="inventory"
+          state={state}
+          user={user}
+          onRefresh={onRefresh}
+        />
+      )}
+
+      {/* TAB 5: DAMAGED, EXPIRED & UNUSABLE STOCK */}
       {invSectionTab === 'damaged' && (
         <DamagedStockView state={state} user={user} onRefresh={onRefresh} />
       )}
@@ -4418,23 +4480,87 @@ export const InventoryView: React.FC<SharedModuleProps> = ({ state, user, onRefr
 // RFID ACCESS CONTROL
 // -----------------------------------------------------------------------------
 export const RfidView: React.FC<SharedModuleProps> = ({ state, user, onRefresh }) => {
+  const isIctOnly = user.role === 'ICT';
   const today = getLagosToday();
   const [scanCardUid, setScanCardUid] = useState(state.rfidCards[0]?.cardUid || '');
   const [scanRoom, setScanRoom] = useState(state.rooms[0]?.roomNumber || '201');
+  const [bindRoomId, setBindRoomId] = useState(state.rooms[0]?.id || '');
+  const [bindCardId, setBindCardId] = useState('');
+  const [bindCardUid, setBindCardUid] = useState('');
+  const [bindLabel, setBindLabel] = useState('');
   const [issueRoomId, setIssueRoomId] = useState('');
   const [expandedCardId, setExpandedCardId] = useState<string | null>(null);
   const [scanResult, setScanResult] = useState<{ result: string; reason: string } | null>(null);
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const occupiedRooms = state.rooms.filter((r) => r.status === 'Occupied');
+  const unassignedPool = state.rfidCards.filter((c) => c.status === 'Unassigned');
+  const boundRoomIds = useMemo(
+    () =>
+      new Set(
+        state.rfidCards
+          .filter((c) => c.boundRoomId && (c.status === 'Standby' || c.status === 'Active'))
+          .map((c) => c.boundRoomId as string)
+      ),
+    [state.rfidCards]
+  );
+  const unboundRooms = state.rooms.filter((r) => !boundRoomIds.has(r.id));
+
+  if (!isIctOnly) {
+    return (
+      <div className="bg-white border border-slate-200 rounded-lg p-8 text-center space-y-2">
+        <KeyRound className="w-8 h-8 text-[#A8802B] mx-auto" />
+        <h3 className="text-base font-semibold text-[#0B192C]">ICT-Only Access</h3>
+        <p className="text-xs text-slate-600 max-w-md mx-auto">
+          RFID keycard encoding, room binding, assignment, revocation, and door reader verification are restricted exclusively to the ICT department.
+        </p>
+      </div>
+    );
+  }
+
+  const handleBind = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bindRoomId) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await api.bindRfidCard({
+        roomId: bindRoomId,
+        ...(bindCardId ? { cardId: bindCardId } : { cardUid: bindCardUid.trim() }),
+        ...(bindLabel.trim() ? { label: bindLabel.trim() } : {}),
+      });
+      setBindCardId('');
+      setBindCardUid('');
+      setBindLabel('');
+      await onRefresh();
+      setFeedback({
+        type: 'ok',
+        text: `Bound ${res.card.cardUid} to Room ${res.card.boundRoomNumber} in Standby. It will auto-activate upon verified check-in.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to bind keycard to room.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleScan = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
+    setFeedback(null);
     try {
       const res = await api.scanRfidCard(scanCardUid, scanRoom);
       setScanResult(res.log);
       await onRefresh();
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Door scan verification failed.',
+      });
     } finally {
       setBusy(false);
     }
@@ -4442,9 +4568,46 @@ export const RfidView: React.FC<SharedModuleProps> = ({ state, user, onRefresh }
 
   const handleRevoke = async (cardId: string, markLost: boolean) => {
     setBusy(true);
+    setFeedback(null);
     try {
       await api.revokeRfidCard(cardId, markLost);
       await onRefresh();
+      setFeedback({
+        type: 'ok',
+        text: markLost
+          ? 'Keycard flagged Lost and permanently blocked from reuse.'
+          : 'Keycard revoked and deactivated.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to revoke keycard.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRestore = async (cardId: string, unbind: boolean) => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await api.restoreRfidCard(cardId, {
+        unbind,
+        reason: unbind
+          ? 'Recovered and returned to Unassigned stock by ICT'
+          : 'Recovered, sanitized, and restored to Standby by ICT',
+      });
+      await onRefresh();
+      setFeedback({
+        type: 'ok',
+        text: `${res.card.cardUid} cleared by ICT → ${res.card.status}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to clear keycard.',
+      });
     } finally {
       setBusy(false);
     }
@@ -4454,9 +4617,19 @@ export const RfidView: React.FC<SharedModuleProps> = ({ state, user, onRefresh }
     e.preventDefault();
     if (!issueRoomId) return;
     setBusy(true);
+    setFeedback(null);
     try {
       await api.issueRfidCard({ roomId: issueRoomId });
       await onRefresh();
+      setFeedback({
+        type: 'ok',
+        text: 'Bound room keycard activated & synced for the occupied guest stay.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to activate bound room keycard.',
+      });
     } finally {
       setBusy(false);
     }
@@ -4464,15 +4637,120 @@ export const RfidView: React.FC<SharedModuleProps> = ({ state, user, onRefresh }
 
   return (
     <div className="space-y-6">
+      {feedback && (
+        <div
+          className={`px-4 py-3 rounded border text-xs flex items-center justify-between gap-3 ${
+            feedback.type === 'ok'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-rose-50 border-rose-200 text-rose-900'
+          }`}
+        >
+          <span>{feedback.text}</span>
+          <button type="button" onClick={() => setFeedback(null)} className="underline cursor-pointer">
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {unboundRooms.length > 0 && (
+        <div className="px-4 py-3 rounded border border-amber-200 bg-amber-50/70 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
+          <span>
+            <strong>Option A Readiness:</strong>{' '}
+            <span className="font-mono font-bold">{unboundRooms.length}</span> room(s) still need a pre-encoded{' '}
+            <strong>Standby</strong> keycard bound before auto-activation can run at check-in:{' '}
+            <span className="font-mono">
+              {unboundRooms.slice(0, 8).map((r) => r.roomNumber).join(', ')}
+              {unboundRooms.length > 8 ? ` +${unboundRooms.length - 8} more` : ''}
+            </span>
+          </span>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <div className="lg:col-span-5 bg-white border border-slate-200 rounded-lg p-5 space-y-5">
+          {/* Option A: Pre-Encode & Permanently Bind Card to Room */}
+          <form onSubmit={handleBind} className="space-y-3 text-xs pb-4 border-b border-slate-200">
+            <div className="flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-[#C59B43]" />
+              <h3 className="text-sm font-semibold text-[#0B192C]">
+                Pre-Encode &amp; Bind Card to Room
+              </h3>
+            </div>
+            <p className="text-slate-500">
+              Permanently bind a physical keycard to a room in <strong>Standby</strong> mode. Reception cannot pull from pools or reuse revoked cards.
+            </p>
+            <div>
+              <label className="block text-slate-600 mb-1">Target Room</label>
+              <select
+                required
+                value={bindRoomId}
+                onChange={(e) => setBindRoomId(e.target.value)}
+                className="w-full h-9 px-2.5 border border-slate-300 rounded bg-white"
+              >
+                {state.rooms.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    Room {r.roomNumber} ({r.roomType}) {boundRoomIds.has(r.id) ? '— Bound' : '— Needs Card'}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {unassignedPool.length > 0 && (
+              <div>
+                <label className="block text-slate-600 mb-1">Use Unassigned Stock Card (Optional)</label>
+                <select
+                  value={bindCardId}
+                  onChange={(e) => setBindCardId(e.target.value)}
+                  className="w-full h-9 px-2.5 border border-slate-300 rounded bg-white font-mono"
+                >
+                  <option value="">Register new physical Card UID below...</option>
+                  {unassignedPool.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.cardUid} · {c.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            {!bindCardId && (
+              <div>
+                <label className="block text-slate-600 mb-1">Physical Card UID</label>
+                <input
+                  type="text"
+                  required
+                  value={bindCardUid}
+                  onChange={(e) => setBindCardUid(e.target.value)}
+                  placeholder="Tap reader or type UID (e.g. GLM-RF-9102A)"
+                  className="w-full h-9 px-2.5 border border-slate-300 rounded font-mono bg-white"
+                />
+              </div>
+            )}
+            <div>
+              <label className="block text-slate-600 mb-1">Label (Optional)</label>
+              <input
+                type="text"
+                value={bindLabel}
+                onChange={(e) => setBindLabel(e.target.value)}
+                placeholder="e.g. Room 204 Primary Keycard"
+                className="w-full h-9 px-2.5 border border-slate-300 rounded bg-white"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={busy}
+              className="w-full h-9 bg-[#0B192C] text-white font-semibold rounded hover:bg-[#132844] cursor-pointer"
+            >
+              Bind Card in Standby Mode
+            </button>
+          </form>
+
+          {/* Door Lock Verification */}
           <div>
             <div className="flex items-center gap-2 mb-2">
               <KeyRound className="w-4 h-4 text-[#C59B43]" />
               <h3 className="text-sm font-semibold text-[#0B192C]">RFID Door Lock Verification</h3>
             </div>
-            <p className="text-xs text-slate-500 mb-4">
-              Test physical room door readers against live hotel check-in and revocation records.
+            <p className="text-xs text-slate-500 mb-3">
+              Enforces card status, bound room match, active reservation match, and 2:00 PM expiry cutoff.
             </p>
             <form onSubmit={handleScan} className="space-y-3 text-xs">
               <div>
@@ -4480,11 +4758,12 @@ export const RfidView: React.FC<SharedModuleProps> = ({ state, user, onRefresh }
                 <select
                   value={scanCardUid}
                   onChange={(e) => setScanCardUid(e.target.value)}
-                  className="w-full h-10 px-2.5 border border-slate-300 rounded bg-white font-mono"
+                  className="w-full h-9 px-2.5 border border-slate-300 rounded bg-white font-mono"
                 >
                   {state.rfidCards.map((c) => (
                     <option key={c.id} value={c.cardUid}>
-                      {c.cardUid} ({c.status} {c.roomNumber ? `· Rm ${c.roomNumber}` : ''})
+                      {c.cardUid} ({c.status}
+                      {c.boundRoomNumber ? ` · Bound Rm ${c.boundRoomNumber}` : c.roomNumber ? ` · Rm ${c.roomNumber}` : ''})
                     </option>
                   ))}
                 </select>
@@ -4494,7 +4773,7 @@ export const RfidView: React.FC<SharedModuleProps> = ({ state, user, onRefresh }
                 <select
                   value={scanRoom}
                   onChange={(e) => setScanRoom(e.target.value)}
-                  className="w-full h-10 px-2.5 border border-slate-300 rounded bg-white font-mono"
+                  className="w-full h-9 px-2.5 border border-slate-300 rounded bg-white font-mono"
                 >
                   {state.rooms.map((r) => (
                     <option key={r.id} value={r.roomNumber}>
@@ -4503,7 +4782,7 @@ export const RfidView: React.FC<SharedModuleProps> = ({ state, user, onRefresh }
                   ))}
                 </select>
               </div>
-              <button type="submit" disabled={busy} className="w-full h-10 bg-[#0B192C] text-white font-semibold rounded cursor-pointer">
+              <button type="submit" disabled={busy} className="w-full h-9 border border-[#0B192C] text-[#0B192C] font-semibold rounded hover:bg-slate-50 cursor-pointer">
                 Simulate Door Tap
               </button>
             </form>
@@ -4529,7 +4808,7 @@ export const RfidView: React.FC<SharedModuleProps> = ({ state, user, onRefresh }
           </div>
 
           <form onSubmit={handleIssue} className="pt-4 border-t border-slate-200 space-y-3 text-xs">
-            <h4 className="font-semibold text-[#0B192C]">Re-Encode / Issue Replacement Keycard</h4>
+            <h4 className="font-semibold text-[#0B192C]">Activate Bound Card for Occupied Room</h4>
             <select
               required
               value={issueRoomId}
@@ -4544,14 +4823,14 @@ export const RfidView: React.FC<SharedModuleProps> = ({ state, user, onRefresh }
               ))}
             </select>
             <button type="submit" disabled={busy} className="w-full h-9 bg-[#C59B43] text-[#0B192C] font-semibold rounded cursor-pointer">
-              Encode Active RFID Keycard
+              Activate Room’s Pre-Bound Keycard
             </button>
           </form>
         </div>
 
         <div className="lg:col-span-7 bg-white border border-slate-200 rounded-lg p-5">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <h3 className="text-sm font-semibold text-[#0B192C]">RFID Keycard Registry</h3>
+            <h3 className="text-sm font-semibold text-[#0B192C]">RFID Keycard Registry (Option A — Bound Cards)</h3>
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -4564,15 +4843,17 @@ export const RfidView: React.FC<SharedModuleProps> = ({ state, user, onRefresh }
                     meta: [{ label: 'Total Keycards', value: String(state.rfidCards.length) }],
                     columns: [
                       { header: 'Card UID' },
-                      { header: 'Room' },
-                      { header: 'Guest' },
+                      { header: 'Bound Room' },
+                      { header: 'Active Guest' },
                       { header: 'Status' },
+                      { header: 'Lock Sync' },
                     ],
                     rows: state.rfidCards.map((c) => [
                       c.cardUid,
-                      c.roomNumber ? `Rm ${c.roomNumber}` : '—',
-                      c.guestName || 'Unassigned',
+                      c.boundRoomNumber ? `Rm ${c.boundRoomNumber}` : 'Unbound',
+                      c.guestName || '—',
                       c.status,
+                      c.lockSyncStatus || '—',
                     ]),
                   })
                 }
@@ -4590,10 +4871,12 @@ export const RfidView: React.FC<SharedModuleProps> = ({ state, user, onRefresh }
                     [
                       { header: 'Card UID', value: (c) => c.cardUid },
                       { header: 'Label', value: (c) => c.label },
-                      { header: 'Room', value: (c) => c.roomNumber || 'Unassigned' },
-                      { header: 'Guest', value: (c) => c.guestName || 'Unassigned' },
+                      { header: 'Bound Room', value: (c) => c.boundRoomNumber || 'Unbound' },
+                      { header: 'Guest', value: (c) => c.guestName || '—' },
                       { header: 'Status', value: (c) => c.status },
-                      { header: 'Issued By', value: (c) => c.issuedByName || '—' },
+                      { header: 'Lock Sync', value: (c) => c.lockSyncStatus || '—' },
+                      { header: 'Bound By (ICT)', value: (c) => c.boundByName || '—' },
+                      { header: 'Activated By', value: (c) => c.issuedByName || '—' },
                     ],
                     state.rfidCards
                   )
@@ -4612,9 +4895,9 @@ export const RfidView: React.FC<SharedModuleProps> = ({ state, user, onRefresh }
                 <tr className="border-b border-slate-200 text-left text-slate-500">
                   <th className="py-2 pr-2 w-7" aria-label="Expand keycard" />
                   <th className="py-2 pr-3">Card UID</th>
-                  <th className="py-2 pr-3">Room</th>
-                  <th className="py-2 pr-3">Assigned Guest</th>
-                  <th className="py-2 pr-3">2PM WAT Expiry</th>
+                  <th className="py-2 pr-3">Bound Room</th>
+                  <th className="py-2 pr-3">Active Guest</th>
+                  <th className="py-2 pr-3">2PM Expiry</th>
                   <th className="py-2 pr-3">Status</th>
                   <th className="py-2 text-right">Actions</th>
                 </tr>
@@ -4625,11 +4908,13 @@ export const RfidView: React.FC<SharedModuleProps> = ({ state, user, onRefresh }
                   const statusColor =
                     c.status === 'Active'
                       ? 'text-emerald-700'
-                      : c.status === 'Expired'
-                        ? 'text-amber-700'
-                        : c.status === 'Revoked' || c.status === 'Lost'
-                          ? 'text-rose-700'
-                          : 'text-slate-500';
+                      : c.status === 'Standby'
+                        ? 'text-sky-700'
+                        : c.status === 'Expired'
+                          ? 'text-amber-700'
+                          : c.status === 'Revoked' || c.status === 'Lost'
+                            ? 'text-rose-700'
+                            : 'text-slate-500';
                   return (
                     <React.Fragment key={c.id}>
                       <tr className="h-10">
@@ -4647,10 +4932,12 @@ export const RfidView: React.FC<SharedModuleProps> = ({ state, user, onRefresh }
                             )}
                           </button>
                         </td>
-                        <td className="py-2 pr-3 font-mono font-semibold text-[#0B192C]">{c.cardUid}</td>
-                        <td className="py-2 pr-3 font-mono">{c.roomNumber ? `Rm ${c.roomNumber}` : '—'}</td>
-                        <td className="py-2 pr-3">{c.guestName || 'Unassigned'}</td>
-                        <td className="py-2 pr-3 font-mono text-[11px] text-slate-600">
+                        <td className="py-2 pr-3 font-mono font-semibold text-[#0B192C] whitespace-nowrap">{c.cardUid}</td>
+                        <td className="py-2 pr-3 font-mono whitespace-nowrap">
+                          {c.boundRoomNumber ? `Rm ${c.boundRoomNumber}` : 'Unbound'}
+                        </td>
+                        <td className="py-2 pr-3">{c.guestName || (c.status === 'Standby' ? 'Ready (Standby)' : '—')}</td>
+                        <td className="py-2 pr-3 font-mono text-[11px] text-slate-600 whitespace-nowrap">
                           {c.expiresAt ? formatLagosDateTime(c.expiresAt) : '—'}
                           {c.autoExpired && (
                             <span className="block text-[10px] text-amber-700 font-sans font-medium">
@@ -4658,12 +4945,20 @@ export const RfidView: React.FC<SharedModuleProps> = ({ state, user, onRefresh }
                             </span>
                           )}
                         </td>
-                        <td className={`py-2 pr-3 font-semibold ${statusColor}`}>{c.status}</td>
-                        <td className="py-2 text-right space-x-2">
+                        <td className={`py-2 pr-3 font-semibold whitespace-nowrap ${statusColor}`}>
+                          {c.status}
+                          {c.lockSyncStatus && (
+                            <span className="block text-[10px] font-mono font-normal text-slate-500">
+                              {c.lockSyncStatus}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2 text-right space-x-1.5 whitespace-nowrap">
                           {c.status === 'Active' && (
                             <>
                               <button
                                 type="button"
+                                disabled={busy}
                                 onClick={() => handleRevoke(c.id, false)}
                                 className="px-2 py-1 border border-slate-300 rounded text-[11px] cursor-pointer"
                               >
@@ -4671,10 +4966,33 @@ export const RfidView: React.FC<SharedModuleProps> = ({ state, user, onRefresh }
                               </button>
                               <button
                                 type="button"
+                                disabled={busy}
                                 onClick={() => handleRevoke(c.id, true)}
                                 className="px-2 py-1 border border-rose-200 text-rose-700 rounded text-[11px] cursor-pointer"
                               >
                                 Mark Lost
+                              </button>
+                            </>
+                          )}
+                          {(c.status === 'Revoked' || c.status === 'Expired' || c.status === 'Lost') && (
+                            <>
+                              {c.boundRoomId && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => handleRestore(c.id, false)}
+                                  className="px-2 py-1 border border-sky-300 text-sky-800 rounded text-[11px] cursor-pointer"
+                                >
+                                  Clear → Standby
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => handleRestore(c.id, true)}
+                                className="px-2 py-1 border border-slate-300 text-slate-700 rounded text-[11px] cursor-pointer"
+                              >
+                                Unbind
                               </button>
                             </>
                           )}
@@ -4688,7 +5006,13 @@ export const RfidView: React.FC<SharedModuleProps> = ({ state, user, onRefresh }
                                 Key Label: <strong className="text-[#0B192C]">{c.label}</strong>
                               </span>
                               <span>
-                                Issued By: <strong>{c.issuedByName || '—'}</strong>
+                                Bound By (ICT): <strong>{c.boundByName || '—'}</strong>
+                              </span>
+                              <span>
+                                Last Activated By: <strong>{c.issuedByName || '—'}</strong>
+                              </span>
+                              <span>
+                                Lock Sync: <strong className="font-mono">{c.lockSyncStatus || '—'}</strong>
                               </span>
                               <span>
                                 Issued At: <strong className="font-mono">{formatLagosDateTime(c.issuedAt)}</strong>
@@ -5306,7 +5630,9 @@ const ALL_USER_GROUPS: StaffRole[] = [
   'Super Administrator',
   'Managing Director',
   'General Manager',
+  'Operations Manager',
   'Administrator',
+  'ICT',
   'Supervisor',
   'Auditor',
   'Cost Control',
@@ -5323,6 +5649,11 @@ const SUPER_ADMIN_ONLY_ROLES: StaffRole[] = [
 
 export const UsersView: React.FC<SharedModuleProps> = ({ state, user, onRefresh }) => {
   const today = getLagosToday();
+  const isIct = user.role === 'ICT';
+  const isSuperAdmin = user.role === 'Super Administrator';
+  const creatableRoles = isSuperAdmin
+    ? ALL_USER_GROUPS
+    : ALL_USER_GROUPS.filter((g) => !SUPER_ADMIN_ONLY_ROLES.includes(g));
   const branches = state.branches || [];
   const defaultBranchId = user.branchId || branches[0]?.id || 'br_vi';
   const [groupFilter, setGroupFilter] = useState<string>('All');
@@ -5812,7 +6143,7 @@ export const UsersView: React.FC<SharedModuleProps> = ({ state, user, onRefresh 
                                   >
                                     Save Credentials
                                   </button>
-                                  {branches.length > 0 && (
+                                  {branches.length > 0 && !isIct && (
                                     <select
                                       disabled={busy}
                                       value={member.branchId || defaultBranchId}
@@ -5956,15 +6287,8 @@ export const UsersView: React.FC<SharedModuleProps> = ({ state, user, onRefresh 
                   }}
                   className="w-full h-9 px-2 border border-slate-300 rounded bg-white"
                 >
-                  {ALL_USER_GROUPS.map((g) => (
-                    <option
-                      key={g}
-                      value={g}
-                      disabled={
-                        SUPER_ADMIN_ONLY_ROLES.includes(g) &&
-                        user.role !== 'Super Administrator'
-                      }
-                    >
+                  {creatableRoles.map((g) => (
+                    <option key={g} value={g}>
                       {g}
                     </option>
                   ))}
@@ -6006,17 +6330,22 @@ export const UsersView: React.FC<SharedModuleProps> = ({ state, user, onRefresh 
 
             {branches.length > 0 && (
               <div>
-                <label className="block text-slate-600 mb-1">Assigned Branch</label>
+                <label className="block text-slate-600 mb-1">
+                  Assigned Branch {isIct ? '(Locked to ICT Branch)' : ''}
+                </label>
                 <select
-                  value={form.branchId}
+                  disabled={isIct}
+                  value={isIct ? defaultBranchId : form.branchId}
                   onChange={(e) => setForm({ ...form, branchId: e.target.value })}
-                  className="w-full h-9 px-2 border border-slate-300 rounded bg-white"
+                  className="w-full h-9 px-2 border border-slate-300 rounded bg-white disabled:bg-slate-100"
                 >
-                  {branches.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.code} · {b.name}
-                    </option>
-                  ))}
+                  {branches
+                    .filter((b) => !isIct || b.id === defaultBranchId)
+                    .map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.code} · {b.name}
+                      </option>
+                    ))}
                 </select>
               </div>
             )}
